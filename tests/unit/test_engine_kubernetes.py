@@ -89,7 +89,11 @@ def test_api_failure_wrapped_as_engine_error(experiment: Experiment) -> None:
 
 def test_snapshot_reports_ready_pods(experiment: Experiment) -> None:
     api = FakeCoreV1Api(
-        pods=[make_pod("demo-a"), make_pod("demo-b", ready=False), make_pod("dying", terminating=True)]
+        pods=[
+            make_pod("demo-a"),
+            make_pod("demo-b", ready=False),
+            make_pod("dying", terminating=True),
+        ]
     )
 
     snap = _engine(api).snapshot(experiment)

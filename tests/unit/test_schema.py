@@ -107,9 +107,7 @@ def test_max_pods_bounded(valid_yaml: str, max_pods: int) -> None:
 
 def test_abort_condition_must_reference_known_probe(valid_yaml: str) -> None:
     with pytest.raises(ValidationError, match="no-such-probe"):
-        parse_experiment(
-            _mutate(valid_yaml, abortConditions=[{"probe": "no-such-probe"}])
-        )
+        parse_experiment(_mutate(valid_yaml, abortConditions=[{"probe": "no-such-probe"}]))
 
 
 def test_probe_names_unique(valid_yaml: str) -> None:

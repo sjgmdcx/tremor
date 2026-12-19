@@ -55,8 +55,6 @@ def test_failed_run_exit_code(
     monkeypatch.setattr(cli, "build_engine", lambda context: FakeEngine(fail_inject=True))
     monkeypatch.setattr(cli, "_sleep", lambda _: None)
 
-    code = cli.main(
-        ["run", str(experiment_file), "--report-dir", str(tmp_path), "--yes"]
-    )
+    code = cli.main(["run", str(experiment_file), "--report-dir", str(tmp_path), "--yes"])
 
     assert code == 1

@@ -1,0 +1,28 @@
+apiVersion: tremor/v1alpha1
+kind: Experiment
+metadata:
+  name: demo-survives-pod-loss
+  description: Delete one of three demo pods and check the Deployment recovers.
+hypothesis: >-
+  Deleting one demo pod leaves the Deployment back at three ready pods
+  within 45 seconds, and the service keeps answering throughout.
+steadyState:
+  probes:
+    # Declared now, evaluated from Week 2. Reach it with:
+    #   kubectl -n tremor-demo port-forward svc/demo 8080:80
+    - name: demo-responds
+      type: http
+      url: http://127.0.0.1:8080/
+      expectStatus: 200
+      timeoutSeconds: 2
+fault:
+  type: pod-delete
+  gracePeriodSeconds: 0
+blastRadius:
+  namespace: tremor-demo
+  labelSelector: app=demo
+  maxPods: 1
+abortConditions:
+  - probe: demo-responds
+    consecutiveFailures: 3
+duration: 45s
