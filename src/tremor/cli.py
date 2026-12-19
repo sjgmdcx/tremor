@@ -24,10 +24,19 @@ _sleep = time.sleep
 _clock = time.monotonic
 
 
-def build_engine(context: str | None) -> Engine:
-    from tremor.engines.kubernetes import KubernetesEngine
+ENGINES = ("kubernetes", "chaos-mesh")
 
-    return KubernetesEngine.from_kubeconfig(context=context)
+
+def build_engine(context: str | None, name: str = "kubernetes") -> Engine:
+    if name == "kubernetes":
+        from tremor.engines.kubernetes import KubernetesEngine
+
+        return KubernetesEngine.from_kubeconfig(context=context)
+    if name == "chaos-mesh":
+        from tremor.engines.chaos_mesh import ChaosMeshEngine
+
+        return ChaosMeshEngine.from_kubeconfig(context=context)
+    raise ValueError(f"unknown engine {name!r}")
 
 
 def build_prober() -> ProbeEvaluator:
@@ -35,6 +44,10 @@ def build_prober() -> ProbeEvaluator:
 
 
 def _succeeded(result: RunResult, expect: str) -> bool:
+    if result.dry_run:
+        # A dry run changes nothing, so it can only be inconclusive. Success means
+        # steady state held and targets were selected.
+        return result.status is RunStatus.COMPLETED
     if expect == "aborted":
         # A gate for "this fault must trip the abort and the cluster must recover".
         return (
@@ -59,12 +72,12 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def _confirm(exp: Experiment, context: str | None) -> bool:
+def _confirm(exp: Experiment, context: str | None, engine_name: str) -> bool:
     br = exp.blast_radius
     print(
         f"About to run {exp.metadata.name!r}: {exp.fault.type} on up to {br.max_pods} pod(s) "
         f"matching {br.label_selector!r} in namespace {br.namespace!r}, "
-        f"context {context or '(current)'}.\n"
+        f"context {context or '(current)'}, engine {engine_name}.\n"
         "Only run this against a cluster you own."
     )
     return input("Proceed? [y/N] ").strip().lower() in {"y", "yes"}
@@ -78,11 +91,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
         if not sys.stdin.isatty():
             print("refusing to run without a terminal; pass --yes to confirm", file=sys.stderr)
             return EXIT_USAGE
-        if not _confirm(exp, args.context):
+        if not _confirm(exp, args.context, args.engine):
             print("cancelled", file=sys.stderr)
             return EXIT_USAGE
     try:
-        engine = build_engine(args.context)
+        engine = build_engine(args.context, args.engine)
     except EngineError as exc:
         print(f"engine error: {exc}", file=sys.stderr)
         return EXIT_RUN_FAILED
@@ -114,6 +127,13 @@ def _parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="run an experiment and write a report")
     run.add_argument("file")
     run.add_argument("--context", help="kubeconfig context (default: current context)")
+    run.add_argument(
+        "--engine",
+        choices=ENGINES,
+        default="kubernetes",
+        help="what injects the fault (default: %(default)s). chaos-mesh needs Chaos Mesh "
+        "already installed in the cluster",
+    )
     run.add_argument("--report-dir", default="tremor-reports", help="default: %(default)s")
     run.add_argument("--dry-run", action="store_true", help="select targets, change nothing")
     run.add_argument("--yes", action="store_true", help="skip the confirmation prompt")

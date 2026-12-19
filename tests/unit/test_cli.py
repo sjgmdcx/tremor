@@ -31,7 +31,7 @@ def test_validate_bad_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
 def _patch(
     monkeypatch: pytest.MonkeyPatch, engine: FakeEngine, prober: FakeProber | None = None
 ) -> None:
-    monkeypatch.setattr(cli, "build_engine", lambda context: engine)
+    monkeypatch.setattr(cli, "build_engine", lambda context, name="kubernetes": engine)
     monkeypatch.setattr(cli, "build_prober", lambda: prober or FakeProber())
 
 
@@ -96,3 +96,74 @@ def test_expect_abort_flag_inverts_exit_code(
         ]
     )
     assert code == 0
+
+
+def test_engine_flag_selects_engine(
+    experiment_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chosen: list[tuple[str | None, str]] = []
+
+    def fake_build(context: str | None, name: str = "kubernetes") -> FakeEngine:
+        chosen.append((context, name))
+        return FakeEngine()
+
+    monkeypatch.setattr(cli, "build_engine", fake_build)
+    monkeypatch.setattr(cli, "build_prober", lambda: FakeProber())
+
+    code = cli.main(
+        [
+            "run",
+            str(experiment_file),
+            "--engine",
+            "chaos-mesh",
+            "--context",
+            "kind-x",
+            "--report-dir",
+            str(tmp_path),
+            "--yes",
+        ]
+    )
+
+    assert code == 0
+    assert chosen == [("kind-x", "chaos-mesh")]
+
+
+def test_engine_defaults_to_kubernetes(
+    experiment_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chosen: list[str] = []
+
+    def fake_build(context: str | None, name: str = "kubernetes") -> FakeEngine:
+        chosen.append(name)
+        return FakeEngine()
+
+    monkeypatch.setattr(cli, "build_engine", fake_build)
+    monkeypatch.setattr(cli, "build_prober", lambda: FakeProber())
+    cli.main(["run", str(experiment_file), "--report-dir", str(tmp_path), "--yes"])
+    assert chosen == ["kubernetes"]
+
+
+def test_unknown_engine_rejected(experiment_file: Path) -> None:
+    with pytest.raises(SystemExit):
+        cli.main(["run", str(experiment_file), "--engine", "nope", "--yes"])
+
+
+def test_build_engine_rejects_unknown_name() -> None:
+    with pytest.raises(ValueError, match="unknown engine"):
+        cli.build_engine(None, "nope")
+
+
+def test_completed_dry_run_exits_zero(
+    experiment_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch(monkeypatch, FakeEngine())
+    code = cli.main(["run", str(experiment_file), "--dry-run", "--report-dir", str(tmp_path)])
+    assert code == 0
+
+
+def test_dry_run_that_is_not_steady_exits_nonzero(
+    experiment_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch(monkeypatch, FakeEngine(), FakeProber(script={"demo-responds": [False]}))
+    code = cli.main(["run", str(experiment_file), "--dry-run", "--report-dir", str(tmp_path)])
+    assert code == 1

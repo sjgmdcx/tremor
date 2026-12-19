@@ -139,3 +139,103 @@ class FakeProber:
         outcomes = self.script.get(probe.name, [True])
         ok = outcomes.pop(0) if len(outcomes) > 1 else outcomes[0]
         return ProbeOutcome(ok=ok, detail="ok" if ok else "scripted failure")
+
+
+class FakeApiException(Exception):
+    """Stands in for kubernetes.client.ApiException."""
+
+    def __init__(self, status: int, reason: str = "") -> None:
+        super().__init__(f"({status}) {reason}")
+        self.status = status
+        self.reason = reason
+
+
+@dataclass
+class FakeCustomObjectsApi:
+    """Records PodChaos objects and, like the Chaos Mesh controller, kills pods.
+
+    ``core`` is the FakeCoreV1Api whose pods the "controller" deletes.
+    """
+
+    core: FakeCoreV1Api
+    #: Report killed pods in status.experiment.containerRecords.
+    report_records: bool = True
+    #: Condition to publish once the kill happened; None means never injected.
+    final_condition: str | None = "AllInjected"
+    fail_create: Exception | None = None
+    #: Like a Chaos Mesh finalizer: a deleted object stays visible for this many
+    #: reads (marked with deletionTimestamp) before it disappears. None = forever.
+    delete_delay_gets: int | None = 0
+    pending_delete: dict[tuple[str, str], int] = field(default_factory=dict)
+    objects: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
+    created: list[dict[str, Any]] = field(default_factory=list)
+    deleted: list[tuple[str, str]] = field(default_factory=list)
+    kwargs_seen: list[dict[str, Any]] = field(default_factory=list)
+
+    def create_namespaced_custom_object(
+        self, group: str, version: str, namespace: str, plural: str, body: dict[str, Any], **kw: Any
+    ) -> dict[str, Any]:
+        self.kwargs_seen.append(kw)
+        if self.fail_create is not None:
+            raise self.fail_create
+        assert (group, version, plural) == ("chaos-mesh.org", "v1alpha1", "podchaos")
+        obj = {**body, "status": {}}
+        spec = body["spec"]
+        wanted = int(spec["value"])
+        victims = [
+            p.metadata.name
+            for p in self.core.pods
+            if p.status.phase == "Running"
+            and all(
+                p.metadata.labels.get(k) == v for k, v in spec["selector"]["labelSelectors"].items()
+            )
+        ][:wanted]
+        self.core.pods = [p for p in self.core.pods if p.metadata.name not in victims]
+        status: dict[str, Any] = {"conditions": []}
+        if self.final_condition:
+            status["conditions"] = [{"type": self.final_condition, "status": "True"}]
+        if self.report_records:
+            status["experiment"] = {
+                "containerRecords": [
+                    {"id": f"{namespace}/{name}", "injectedCount": 1, "phase": "Injected"}
+                    for name in victims
+                ]
+            }
+        obj["status"] = status
+        self.objects[(namespace, body["metadata"]["name"])] = obj
+        self.created.append(body)
+        return obj
+
+    def get_namespaced_custom_object(
+        self, group: str, version: str, namespace: str, plural: str, name: str, **kw: Any
+    ) -> dict[str, Any]:
+        self.kwargs_seen.append(kw)
+        key = (namespace, name)
+        if key not in self.objects:
+            raise FakeApiException(404, "not found")
+        if key in self.pending_delete:
+            left = self.pending_delete[key]
+            if left == 0:
+                del self.objects[key]
+                del self.pending_delete[key]
+                raise FakeApiException(404, "not found")
+            if left > 0:
+                self.pending_delete[key] = left - 1
+        return self.objects[key]
+
+    def delete_namespaced_custom_object(
+        self, group: str, version: str, namespace: str, plural: str, name: str, **kw: Any
+    ) -> dict[str, Any]:
+        self.kwargs_seen.append(kw)
+        key = (namespace, name)
+        if key not in self.objects:
+            raise FakeApiException(404, "not found")
+        self.deleted.append(key)
+        if self.delete_delay_gets == 0:
+            del self.objects[key]
+        else:
+            self.objects[key]["metadata"]["deletionTimestamp"] = "2026-12-19T12:00:00Z"
+            self.pending_delete[key] = (
+                -1 if self.delete_delay_gets is None else self.delete_delay_gets
+            )
+        return {"status": "Success"}
