@@ -69,6 +69,15 @@ def render_markdown(result: RunResult) -> str:
     lines = [
         f"# {exp.metadata.name}",
         "",
+        *(
+            [
+                "> Observe mode: an external tool injected the fault. Tremor did not enforce "
+                "the blast radius and did not abort.",
+                "",
+            ]
+            if not result.blast_radius_enforced
+            else []
+        ),
         f"**Verdict:** {result.verdict.value}",
         "",
         f"**Status:** {result.status.value}" + (" (dry run)" if result.dry_run else ""),

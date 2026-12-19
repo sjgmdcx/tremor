@@ -828,6 +828,12 @@
       ],
       "default": null,
       "x-tremor-sensitivity": "public"
+    },
+    "blastRadiusEnforced": {
+      "default": true,
+      "title": "Blastradiusenforced",
+      "type": "boolean",
+      "x-tremor-sensitivity": "public"
     }
   },
   "required": [

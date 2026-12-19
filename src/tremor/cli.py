@@ -371,6 +371,44 @@ def _cmd_confirm(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_observe(args: argparse.Namespace) -> int:
+    import threading
+
+    from tremor.observe import VerdictState, serve_verdict
+
+    exp = _load(args.file)
+    if exp is None:
+        return EXIT_USAGE
+    state = VerdictState(exp)
+    server = None
+    if args.verdict_port is not None:
+        server = serve_verdict(state, args.verdict_bind, args.verdict_port)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with handle_sigterm():
+            result = run_experiment(
+                exp,
+                None,
+                prober=build_prober(),
+                observe=True,
+                started_by=args.started_by or os.environ.get("TREMOR_STARTED_BY") or None,
+                on_result=state.add,
+                sleep=_sleep,
+                clock=_clock,
+            )
+    finally:
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+    state.finish(result.verdict.value)
+    write_report(result, args.report_dir)
+    print(
+        f"{exp.metadata.name}: {result.verdict.value} (observe mode: fault injected by an "
+        "external tool, blast radius not enforced, no abort)"
+    )
+    return EXIT_OK if result.verdict is Verdict.HELD else EXIT_RUN_FAILED
+
+
 def _cmd_mcp(args: argparse.Namespace) -> int:
     server = mcp_server.MCPServer(
         report_dir=args.report_dir,
@@ -433,6 +471,23 @@ def _parser() -> argparse.ArgumentParser:
         "draft JSON on stdout. Off unless given",
     )
     track.set_defaults(func=_cmd_track)
+
+    observe = sub.add_parser(
+        "observe", help="watch probes while an external tool injects a fault; no abort"
+    )
+    observe.add_argument("file")
+    observe.add_argument("--report-dir", default=DEFAULT_REPORT_DIR, help="default: %(default)s")
+    observe.add_argument("--started-by", help="who or what started the run")
+    observe.add_argument(
+        "--verdict-bind", default="127.0.0.1", help="address for the verdict endpoint"
+    )
+    observe.add_argument(
+        "--verdict-port",
+        type=int,
+        help="serve GET /verdict on this port (200 while held, 503 once refuted). "
+        "No endpoint unless given",
+    )
+    observe.set_defaults(func=_cmd_observe)
 
     mcp = sub.add_parser("mcp", help="serve read-only tools to an agent over stdio (MCP)")
     mcp.add_argument("--report-dir", default=DEFAULT_REPORT_DIR, help="default: %(default)s")
