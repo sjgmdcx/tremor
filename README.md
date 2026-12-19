@@ -1,14 +1,50 @@
 # Tremor
 
-Chaos-as-Code (CaC) for Kubernetes: declare a hypothesis, inject a bounded fault, verify steady state, abort safely and keep the evidence.
+**Chaos-as-Code (CaC) for Kubernetes.** Write a chaos experiment as a YAML file, run it from your terminal or CI, and get a verdict with the evidence to back it.
 
 > **Run Tremor only against clusters you own or are explicitly authorised to test.** It deletes real pods.
 
-**Status: pre-alpha.** What works today: the experiment schema, a native pod-deletion engine using the official Kubernetes Python client, HTTP and Prometheus steady-state probes, automatic abort when a probe keeps failing, restore (waiting for the blast radius to return to its baseline), and a Markdown and JSON report with a verdict. An optional adapter that integrates with Gremlin is planned.
+**Status: pre-alpha.** Everything under "What works today" runs and is tested on kind with Kubernetes 1.35, 1.36 and 1.37. The Gremlin adapter, further fault types and the CI gate are not built yet.
 
-## Chaos-as-Code (CaC)
+## What Tremor is
 
-CaC means the experiment is a reviewable file in your repository, not a click-through in a console. Each experiment states its hypothesis, blast radius, abort conditions and restore expectations in YAML, so it can be reviewed in a pull request, run the same way locally and in CI, and leave a report that reads well in git. The name of the practice is CaC, in the same spirit as infrastructure as code.
+Tremor answers one question before a release: **does this service survive losing a pod, and can I prove it?**
+
+An experiment is a reviewable file in your repository, in the same spirit as infrastructure as code. It states:
+
+- a **hypothesis** in plain words, such as "losing one pod does not interrupt the service";
+- **steady-state probes**, HTTP checks and Prometheus queries that define "healthy";
+- a bounded **fault** and its **blast radius**: namespace, label selector and a hard cap on pods;
+- **abort conditions**: stop the moment a probe fails too many times in a row;
+- how long to hold the fault, and how long to wait for **restore**.
+
+Tremor then checks the system is healthy, injects the fault, watches the probes, aborts and halts if the hypothesis breaks, waits for recovery, and writes a Markdown and JSON report with a verdict: `held`, `refuted` or `inconclusive`. The report is plain text, so it diffs and reviews well in git and can be attached to a pull request.
+
+### Who it is for
+
+A platform engineer or SRE on a small team that wants resilience checks without running a full chaos platform: no operator to install in the cluster, no web console, no agent. It is a Python package that talks to the Kubernetes API with your kubeconfig.
+
+### What makes it different
+
+Tremor is not trying to out-feature Chaos Mesh, LitmusChaos, Chaos Toolkit or Gremlin. The aim is a narrower thing done carefully:
+
+- **Engine-neutral experiment files.** The file describes the fault, not the tool that injects it. A native Kubernetes engine ships first, and Gremlin is planned as an optional adapter behind the same interface, so one file can run on either.
+- **Safe by construction.** System namespaces are refused, a label selector is mandatory, pod counts and durations are capped, and the run always tries to restore before it reports.
+- **Evidence as a first-class output.** Every run, including aborted and failed ones, leaves a report.
+- **A CI gate.** Experiments are meant to run on every pull request against a throwaway kind cluster. The abort path itself is testable: `--expect aborted` passes only if the run aborted and the cluster recovered.
+
+Whether this gap matters to enough teams is an open question we are testing, not a settled fact.
+
+### What works today
+
+The experiment schema, a native pod-deletion engine on the official Kubernetes Python client, HTTP and Prometheus probes, probe-driven abort, restore, and the report. See [How a run works](#how-a-run-works).
+
+### Where it is going
+
+- An optional adapter that integrates with Gremlin, running the same experiment files.
+- More fault types in the native engine, such as network latency.
+- A ready-made GitHub Actions workflow that runs experiments on kind for every pull request.
+- A published package and a short demo.
 
 ## Quickstart (kind)
 
