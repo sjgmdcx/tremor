@@ -79,6 +79,8 @@ class RunResult(BaseModel):
     context: str | None = None
     expect: str = "held"
     started_by: str | None = None
+    file_hash: str | None = None
+    approved_by: str | None = None
     status: RunStatus
     verdict: Verdict
     dry_run: bool
@@ -228,6 +230,8 @@ def run_experiment(
     context: str | None = None,
     expect: str = "held",
     started_by: str | None = None,
+    file_hash: str | None = None,
+    approved_by: str | None = None,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> RunResult:
@@ -299,6 +303,8 @@ def run_experiment(
         context=context,
         expect=expect,
         started_by=started_by,
+        file_hash=file_hash,
+        approved_by=approved_by,
         status=status,
         verdict=_verdict(status, dry_run, interrupted, restore, final_ok),
         dry_run=dry_run,

@@ -6,7 +6,13 @@ from pathlib import Path
 import pytest
 
 from tremor import cli
-from tremor.approval import ApprovalError, file_hash, read_approval, require_approval, write_approval
+from tremor.approval import (
+    ApprovalError,
+    file_hash,
+    read_approval,
+    require_approval,
+    write_approval,
+)
 
 from .fakes import FakeClock, FakeEngine, FakeProber
 

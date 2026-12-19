@@ -126,6 +126,22 @@ Probe URLs are restricted. Each must be plain `http` or `https`, carry no creden
 
 Guard rails enforced by the schema: unknown fields are rejected, `kube-system`, `kube-public` and `kube-node-lease` cannot be targeted, a label selector is mandatory, `maxPods` is 1 to 10, duration is at most one hour, and abort conditions must name a declared probe.
 
+## Staged commands and approval
+
+For pipelines, the console and AI-assisted runs, a run can be split into stages that each print JSON with `--json`:
+
+```sh
+tremor plan experiment.yaml --json              # validate and describe the run, no cluster needed
+tremor approve experiment.yaml --by "Ada Lovelace" --note "reviewed in PR 42"
+tremor run experiment.yaml --approved --json    # refuses unless this exact file is approved
+```
+
+`plan` reports the fault, blast radius, duration, probe hosts, abort conditions, the file's SHA-256 and whether a current approval exists. Use `--dry-run` to see which pods would be selected.
+
+`approve` validates the file and writes `tremor-approvals/<experiment>.json` with the file hash, the approver's name and the time. `run --approved` recomputes the hash and exits 2 without touching the cluster if there is no approval or the file has changed by even one byte. The report records `fileHash` and `approvedBy`. Without `--approved`, `run` behaves as before and still records `fileHash`.
+
+An approval is a record, not authentication: `--by` is a name you supply. Keep `tremor-approvals/` where only reviewers can write, for example a protected branch, and run `--approved` from CI or the console rather than from a developer's shell.
+
 ## Engines
 
 An engine is whatever injects the fault. Pick one per run with `--engine`; the experiment file stays the same.
