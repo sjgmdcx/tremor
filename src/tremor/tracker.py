@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Protocol
 from urllib.parse import quote
 
+from tremor.drafting import Draft, Drafter, DraftError
 from tremor.findings import Finding
 
 GITHUB_API = "https://api.github.com"
@@ -45,12 +46,13 @@ class TrackResult:
     created: bool
     dry_run: bool
     ref: ItemRef | None
+    draft_note: str | None = None
 
 
 class Tracker(Protocol):
     def find(self, finding_id: str) -> ItemRef | None: ...
 
-    def create_item(self, finding: Finding) -> ItemRef: ...
+    def create_item(self, finding: Finding, draft: Draft | None = None) -> ItemRef: ...
 
     def read_status(self, ref: ItemRef) -> str: ...
 
@@ -63,18 +65,41 @@ def finding_marker(finding_id: str) -> str:
     return f"<!-- tremor-finding: {finding_id} -->"
 
 
-def render_item(finding: Finding) -> tuple[str, str]:
-    """Return the title and body for a finding. Observed facts only."""
+def _evidence(finding: Finding) -> list[str]:
+    return [
+        f"- Runs in which it was seen: {finding.occurrences}",
+        f"- First seen: {finding.first_seen}",
+        f"- Last seen: {finding.last_seen}",
+        f"- Latest report: {finding.latest_report or 'not recorded'}",
+    ]
+
+
+def render_item(finding: Finding, draft: Draft | None = None) -> tuple[str, str]:
+    """Return the title and body for a finding.
+
+    The evidence block is always written from the finding. A draft can add a
+    title, a problem statement and approaches, but cannot change the evidence.
+    """
     where = finding.experiment + (f" (context {finding.context})" if finding.context else "")
-    title = f"[Tremor] {finding.kind.value} in {where}"
+    if draft is None:
+        title = f"[Tremor] {finding.kind.value} in {where}"
+        lead = [f"Tremor observed `{finding.kind.value}` in `{where}`."]
+        drafted: list[str] = []
+    else:
+        title = f"[Tremor] {draft.title}"
+        lead = [draft.problem]
+        drafted = [
+            "",
+            "Possible approaches (drafted, not verified):",
+            *(f"- {a}" for a in draft.approaches),
+        ]
     body = "\n".join(
         [
-            f"Tremor observed `{finding.kind.value}` in `{where}`.",
+            *lead,
+            *drafted,
             "",
-            f"- Runs in which it was seen: {finding.occurrences}",
-            f"- First seen: {finding.first_seen}",
-            f"- Last seen: {finding.last_seen}",
-            f"- Latest report: {finding.latest_report or 'not recorded'}",
+            "Evidence observed by Tremor:",
+            *_evidence(finding),
             "",
             "Status: Proposed. A person decides whether this matters and what to change.",
             "Tremor records what it observed. It does not say why.",
@@ -86,21 +111,37 @@ def render_item(finding: Finding) -> tuple[str, str]:
 
 
 def track_findings(
-    findings: list[Finding], tracker: Tracker, *, dry_run: bool = False
+    findings: list[Finding],
+    tracker: Tracker,
+    *,
+    dry_run: bool = False,
+    drafter: Drafter | None = None,
 ) -> list[TrackResult]:
-    """Create one item per finding that is not already tracked. Dry runs make no calls."""
+    """Create one item per finding that is not already tracked.
+
+    Dry runs make no tracker calls. A drafter, if given, runs locally, and a
+    failed draft falls back to Tremor's template with the reason recorded.
+    """
     results: list[TrackResult] = []
     for finding in findings:
-        title, _ = render_item(finding)
-        if dry_run:
-            results.append(TrackResult(finding.id, title, False, True, None))
-            continue
-        existing = tracker.find(finding.id)
+        existing = None if dry_run else tracker.find(finding.id)
         if existing is not None:
+            title, _ = render_item(finding)
             results.append(TrackResult(finding.id, title, False, False, existing))
             continue
-        ref = tracker.create_item(finding)
-        results.append(TrackResult(finding.id, title, True, False, ref))
+        draft: Draft | None = None
+        note: str | None = None
+        if drafter is not None:
+            try:
+                draft = drafter.draft(finding)
+            except DraftError as exc:
+                note = f"draft unavailable, Tremor template used: {exc}"
+        title, _ = render_item(finding, draft)
+        if dry_run:
+            results.append(TrackResult(finding.id, title, False, True, None, note))
+            continue
+        ref = tracker.create_item(finding, draft)
+        results.append(TrackResult(finding.id, title, True, False, ref, note))
     return results
 
 
@@ -157,8 +198,8 @@ class GitHubTracker:
         first = items[0]
         return ItemRef(str(first["number"]), str(first["html_url"]))
 
-    def create_item(self, finding: Finding) -> ItemRef:
-        title, body = render_item(finding)
+    def create_item(self, finding: Finding, draft: Draft | None = None) -> ItemRef:
+        title, body = render_item(finding, draft)
         issue = self._call(
             "POST",
             f"/repos/{self._repo}/issues",

@@ -21,6 +21,7 @@ from tremor.approval import (
     require_approval,
     write_approval,
 )
+from tremor.drafting import CommandDrafter, DraftError
 from tremor.engines.base import Engine, EngineError
 from tremor.findings import (
     FINDINGS_FILE,
@@ -309,17 +310,26 @@ def _cmd_track(args: argparse.Namespace) -> int:
             f"cannot read findings from {path}: {exc}; run tremor findings first", file=sys.stderr
         )
         return EXIT_USAGE
+    drafter = None
+    if args.draft_command:
+        try:
+            drafter = CommandDrafter(args.draft_command)
+        except DraftError as exc:
+            print(f"draft: {exc}", file=sys.stderr)
+            return EXIT_USAGE
     token = os.environ.get(TRACKER_TOKEN_ENV, "")
     if not args.dry_run and not token:
         print(f"creating items needs {TRACKER_TOKEN_ENV}; nothing was sent", file=sys.stderr)
         return EXIT_USAGE
     try:
         tracker = GitHubTracker(args.repo, token)
-        results = track_findings(findings, tracker, dry_run=args.dry_run)
+        results = track_findings(findings, tracker, dry_run=args.dry_run, drafter=drafter)
     except TrackerError as exc:
         print(f"tracker: {exc}", file=sys.stderr)
         return EXIT_RUN_FAILED
     for r in results:
+        if r.draft_note:
+            print(f"note: {r.draft_note} ({r.finding_id})", file=sys.stderr)
         if r.dry_run:
             print(f"would create: {r.title} ({r.finding_id})")
         elif r.created and r.ref is not None:
@@ -370,6 +380,12 @@ def _parser() -> argparse.ArgumentParser:
     track.add_argument("--repo", required=True, help="owner/name of the repository for items")
     track.add_argument(
         "--dry-run", action="store_true", help="print what would be created; send nothing"
+    )
+    track.add_argument(
+        "--draft-command",
+        metavar="CMD",
+        help="optional command that writes the item text: finding JSON on stdin, "
+        "draft JSON on stdout. Off unless given",
     )
     track.set_defaults(func=_cmd_track)
 

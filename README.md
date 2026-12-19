@@ -188,6 +188,8 @@ The event has the experiment name, engine, verdict, status, symptoms, dry-run fl
 
 Each item carries a hidden marker with the finding id. Before creating an item, `track` searches for that marker and skips the finding if an item already exists. GitHub search lags by a few seconds to minutes, so two runs close together can still create a duplicate. Items are not closed or changed by Tremor.
 
+Drafting is optional. `tremor track --draft-command CMD` runs your own command once per finding: finding JSON goes in on stdin and a draft comes out on stdout, as `{"title", "problem", "approaches"}`. Tremor runs it without a shell and does not name any provider. Drafts are checked against a strict schema. If the command fails, times out or returns something invalid, the item is created from Tremor's template and the reason is printed. The evidence block (counts, dates, report path) is always written by Tremor, never by the draft.
+
 Not in this version: placing items on a GitHub Project in a "Proposed" column, and any other tracker such as Jira.
 
 ## Engines
