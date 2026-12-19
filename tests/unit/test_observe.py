@@ -54,7 +54,11 @@ def test_observe_does_not_abort_when_an_abort_condition_trips(valid_yaml: str) -
 def test_observe_failures_within_tolerance_still_hold(valid_yaml: str) -> None:
     # demo-responds tolerates 2 failures during the fault in the demo file.
     prober = FakeProber(script={"demo-responds": [True, False, True]})
-    tolerant = valid_yaml.replace("consecutiveFailures: 2", "consecutiveFailures: 9")
+    tolerant = valid_yaml.replace(
+        "    - name: demo-responds\n      type: http\n",
+        "    - name: demo-responds\n      type: http\n      toleratedFailures: 5\n",
+    ).replace("consecutiveFailures: 2", "consecutiveFailures: 9")
+    assert "toleratedFailures: 5" in tolerant
 
     result = _observe(tolerant, prober)
 
@@ -164,11 +168,14 @@ def test_cli_observe_exits_zero_when_held(
 def test_cli_observe_exits_one_when_refuted(
     experiment_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    prober = FakeProber(script={"demo-responds": [False]})
+    # First outcome (before) passes, then every during check fails, and the last outcome repeats.
+    prober = FakeProber(script={"demo-responds": [True, False]})
     monkeypatch.setattr(cli, "build_prober", lambda: prober)
     monkeypatch.setattr(cli, "_sleep", FakeClock().sleep)
     out = tmp_path / "reports"
-    text = experiment_file.read_text(encoding="utf-8").replace("consecutiveFailures: 2", "consecutiveFailures: 99")
+    text = experiment_file.read_text(encoding="utf-8").replace(
+        "consecutiveFailures: 2", "consecutiveFailures: 99"
+    )
     experiment_file.write_text(text, encoding="utf-8")
 
     code = cli.main(["observe", str(experiment_file), "--report-dir", str(out)])
