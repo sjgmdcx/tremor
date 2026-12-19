@@ -69,3 +69,34 @@ def test_two_runs_do_not_overwrite(valid_yaml: str, tmp_path: Path) -> None:
     assert first[0] != second[0]
     assert first[0].exists()
     assert second[0].exists()
+
+
+def test_report_json_is_a_versioned_run_record(valid_yaml: str, tmp_path: Path) -> None:
+    clock = FakeClock()
+    result = run_experiment(
+        parse_experiment(valid_yaml),
+        FakeEngine(),
+        prober=FakeProber(),
+        sleep=clock.sleep,
+        clock=clock,
+        context="kind-tremor",
+        expect="aborted",
+        started_by="simon",
+    )
+    json_path, _ = write_report(result, tmp_path)
+    data = json.loads(json_path.read_text(encoding="utf-8"))
+
+    assert data["schemaVersion"] == 1
+    assert data["context"] == "kind-tremor"
+    assert data["expect"] == "aborted"
+    assert data["startedBy"] == "simon"
+
+
+def test_run_record_defaults(valid_yaml: str, tmp_path: Path) -> None:
+    json_path, _ = write_report(_result(valid_yaml), tmp_path)
+    data = json.loads(json_path.read_text(encoding="utf-8"))
+
+    assert data["schemaVersion"] == 1
+    assert data["context"] is None
+    assert data["expect"] == "held"
+    assert data["startedBy"] is None

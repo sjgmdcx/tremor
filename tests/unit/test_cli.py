@@ -167,3 +167,40 @@ def test_dry_run_that_is_not_steady_exits_nonzero(
     _patch(monkeypatch, FakeEngine(), FakeProber(script={"demo-responds": [False]}))
     code = cli.main(["run", str(experiment_file), "--dry-run", "--report-dir", str(tmp_path)])
     assert code == 1
+
+
+def test_run_records_context_expect_and_started_by(
+    experiment_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    _patch(monkeypatch, FakeEngine())
+    monkeypatch.delenv("TREMOR_STARTED_BY", raising=False)
+    out = tmp_path / "reports"
+
+    cli.main(
+        [
+            "run", str(experiment_file), "--report-dir", str(out), "--yes",
+            "--context", "kind-tremor", "--expect", "aborted", "--started-by", "ci",
+        ]
+    )  # fmt: skip
+
+    data = json.loads(next(out.rglob("report.json")).read_text(encoding="utf-8"))
+    assert data["context"] == "kind-tremor"
+    assert data["expect"] == "aborted"
+    assert data["startedBy"] == "ci"
+
+
+def test_started_by_falls_back_to_environment(
+    experiment_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    _patch(monkeypatch, FakeEngine())
+    monkeypatch.setenv("TREMOR_STARTED_BY", "console")
+    out = tmp_path / "reports"
+
+    cli.main(["run", str(experiment_file), "--report-dir", str(out), "--yes"])
+
+    data = json.loads(next(out.rglob("report.json")).read_text(encoding="utf-8"))
+    assert data["startedBy"] == "console"

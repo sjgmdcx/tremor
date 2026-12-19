@@ -169,3 +169,63 @@ def test_result_is_json_serialisable(experiment: Experiment) -> None:
     assert data["status"] == "completed"
     assert data["verdict"] == "held"
     assert data["experiment"]["metadata"]["name"] == "demo-survives-pod-loss"
+
+
+def test_sigterm_aborts_halts_and_restores(experiment: Experiment) -> None:
+    import os
+    import signal
+
+    from tremor.runner import handle_sigterm
+
+    engine = FakeEngine()
+
+    def terminate(_: float) -> None:
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    with handle_sigterm():
+        result = run_experiment(experiment, engine, prober=FakeProber(), sleep=terminate)
+
+    assert result.status is RunStatus.ABORTED
+    assert result.abort_reason == "terminated by SIGTERM"
+    assert result.verdict is Verdict.INCONCLUSIVE
+    assert "halt" in engine.calls
+    assert "restore" in engine.calls
+
+
+def test_sigterm_during_restore_does_not_interrupt_it(experiment: Experiment) -> None:
+    import os
+    import signal
+
+    from tremor.runner import handle_sigterm
+
+    engine = FakeEngine()
+    real_restore = engine.restore
+    sent: list[bool] = []
+
+    def restore_then_signal(exp: Experiment, before: object) -> object:
+        if not sent:
+            sent.append(True)
+            os.kill(os.getpid(), signal.SIGTERM)
+        return real_restore(exp, before)  # type: ignore[arg-type]
+
+    def first_sigterm(_: float) -> None:
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    engine.restore = restore_then_signal  # type: ignore[method-assign,assignment]
+    with handle_sigterm():
+        result = run_experiment(experiment, engine, prober=FakeProber(), sleep=first_sigterm)
+
+    assert result.restore is not None
+    assert result.restore.ok
+    assert engine.calls.count("restore") == 1
+
+
+def test_handle_sigterm_restores_previous_handler() -> None:
+    import signal
+
+    from tremor.runner import handle_sigterm
+
+    before = signal.getsignal(signal.SIGTERM)
+    with handle_sigterm():
+        assert signal.getsignal(signal.SIGTERM) is not before
+    assert signal.getsignal(signal.SIGTERM) is before
