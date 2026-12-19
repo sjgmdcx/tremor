@@ -4,7 +4,7 @@
 
 > **Run Tremor only against clusters you own or are explicitly authorised to test.** It deletes real pods.
 
-**Status: pre-alpha.** Everything under "What works today" runs and is tested on kind with Kubernetes 1.35, 1.36 and 1.37. Adapters for other fault injection tools, further fault types and the CI gate are not built yet.
+**Status: pre-alpha.** Everything under "What works today" runs and is tested on kind with Kubernetes 1.35, 1.36 and 1.37. Adapters for tools other than Chaos Mesh, further fault types and the CI gate are not built yet.
 
 ## What Tremor is
 
@@ -37,11 +37,11 @@ Whether this gap matters to enough teams is an open question we are testing, not
 
 ### What works today
 
-The experiment schema, a native pod-deletion engine on the official Kubernetes Python client, HTTP and Prometheus probes, probe-driven abort, restore, and the report. See [How a run works](#how-a-run-works).
+The experiment schema, two injection engines (a native one on the official Kubernetes Python client, and Chaos Mesh), HTTP and Prometheus probes, probe-driven abort, restore, and the report. See [How a run works](#how-a-run-works) and [Engines](#engines).
 
 ### Where it is going
 
-- Optional adapters so other fault injection tools can be triggered from the same experiment files: Gremlin, Chaos Mesh, LitmusChaos, AWS Fault Injection Service, Azure Chaos Studio and Google Cloud Fault Injection Testing first, then any tool with an API. Each tool supports different faults, so an adapter rejects a file it cannot run rather than approximating it. A tool that must be installed in the cluster, such as Chaos Mesh, has to be installed by you.
+- More adapters so other fault injection tools can be triggered from the same experiment files: Gremlin, LitmusChaos, AWS Fault Injection Service, Azure Chaos Studio and Google Cloud Fault Injection Testing, then any tool with an API. Each tool supports different faults, so an adapter rejects a file it cannot run rather than approximating it. A tool that must be installed in the cluster has to be installed by you.
 - More fault types in the native engine, such as network latency.
 - A ready-made GitHub Actions workflow that runs experiments on kind for every pull request.
 - A published package and a short demo.
@@ -55,6 +55,7 @@ uv sync
 make kind-up            # kind cluster "tremor", Kubernetes v1.37.0, NodePorts 30080/30081 on localhost
 make experiment         # 3-replica app loses a pod; the hypothesis should hold
 make abort-demo         # 1-replica app loses its pod; the probe fails, the run aborts and restores
+make experiment-chaos-mesh   # same experiment, with Chaos Mesh injecting the fault (needs helm)
 ```
 
 Reports land in `tremor-reports/<experiment>/<timestamp>/report.md` and `report.json`. Tear down with `make kind-down`.
@@ -112,9 +113,31 @@ Probe failures are data, not crashes: timeouts, refused connections, wrong statu
 
 Guard rails enforced by the schema: unknown fields are rejected, `kube-system`, `kube-public` and `kube-node-lease` cannot be targeted, a label selector is mandatory, `maxPods` is 1 to 10, duration is at most one hour, and abort conditions must name a declared probe.
 
+## Engines
+
+An engine is whatever injects the fault. Pick one per run with `--engine`; the experiment file stays the same.
+
+| Engine | Flag | What it does | Needs |
+| --- | --- | --- | --- |
+| Native | `--engine kubernetes` (default) | Deletes pods through the Kubernetes API | A kubeconfig |
+| Chaos Mesh | `--engine chaos-mesh` | Creates a `PodChaos` `pod-kill` object, waits for the controller to report it injected, and deletes it afterwards | [Chaos Mesh](https://chaos-mesh.org/) 2.8 already installed in the cluster |
+
+Chaos Mesh 2.8 lists Kubernetes 1.35 to 1.37 as supported, and CI installs it with helm on kind for each of those versions and runs the pod-kill experiment through it. Snapshots, dry-run target selection and the restore wait use the Kubernetes API for every engine, so the evidence is judged the same way whatever injected the fault.
+
+Limits of the Chaos Mesh engine today:
+
+- Only `pod-delete` experiments are supported.
+- Label selectors must be equality terms such as `app=demo,tier=web`. Set-based selectors (`in`, `notin`, `!=`) are refused rather than approximated.
+- Restore waits for the `PodChaos` object to finish deleting (Chaos Mesh removes it asynchronously) and fails if it does not go away.
+- Tremor does not install or upgrade Chaos Mesh. `make chaos-mesh-up` shows a working helm install for kind.
+
+### Adding an engine
+
+Implement the `Engine` protocol in `src/tremor/engines/base.py`, register it in `build_engine` in `src/tremor/cli.py`, and add it to `ENGINES` in `tests/unit/test_engine_contract.py`. Every engine must pass that contract suite: snapshot, respecting the blast radius, dry runs that change nothing, a repeatable halt, and a restore that returns a result instead of raising. Engines that need an external service should add an opt-in end-to-end test like `tests/integration/test_chaos_mesh.py`.
+
 ## Design
 
-- **Engine-neutral files.** The schema describes the fault, not the tool. Engines implement one small protocol (`snapshot`, `inject`, `halt`, `restore`) in `src/tremor/engines/base.py`, so a planned adapter for another fault injection system can run the same file.
+- **Engine-neutral files.** The schema describes the fault, not the tool. Engines implement one small protocol (`snapshot`, `inject`, `halt`, `restore`) in `src/tremor/engines/base.py`, so another fault injection tool can run the same file through an adapter.
 - **Evidence first.** Every run, including failed and aborted ones, writes a report with the pods in the blast radius before and after, the targets chosen and any error.
 - **Credentials stay outside the repo.** The Kubernetes engine uses your kubeconfig (or `KUBECONFIG`). Future adapters read credentials from environment variables only.
 
@@ -123,9 +146,10 @@ Guard rails enforced by the schema: unknown fields are rejected, `kube-system`, 
 ```sh
 make check                      # ruff, ruff format, mypy (strict), pytest
 make kind-up && make e2e        # opt-in end-to-end tests against kind, including the abort path
+make e2e-chaos-mesh             # installs Chaos Mesh with helm, then runs the Chaos Mesh tests
 ```
 
-Unit tests use a fake `CoreV1Api` and need no cluster. CI runs unit tests on Python 3.10 to 3.13 and the end-to-end test on kind with Kubernetes 1.35, 1.36 and 1.37.
+Unit tests use fake Kubernetes clients and need no cluster. CI runs unit tests on Python 3.10 to 3.13 and the end-to-end tests, native and Chaos Mesh, on kind with Kubernetes 1.35, 1.36 and 1.37.
 
 ## Limitations
 
