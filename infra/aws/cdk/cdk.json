@@ -1,0 +1,7 @@
+{
+  "app": "node build/bin/app.js",
+  "context": {
+    "runnerPrincipalArn": "arn:aws:iam::123456789012:role/replace-me",
+    "targetTagValue": "test"
+  }
+}
