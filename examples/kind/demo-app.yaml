@@ -1,0 +1,49 @@
+# Demo workload for the first experiment. Apply to a kind cluster you own.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tremor-demo
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo
+  namespace: tremor-demo
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: demo
+  template:
+    metadata:
+      labels:
+        app: demo
+    spec:
+      containers:
+        - name: web
+          image: nginx:1.29-alpine
+          ports:
+            - containerPort: 80
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 80
+            periodSeconds: 2
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: demo
+  namespace: tremor-demo
+spec:
+  selector:
+    app: demo
+  ports:
+    - port: 80
+      targetPort: 80

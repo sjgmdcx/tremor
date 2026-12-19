@@ -1,0 +1,112 @@
+from __future__ import annotations
+
+import random
+
+import pytest
+
+from tremor.engines.base import Engine, EngineError
+from tremor.engines.kubernetes import KubernetesEngine
+from tremor.schema import Experiment, parse_experiment
+
+from .fakes import FakeCoreV1Api, make_pod
+
+
+@pytest.fixture
+def experiment(valid_yaml: str) -> Experiment:
+    return parse_experiment(valid_yaml)
+
+
+def _engine(api: FakeCoreV1Api, seed: int = 7) -> KubernetesEngine:
+    return KubernetesEngine(core_v1=api, rng=random.Random(seed))
+
+
+def test_satisfies_engine_protocol() -> None:
+    engine: Engine = _engine(FakeCoreV1Api(pods=[]))
+    assert engine.name == "kubernetes"
+
+
+def test_deletes_at_most_max_pods_in_namespace_and_selector(experiment: Experiment) -> None:
+    api = FakeCoreV1Api(pods=[make_pod("demo-a"), make_pod("demo-b"), make_pod("demo-c")])
+
+    injection = _engine(api).inject(experiment)
+
+    assert api.list_calls == [("tremor-demo", "app=demo")]
+    assert len(api.deleted) == 1
+    namespace, name, grace = api.deleted[0]
+    assert namespace == "tremor-demo"
+    assert grace == 0
+    assert injection.targets == [name]
+    assert injection.engine == "kubernetes"
+    assert injection.fault_type == "pod-delete"
+    assert not injection.dry_run
+
+
+def test_skips_pods_not_running_or_already_terminating(experiment: Experiment) -> None:
+    api = FakeCoreV1Api(
+        pods=[
+            make_pod("pending", phase="Pending"),
+            make_pod("dying", terminating=True),
+            make_pod("healthy"),
+        ]
+    )
+
+    injection = _engine(api).inject(experiment)
+
+    assert injection.targets == ["healthy"]
+
+
+def test_no_eligible_pods_is_an_error(experiment: Experiment) -> None:
+    api = FakeCoreV1Api(pods=[make_pod("pending", phase="Pending")])
+
+    with pytest.raises(EngineError, match="no running pods"):
+        _engine(api).inject(experiment)
+    assert api.deleted == []
+
+
+def test_dry_run_selects_but_does_not_delete(experiment: Experiment) -> None:
+    api = FakeCoreV1Api(pods=[make_pod("demo-a"), make_pod("demo-b")])
+
+    injection = _engine(api).inject(experiment, dry_run=True)
+
+    assert api.deleted == []
+    assert len(injection.targets) == 1
+    assert injection.dry_run
+
+
+def test_selection_is_reproducible_with_seed(experiment: Experiment) -> None:
+    pods = [make_pod(f"demo-{i}") for i in range(10)]
+    first = _engine(FakeCoreV1Api(pods=list(pods)), seed=42).inject(experiment, dry_run=True)
+    second = _engine(FakeCoreV1Api(pods=list(pods)), seed=42).inject(experiment, dry_run=True)
+    assert first.targets == second.targets
+
+
+def test_api_failure_wrapped_as_engine_error(experiment: Experiment) -> None:
+    api = FakeCoreV1Api(pods=[make_pod("demo-a")], fail_delete=True)
+
+    with pytest.raises(EngineError, match="apiserver said no"):
+        _engine(api).inject(experiment)
+
+
+def test_snapshot_reports_ready_pods(experiment: Experiment) -> None:
+    api = FakeCoreV1Api(
+        pods=[
+            make_pod("demo-a"),
+            make_pod("demo-b", ready=False),
+            make_pod("dying", terminating=True),
+        ]
+    )
+
+    snap = _engine(api).snapshot(experiment)
+
+    assert snap.pods == ["demo-a", "demo-b", "dying"]
+    assert snap.ready == ["demo-a"]
+
+
+def test_halt_is_a_recorded_no_op_for_pod_deletion(experiment: Experiment) -> None:
+    api = FakeCoreV1Api(pods=[make_pod("demo-a")])
+    engine = _engine(api)
+    injection = engine.inject(experiment)
+
+    note = engine.halt(injection)
+
+    assert "controller" in note
