@@ -1,7 +1,7 @@
 [project]
 name = "tremor"
 version = "0.0.1"
-description = "Chaos experiments as code for Kubernetes: declare a hypothesis, inject a bounded fault, verify steady state, abort safely and keep the evidence."
+description = "Chaos-as-Code (CaC) for Kubernetes: declare a hypothesis in YAML, inject a bounded fault, verify steady state, abort and restore automatically, and keep the evidence."
 readme = "README.md"
 requires-python = ">=3.10"
 # Licence deliberately not declared yet: Apache-2.0 vs AGPL-3.0 is undecided.
