@@ -159,6 +159,13 @@
           "maximum": 60,
           "title": "Timeoutseconds",
           "type": "number"
+        },
+        "toleratedFailures": {
+          "default": 0,
+          "maximum": 1000,
+          "minimum": 0,
+          "title": "Toleratedfailures",
+          "type": "integer"
         }
       },
       "required": [
@@ -378,6 +385,13 @@
           "maximum": 60,
           "title": "Timeoutseconds",
           "type": "number"
+        },
+        "toleratedFailures": {
+          "default": 0,
+          "maximum": 1000,
+          "minimum": 0,
+          "title": "Toleratedfailures",
+          "type": "integer"
         }
       },
       "required": [
