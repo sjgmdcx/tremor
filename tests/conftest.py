@@ -12,6 +12,9 @@ metadata:
   description: One pod of the demo app is deleted.
 hypothesis: Deleting one demo pod leaves the Deployment at full readiness within 60 seconds.
 steadyState:
+  allowedHosts:
+    - 127.0.0.1
+    - prometheus.monitoring
   probes:
     - name: demo-responds
       type: http

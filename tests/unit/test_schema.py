@@ -162,3 +162,64 @@ def test_probe_interval_and_restore_configurable(valid_yaml: str) -> None:
 def test_probe_interval_bounded(valid_yaml: str, interval: int) -> None:
     with pytest.raises(ValidationError):
         parse_experiment(_mutate(valid_yaml, steadyState__intervalSeconds=interval))
+
+
+# --- probe host allow-list ----------------------------------------------------
+
+
+def test_probe_host_must_be_listed(valid_yaml: str) -> None:
+    data = yaml.safe_load(valid_yaml)
+    del data["steadyState"]["allowedHosts"]
+    with pytest.raises(ValidationError, match="127.0.0.1"):
+        parse_experiment(yaml.safe_dump(data))
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://169.254.169.254/latest/meta-data/",
+        "http://metadata.google.internal/",
+        "http://[fd00:ec2::254]/",
+        "http://localhost:8080/",
+        "http://10.0.0.5/",
+    ],
+)
+def test_unlisted_sensitive_hosts_refused(valid_yaml: str, url: str) -> None:
+    data = yaml.safe_load(valid_yaml)
+    data["steadyState"]["probes"][0]["url"] = url
+    with pytest.raises(ValidationError, match="allowedHosts"):
+        parse_experiment(yaml.safe_dump(data))
+
+
+def test_sensitive_host_allowed_only_when_listed_explicitly(valid_yaml: str) -> None:
+    data = yaml.safe_load(valid_yaml)
+    data["steadyState"]["probes"][0]["url"] = "http://169.254.169.254/"
+    data["steadyState"]["allowedHosts"].append("169.254.169.254")
+    exp = parse_experiment(yaml.safe_dump(data))
+    assert "169.254.169.254" in exp.steady_state.allowed_hosts
+
+
+def test_host_match_is_case_insensitive_and_ignores_port(valid_yaml: str) -> None:
+    data = yaml.safe_load(valid_yaml)
+    data["steadyState"]["probes"][0]["url"] = "http://Demo.Example:9000/x"
+    data["steadyState"]["allowedHosts"].append("demo.example")
+    parse_experiment(yaml.safe_dump(data))
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["ftp://127.0.0.1/", "file:///etc/passwd", "http:///nohost", "http://user:pw@127.0.0.1/"],
+)
+def test_probe_url_must_be_plain_http_with_a_host(valid_yaml: str, url: str) -> None:
+    data = yaml.safe_load(valid_yaml)
+    data["steadyState"]["probes"][0]["url"] = url
+    with pytest.raises(ValidationError):
+        parse_experiment(yaml.safe_dump(data))
+
+
+@pytest.mark.parametrize("host", ["*", "*.example.com", "127.0.0.1:8080", "http://127.0.0.1", ""])
+def test_allowed_hosts_entries_are_bare_hostnames(valid_yaml: str, host: str) -> None:
+    data = yaml.safe_load(valid_yaml)
+    data["steadyState"]["allowedHosts"].append(host)
+    with pytest.raises(ValidationError):
+        parse_experiment(yaml.safe_dump(data))
