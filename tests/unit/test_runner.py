@@ -292,3 +292,61 @@ def test_failed_restore_symptom(experiment: Experiment) -> None:
 def test_symptoms_serialise_as_plain_strings(experiment: Experiment) -> None:
     result, _, _, _ = _run(experiment, engine=FakeEngine(ready_before=1))
     assert json.loads(result.model_dump_json(by_alias=True))["symptoms"] == ["single_replica"]
+
+
+# --- failures during the fault refute the hypothesis ----------------------------
+
+
+def _no_abort(valid_yaml: str, **probe_changes: object) -> Experiment:
+    data = yaml.safe_load(valid_yaml)
+    data["abortConditions"] = []
+    data["steadyState"]["probes"][1].update(probe_changes)
+    return parse_experiment(yaml.safe_dump(data))
+
+
+# error-rate-low: passes before, fails once during the fault, passes again afterwards.
+_BLIP = {"error-rate-low": [True, False, True]}
+
+
+def test_a_probe_failing_during_the_fault_refutes_even_if_it_recovers(valid_yaml: str) -> None:
+    result, _, _, _ = _run(_no_abort(valid_yaml), prober=FakeProber(script=dict(_BLIP)))
+
+    assert result.status is RunStatus.COMPLETED
+    assert result.restore is not None
+    assert result.restore.ok
+    assert result.verdict is Verdict.REFUTED
+
+
+def test_tolerated_failures_allow_a_blip(valid_yaml: str) -> None:
+    exp = _no_abort(valid_yaml, toleratedFailures=1)
+    result, _, _, _ = _run(exp, prober=FakeProber(script=dict(_BLIP)))
+    assert result.verdict is Verdict.HELD
+
+
+def test_more_failures_than_tolerated_refute(valid_yaml: str) -> None:
+    exp = _no_abort(valid_yaml, toleratedFailures=1)
+    prober = FakeProber(script={"error-rate-low": [True, False, False, True]})
+    result, _, _, _ = _run(exp, prober=prober)
+    assert result.verdict is Verdict.REFUTED
+
+
+def test_tolerance_is_counted_per_probe(valid_yaml: str) -> None:
+    # One failure each on two probes, each within its own tolerance of 1.
+    data = yaml.safe_load(valid_yaml)
+    data["abortConditions"] = []
+    for probe in data["steadyState"]["probes"]:
+        probe["toleratedFailures"] = 1
+    exp = parse_experiment(yaml.safe_dump(data))
+    prober = FakeProber(
+        script={"demo-responds": [True, False, True], "error-rate-low": [True, False, True]}
+    )
+    result, _, _, _ = _run(exp, prober=prober)
+    assert result.verdict is Verdict.HELD
+
+
+def test_failures_before_the_fault_do_not_count_as_during(valid_yaml: str) -> None:
+    # Not steady stays inconclusive; it is never turned into a refutation.
+    prober = FakeProber(script={"error-rate-low": [False]})
+    result, _, _, _ = _run(_no_abort(valid_yaml), prober=prober)
+    assert result.status is RunStatus.NOT_STEADY
+    assert result.verdict is Verdict.INCONCLUSIVE
