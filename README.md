@@ -1,10 +1,10 @@
 # Tremor
 
-**Chaos-as-Code (CaC) for Kubernetes.** Write a chaos experiment as a YAML file, run it from your terminal or CI, and get a verdict with the evidence to back it.
+**Chaos-as-Code (CaC) for Kubernetes.** Write a chaos experiment once as a YAML file, run it with any mainstream fault injection tool, and get a verdict with the evidence to back it.
 
 > **Run Tremor only against clusters you own or are explicitly authorised to test.** It deletes real pods.
 
-**Status: pre-alpha.** Everything under "What works today" runs and is tested on kind with Kubernetes 1.35, 1.36 and 1.37. Adapters for other fault injection systems, further fault types and the CI gate are not built yet.
+**Status: pre-alpha.** Everything under "What works today" runs and is tested on kind with Kubernetes 1.35, 1.36 and 1.37. Adapters for other fault injection tools, further fault types and the CI gate are not built yet.
 
 ## What Tremor is
 
@@ -18,17 +18,17 @@ An experiment is a reviewable file in your repository, in the same spirit as inf
 - **abort conditions**: stop the moment a probe fails too many times in a row;
 - how long to hold the fault, and how long to wait for **restore**.
 
-Tremor then checks the system is healthy, injects the fault, watches the probes, aborts and halts if the hypothesis breaks, waits for recovery, and writes a Markdown and JSON report with a verdict: `held`, `refuted` or `inconclusive`. The report is plain text, so it diffs and reviews well in git and can be attached to a pull request.
+Tremor then checks the system is healthy, has an injection engine apply the fault, watches the probes, aborts and halts if the hypothesis breaks, waits for recovery, and writes a Markdown and JSON report with a verdict: `held`, `refuted` or `inconclusive`. The report is plain text, so it diffs and reviews well in git and can be attached to a pull request.
 
 ### Who it is for
 
-A platform engineer or SRE on a small team that wants resilience checks without running a full chaos platform: no operator to install in the cluster, no web console, no agent. It is a Python package that talks to the Kubernetes API with your kubeconfig.
+A platform engineer or SRE on a small team that wants repeatable resilience checks. Tremor itself needs no operator in the cluster, no web console and no agent: it is a Python package that talks to the Kubernetes API with your kubeconfig. If you already use a fault injection tool, Tremor drives it rather than replacing it.
 
 ### What makes it different
 
-Tremor is not trying to out-feature Chaos Mesh, LitmusChaos, Chaos Toolkit or Gremlin. The aim is a narrower thing done carefully:
+Tremor does not try to out-feature Chaos Mesh, LitmusChaos, Gremlin or the cloud providers' fault injection services. It sits above them. Those tools are good at injecting faults. Tremor owns the part around the fault: the experiment definition, the safety limits, the steady-state checks, abort and restore, and the evidence.
 
-- **Engine-neutral experiment files.** The file describes the fault, not the tool that injects it. A native Kubernetes engine ships first. Optional adapters for other fault injection systems are planned behind the same interface, such as Gremlin, AWS Fault Injection Service, Azure Chaos Studio and Google Cloud Fault Injection Testing. One file can then run on any engine that supports the fault it describes. Adapters are optional, so Tremor never needs an account with any of them.
+- **Bring your own fault injection tool.** The experiment file describes the fault, not the tool that injects it. A native Kubernetes engine ships first. Any mainstream injection tool can then be triggered from the same file through an adapter behind one small interface: Gremlin, Chaos Mesh, LitmusChaos, AWS Fault Injection Service, Azure Chaos Studio, Google Cloud Fault Injection Testing and others with an API. The probes, abort logic, restore and report stay the same whichever engine injects. Adapters are optional, so Tremor never needs an account with any of them.
 - **Safe by construction.** System namespaces are refused, a label selector is mandatory, pod counts and durations are capped, and the run always tries to restore before it reports.
 - **Evidence as a first-class output.** Every run, including aborted and failed ones, leaves a report.
 - **A CI gate.** Experiments are meant to run on every pull request against a throwaway kind cluster. The abort path itself is testable: `--expect aborted` passes only if the run aborted and the cluster recovered.
@@ -41,7 +41,7 @@ The experiment schema, a native pod-deletion engine on the official Kubernetes P
 
 ### Where it is going
 
-- Optional adapters that integrate with other fault injection systems (Gremlin, AWS Fault Injection Service, Azure Chaos Studio, Google Cloud Fault Injection Testing), running the same experiment files. Each service supports different faults, so an adapter will reject a file it cannot run rather than approximate it.
+- Optional adapters so other fault injection tools can be triggered from the same experiment files: Gremlin, Chaos Mesh, LitmusChaos, AWS Fault Injection Service, Azure Chaos Studio and Google Cloud Fault Injection Testing first, then any tool with an API. Each tool supports different faults, so an adapter rejects a file it cannot run rather than approximating it. A tool that must be installed in the cluster, such as Chaos Mesh, has to be installed by you.
 - More fault types in the native engine, such as network latency.
 - A ready-made GitHub Actions workflow that runs experiments on kind for every pull request.
 - A published package and a short demo.
