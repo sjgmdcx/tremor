@@ -217,6 +217,54 @@ Drafting is optional. `tremor track --draft-command CMD` runs your own command o
 
 Not in this version: placing items on a GitHub Project in a "Proposed" column, and any other tracker such as Jira.
 
+## The findings loop
+
+The loop turns a chaos experiment into work a team can track, and then checks the result. Tremor does the first steps. People approve and build the fix.
+
+```mermaid
+flowchart TD
+    exp["Experiment run<br/>report.json"] --> find["Findings<br/>tremor findings"]
+    find --> item["Tracker item<br/>tremor track: GitHub issue"]
+    find --> hook["Webhook sink<br/>JSON or CloudEvents"]
+    find --> plat["Platform sinks<br/>incident.io, PagerDuty, Komodor"]
+    item --> pm["Product manager or team<br/>approves on the board"]
+    hook --> pm
+    plat --> pm
+    pm --> build["Team builds the fix<br/>outside Tremor"]
+    build --> verify["Verification run<br/>held or refuted"]
+    verify -->|held| close["Item can close"]
+    verify -->|refuted| reopen["Reopen the finding<br/>and comment on the item"]
+    reopen --> item
+    item -.->|read back status| verify
+    find -.->|remediation draft PR| build
+
+    classDef built fill:#e6f4ea,stroke:#2e7d32,color:#1b1b1b
+    classDef planned fill:#fff8e1,stroke:#f9a825,stroke-dasharray:4 3,color:#1b1b1b
+    classDef outside fill:#f2f2f2,stroke:#757575,color:#1b1b1b
+    class exp,find,item,hook,verify built
+    class plat,reopen planned
+    class pm,build,close outside
+```
+
+Colours: green is built and merged, amber is planned, and grey is outside Tremor. The list below is the source of truth.
+
+Built:
+
+- Experiment runs write `report.json` and `report.md`, with no internal fields exposed to later steps.
+- `tremor findings` derives findings from reports, with stable ids.
+- `tremor run --sink` posts a signed event to a webhook, in JSON or CloudEvents.
+- `tremor track --repo` creates one GitHub issue per finding, deduplicated by a hidden marker. Drafting from an optional command is supported, and the evidence block is always written by Tremor.
+- `tremor mcp` exposes read tools, and a gated run tool that needs a single-use confirmation.
+
+Planned, not built:
+
+- Jira as a tracker, using the same contract as GitHub.
+- Status read-back, so a closed item reopens its finding when the verification run is refuted.
+- Platform sinks for incident.io, PagerDuty change events, and Komodor.
+- Remediation proposals as draft pull requests in the workload repository, which never merge. Two approvals are required: one in the console, and one in code review.
+
+The verification step matters most. A fix is only accepted when the same experiment is held again, not when someone closes the issue.
+
 ## MCP server (read tools)
 
 `tremor mcp` serves read-only tools to an agent over stdio, using the Model Context Protocol. It has no dependency beyond Tremor itself. The tools are `validate`, `plan`, `list_findings`, `get_report` and `list_experiments`, and each is annotated read-only. There is no run tool yet. Running is a separate feature that needs a confirmation a person gives outside the agent's session.
