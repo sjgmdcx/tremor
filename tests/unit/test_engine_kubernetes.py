@@ -112,7 +112,7 @@ def test_halt_is_a_recorded_no_op_for_pod_deletion(experiment: Experiment) -> No
     assert "controller" in note
 
 
-# --- Week 2: restore and API timeouts --------------------------------------------
+# --- restore and API timeouts --------------------------------------------
 
 
 class _Clock:

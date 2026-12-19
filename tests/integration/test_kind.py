@@ -52,7 +52,7 @@ def test_replicated_app_survives_pod_loss(tmp_path: Path) -> None:
 
 
 def test_failed_probe_aborts_and_restores(tmp_path: Path) -> None:
-    """Week 2 exit check."""
+    """A failed probe aborts the run and the blast radius is restored."""
     code, data = _run("fragile-pod-delete.tremor.yaml", tmp_path, "--expect", "aborted")
 
     assert data["status"] == "aborted", data

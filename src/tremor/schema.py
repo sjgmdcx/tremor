@@ -102,7 +102,7 @@ class PodDeleteFault(_Model):
     grace_period_seconds: int | None = Field(default=None, ge=0, le=300)
 
 
-# A discriminated union with one member today; Week 3 adds more.
+# A discriminated union with one member today; more fault types will join it.
 Fault = Annotated[PodDeleteFault, Field(discriminator="type")]
 
 
