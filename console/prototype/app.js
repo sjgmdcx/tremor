@@ -414,7 +414,7 @@
     const x = fx(f.id);
     if (x.ver) return x.ver.verdict === 'held' ? ['held', 'Verified'] : ['refuted', 'Reopened'];
     if (x.pr) return x.pr.state === 'merged' ? ['pc', 'Merged, not verified'] : ['fault', 'PR open'];
-    if (x.prop) return x.prop.status === 'rejected' ? ['neutral', 'Rejected'] : x.prop.status === 'approved' ? ['pc', 'Accepted'] : ['pc', 'Proposed'];
+    if (x.prop) return x.prop.status === 'rejected' ? ['neutral', 'Rejected'] : x.prop.status === 'approved' ? ['pc', 'Approved'] : ['pc', 'Proposed'];
     if (x.backlog) return x.backlog.status === 'failed' ? ['refuted', 'Send failed'] : ['pc', 'In backlog'];
     return ['neutral', 'New'];
   }
@@ -452,7 +452,7 @@
   function viewFindings() {
     const opts = (id, label, vals, cur) => '<label class="fsel"><span>' + label + '</span><select id="' + id + '"><option value="">All</option>' + vals.map((v) => '<option value="' + esc(v[0]) + '"' + (cur === v[0] ? ' selected' : '') + '>' + esc(v[1]) + '</option>').join('') + '</select></label>';
     const counts = ['high', 'medium', 'low'].map((s) => FINDINGS.filter((f) => f.sev === s && !['Verified', 'Rejected'].includes(fstatus(f)[1])).length);
-    const stVals = ['New', 'In backlog', 'Proposed', 'Accepted', 'Rejected', 'PR open', 'Merged, not verified', 'Verified', 'Reopened', 'Send failed'].map((v) => [v, v]);
+    const stVals = ['New', 'In backlog', 'Proposed', 'Approved', 'Rejected', 'PR open', 'Merged, not verified', 'Verified', 'Reopened', 'Send failed'].map((v) => [v, v]);
     return '<div class="page"><header><div class="t"><h1>Findings</h1><p class="lead">' + counts[0] + ' high, ' + counts[1] + ' medium and ' + counts[2] + ' low still open. Workspace mode: <strong>' + (S.cfg.mode === 'remediation' ? 'remediation' : 'backlog') + '</strong>.</p></div></header>' + tabs('f') +
       '<div class="filters"><label class="search">' + icon('search') + '<span class="sr">Search findings</span><input type="search" id="ffq" placeholder="Search findings" value="' + esc(ui.ff.q) + '"></label>' + opts('ffsev', 'Severity', [['high', 'High'], ['medium', 'Medium'], ['low', 'Low']], ui.ff.sev) + opts('ffst', 'Status', stVals, ui.ff.st) + '</div>' +
       '<section class="tblwrap" aria-label="Findings"><div id="ftbl">' + findingsRows() + '</div></section></div>';

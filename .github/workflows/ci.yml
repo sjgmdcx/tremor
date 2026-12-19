@@ -26,6 +26,17 @@ jobs:
       - run: uv run mypy
       - run: uv run pytest
 
+  console:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node --check console/prototype/app.js
+      - run: node --check console/prototype/sim.js
+      - run: node console/tests/sim.test.js
+
   kind:
     # ubuntu-24.04 runners use cgroup v2. Kubernetes 1.35+ refuses cgroup v1 by default.
     needs: check
