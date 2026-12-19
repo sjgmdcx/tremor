@@ -6,12 +6,14 @@ import pytest
 
 from tremor import cli
 
-from .fakes import FakeEngine, FakeProber
+from .fakes import FakeClock, FakeEngine, FakeProber
 
 
 @pytest.fixture(autouse=True)
-def _no_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cli, "_sleep", lambda _: None)
+def _fake_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = FakeClock()
+    monkeypatch.setattr(cli, "_sleep", clock.sleep)
+    monkeypatch.setattr(cli, "_clock", clock)
 
 
 def test_validate_ok(experiment_file: Path, capsys: pytest.CaptureFixture[str]) -> None:

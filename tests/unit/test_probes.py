@@ -67,9 +67,7 @@ def test_http_fails_on_other_status() -> None:
 
 
 def test_http_timeout_is_a_failure_not_a_crash() -> None:
-    outcome = Prober(Recorder(exc=ProbeTimeoutError("timed out after 5s"))).evaluate(
-        http_probe()
-    )
+    outcome = Prober(Recorder(exc=ProbeTimeoutError("timed out after 5s"))).evaluate(http_probe())
     assert not outcome.ok
     assert "timed out" in outcome.detail
 
@@ -145,9 +143,7 @@ def test_prometheus_http_error_fails() -> None:
 
 
 def test_prometheus_timeout_fails() -> None:
-    outcome = Prober(Recorder(exc=ProbeTimeoutError("timed out after 5s"))).evaluate(
-        prom_probe()
-    )
+    outcome = Prober(Recorder(exc=ProbeTimeoutError("timed out after 5s"))).evaluate(prom_probe())
     assert not outcome.ok
     assert "timed out" in outcome.detail
 

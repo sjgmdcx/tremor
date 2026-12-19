@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -123,8 +122,6 @@ class FakeEngine:
             detail="2/2 ready" if self.restore_ok else "1/2 ready after 120s",
             waited_seconds=3.0,
         )
-
-
 
 
 @dataclass

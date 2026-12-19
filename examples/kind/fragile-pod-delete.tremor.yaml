@@ -1,0 +1,31 @@
+apiVersion: tremor/v1alpha1
+kind: Experiment
+metadata:
+  name: fragile-survives-pod-loss
+  description: >-
+    Delete the only pod of a single-replica app. This hypothesis is expected
+    to be refuted: it demonstrates that a failed probe aborts the run and the
+    blast radius is restored.
+hypothesis: >-
+  Deleting the fragile pod does not interrupt the service.
+steadyState:
+  intervalSeconds: 1
+  probes:
+    - name: fragile-responds
+      type: http
+      url: http://127.0.0.1:30081/
+      expectStatus: 200
+      timeoutSeconds: 1
+fault:
+  type: pod-delete
+  gracePeriodSeconds: 0
+blastRadius:
+  namespace: tremor-demo
+  labelSelector: app=fragile
+  maxPods: 1
+abortConditions:
+  - probe: fragile-responds
+    consecutiveFailures: 1
+duration: 30s
+restore:
+  timeoutSeconds: 90

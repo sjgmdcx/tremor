@@ -4,11 +4,62 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from tremor.runner import RunResult
+from tremor.runner import ProbeResult, RunResult
+
+#: Above this many probe results the Markdown timeline lists failures only.
+TIMELINE_FULL_LIMIT = 50
 
 
 def _code_list(names: list[str]) -> str:
     return ", ".join(f"`{n}`" for n in names) if names else "none"
+
+
+def _cell(text: str) -> str:
+    return text.replace("|", "\\|").replace("\n", " ")
+
+
+def _phase_summary(results: list[ProbeResult], name: str, phase: str) -> str:
+    hits = [r for r in results if r.name == name and r.phase == phase]
+    if not hits:
+        return "-"
+    if phase == "during":
+        return f"{sum(r.ok for r in hits)}/{len(hits)}"
+    return "pass" if all(r.ok for r in hits) else "fail"
+
+
+def _probe_sections(result: RunResult) -> list[str]:
+    probes = result.experiment.steady_state.probes
+    lines = ["## Steady-state probes", ""]
+    if not probes:
+        return [*lines, "None declared.", ""]
+    lines += [
+        "| Probe | Type | Before | During (passed/run) | After |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for p in probes:
+        cols = [
+            _phase_summary(result.probe_results, p.name, ph) for ph in ("before", "during", "after")
+        ]
+        lines.append(f"| {p.name} | {p.type} | {' | '.join(cols)} |")
+
+    rows = result.probe_results
+    lines += ["", "## Probe timeline", ""]
+    if len(rows) > TIMELINE_FULL_LIMIT:
+        rows = [r for r in rows if not r.ok]
+        lines += [
+            f"{len(result.probe_results)} probe results; showing failures only. "
+            "The full timeline is in report.json.",
+            "",
+        ]
+    if not rows:
+        return [*lines, "No failures.", ""]
+    lines += ["| t (s) | Phase | Probe | Result | Detail |", "| --- | --- | --- | --- | --- |"]
+    lines += [
+        f"| {r.elapsed_seconds:.1f} | {r.phase} | {r.name} | {'pass' if r.ok else 'FAIL'} "
+        f"| {_cell(r.detail)} |"
+        for r in rows
+    ]
+    return [*lines, ""]
 
 
 def render_markdown(result: RunResult) -> str:
@@ -18,17 +69,26 @@ def render_markdown(result: RunResult) -> str:
     lines = [
         f"# {exp.metadata.name}",
         "",
+        f"**Verdict:** {result.verdict.value}",
+        "",
         f"**Status:** {result.status.value}" + (" (dry run)" if result.dry_run else ""),
         "",
         f"**Hypothesis:** {exp.hypothesis}",
         "",
+    ]
+    if result.abort_reason:
+        lines += [f"**Abort reason:** {result.abort_reason}", ""]
+    if result.error:
+        lines += [f"**Error:** {result.error}", ""]
+    lines += [
         "| Field | Value |",
         "| --- | --- |",
         f"| Engine | {result.engine} |",
         f"| Fault | {exp.fault.type} |",
-        f"| Blast radius | namespace `{br.namespace}`, selector `{br.label_selector}`, "
+        f"| Blast radius | namespace `{br.namespace}`, selector `{_cell(br.label_selector)}`, "
         f"max {br.max_pods} pod(s) |",
         f"| Duration | {exp.duration_seconds}s planned, {elapsed:.1f}s elapsed |",
+        f"| Probe interval | {exp.steady_state.interval_seconds}s |",
         f"| Started | {result.started_at.isoformat()} |",
         f"| Finished | {result.finished_at.isoformat()} |",
         f"| Tremor | {result.tremor_version} |",
@@ -43,8 +103,13 @@ def render_markdown(result: RunResult) -> str:
         lines.append(f"{verb}: {_code_list(result.injection.targets)}.")
     if result.halt_note:
         lines += ["", f"Halt: {result.halt_note}."]
-    if result.error:
-        lines += ["", f"Error: {result.error}"]
+
+    lines += ["", "## Restore", ""]
+    if result.restore is None:
+        lines.append("Not needed: no fault was applied.")
+    else:
+        word = "restored" if result.restore.ok else "NOT restored"
+        lines.append(f"Blast radius {word}: {result.restore.detail}.")
 
     lines += ["", "## Targets", "", "| When | Pods | Ready |", "| --- | --- | --- |"]
     for label, snap in (("Before", result.before), ("After", result.after)):
@@ -52,14 +117,7 @@ def render_markdown(result: RunResult) -> str:
             lines.append(f"| {label} | unavailable | unavailable |")
         else:
             lines.append(f"| {label} | {_code_list(snap.pods)} | {len(snap.ready)} |")
-
-    lines += ["", "## Steady-state probes", ""]
-    if not result.probes:
-        lines.append("None declared.")
-    else:
-        lines += ["| Probe | Type | Outcome |", "| --- | --- | --- |"]
-        lines += [f"| {p.name} | {p.type} | {p.outcome} |" for p in result.probes]
-    lines.append("")
+    lines += ["", *_probe_sections(result)]
     return "\n".join(lines)
 
 

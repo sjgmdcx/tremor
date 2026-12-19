@@ -83,6 +83,8 @@ Probe = Annotated[HttpProbe | PrometheusProbe, Field(discriminator="type")]
 
 class SteadyState(_Model):
     probes: list[Probe] = Field(default_factory=list)
+    #: How often probes run while the fault is active.
+    interval_seconds: int = Field(default=5, ge=1, le=300)
 
     @field_validator("probes")
     @classmethod
@@ -115,6 +117,11 @@ class BlastRadius(_Model):
         if value in PROTECTED_NAMESPACES:
             raise ValueError(f"namespace {value!r} is protected and cannot be targeted")
         return value
+
+
+class Restore(_Model):
+    #: How long to wait for the blast radius to return to its baseline.
+    timeout_seconds: int = Field(default=120, ge=1, le=MAX_DURATION_SECONDS)
 
 
 class AbortCondition(_Model):
@@ -152,6 +159,7 @@ class Experiment(_Model):
     fault: Fault
     blast_radius: BlastRadius
     abort_conditions: list[AbortCondition] = Field(default_factory=list)
+    restore: Restore = Field(default_factory=Restore)
     duration_seconds: int = Field(alias="duration")
 
     @field_validator("duration_seconds", mode="before")

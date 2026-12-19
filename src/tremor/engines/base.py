@@ -7,8 +7,9 @@ interchangeable.
 
 Mapping for the Gremlin adapter (Week 3, not built): ``inject`` maps to
 ``POST /attacks`` and returns the execution id in ``Injection.details``;
-``halt`` maps to halting that execution; ``snapshot`` stays on the
-Kubernetes API so evidence is gathered the same way whichever engine runs.
+``halt`` maps to halting that execution; ``snapshot`` and ``restore`` stay
+on the Kubernetes API so evidence and recovery are judged the same way
+whichever engine injected the fault.
 """
 
 from __future__ import annotations
@@ -35,6 +36,16 @@ class TargetSnapshot(BaseModel):
     pods: list[str]
     ready: list[str]
     taken_at: datetime | None = None
+
+
+class RestoreResult(BaseModel):
+    """Whether the blast radius returned to its baseline after the fault."""
+
+    model_config = ConfigDict(frozen=True)
+
+    ok: bool
+    detail: str
+    waited_seconds: float
 
 
 class Injection(BaseModel):
@@ -64,4 +75,11 @@ class Engine(Protocol):
 
     def halt(self, injection: Injection) -> str:
         """Stop the fault early if possible and return a note for the report."""
+        ...
+
+    def restore(self, experiment: Experiment, before: TargetSnapshot | None) -> RestoreResult:
+        """Return the blast radius to its ``before`` state, or report why not.
+
+        Must not raise for a target that stays unhealthy: that is a result.
+        """
         ...

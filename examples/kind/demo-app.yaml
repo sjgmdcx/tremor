@@ -1,4 +1,6 @@
-# Demo workload for the first experiment. Apply to a kind cluster you own.
+# Demo workloads for the examples. Apply to a kind cluster you own, created from cluster.yaml.
+# demo: three replicas, should survive losing one pod.
+# fragile: one replica, losing it takes the service down, so the abort path fires.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -42,8 +44,56 @@ metadata:
   name: demo
   namespace: tremor-demo
 spec:
+  type: NodePort
   selector:
     app: demo
   ports:
     - port: 80
       targetPort: 80
+      nodePort: 30080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fragile
+  namespace: tremor-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: fragile
+  template:
+    metadata:
+      labels:
+        app: fragile
+    spec:
+      containers:
+        - name: web
+          image: nginx:1.29-alpine
+          ports:
+            - containerPort: 80
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 80
+            periodSeconds: 2
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fragile
+  namespace: tremor-demo
+spec:
+  type: NodePort
+  selector:
+    app: fragile
+  ports:
+    - port: 80
+      targetPort: 80
+      nodePort: 30081

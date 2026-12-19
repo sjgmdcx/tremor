@@ -40,6 +40,7 @@ def test_happy_path_holds_hypothesis(experiment: Experiment) -> None:
     assert result.verdict is Verdict.HELD
     assert clock.now == pytest.approx(experiment.duration_seconds)
     assert engine.calls == ["snapshot", "inject(dry_run=False)", "restore", "snapshot"]
+    assert result.restore is not None
     assert result.restore.ok
     assert result.abort_reason is None
 
@@ -76,10 +77,11 @@ def test_failed_probe_aborts_halts_and_restores(experiment: Experiment) -> None:
 
     assert result.status is RunStatus.ABORTED
     assert result.verdict is Verdict.REFUTED
-    assert "demo-responds" in result.abort_reason
-    assert "2 consecutive" in result.abort_reason
+    assert "demo-responds" in (result.abort_reason or "")
+    assert "2 consecutive" in (result.abort_reason or "")
     assert clock.now == pytest.approx(10)
     assert engine.calls.index("halt") < engine.calls.index("restore")
+    assert result.restore is not None
     assert result.restore.ok
 
 
@@ -123,7 +125,7 @@ def test_engine_api_timeout_fails_run_and_still_restores(experiment: Experiment)
 
     assert result.status is RunStatus.FAILED
     assert result.verdict is Verdict.INCONCLUSIVE
-    assert "timed out" in result.error
+    assert "timed out" in (result.error or "")
     assert "restore" in engine.calls
 
 
@@ -132,6 +134,7 @@ def test_restore_failure_refutes(experiment: Experiment) -> None:
 
     assert result.status is RunStatus.COMPLETED
     assert result.verdict is Verdict.REFUTED
+    assert result.restore is not None
     assert not result.restore.ok
 
 
