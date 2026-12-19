@@ -2,7 +2,7 @@
 
 Experiment files are YAML, camelCase on disk, validated with Pydantic. The
 schema is engine-neutral: nothing here names Kubernetes client calls or
-Gremlin attack types, so the same file can run on any engine that supports
+any vendor's attack types, so the same file can run on any engine that supports
 the fault.
 """
 

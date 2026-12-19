@@ -2,7 +2,8 @@
 
 An engine turns an engine-neutral :class:`~tremor.schema.Experiment` into a
 real fault and knows how to stop it. The runner only talks to this protocol,
-so the native Kubernetes engine and the planned Gremlin adapter are
+so the native Kubernetes engine and planned adapters for other fault injection
+systems (Gremlin and the cloud providers' services) are
 interchangeable.
 
 Planned mapping for the Gremlin adapter (not built yet): ``inject`` maps to
