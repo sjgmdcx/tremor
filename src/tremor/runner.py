@@ -210,18 +210,30 @@ def _safe_snapshot(engine: Engine, experiment: Experiment) -> TargetSnapshot | N
         return None
 
 
+def _tolerance_exceeded(experiment: Experiment, results: list[ProbeResult]) -> bool:
+    """True if any probe failed during the fault more often than it tolerates."""
+    for probe in experiment.steady_state.probes:
+        failures = sum(
+            1 for r in results if r.name == probe.name and r.phase == "during" and not r.ok
+        )
+        if failures > probe.tolerated_failures:
+            return True
+    return False
+
+
 def _verdict(
     status: RunStatus,
     dry_run: bool,
     interrupted: bool,
     restore: RestoreResult | None,
     final_ok: bool,
+    tolerance_exceeded: bool,
 ) -> Verdict:
     if dry_run or interrupted or status in {RunStatus.NOT_STEADY, RunStatus.FAILED}:
         return Verdict.INCONCLUSIVE
     if status is RunStatus.ABORTED:
         return Verdict.REFUTED
-    if restore is not None and restore.ok and final_ok:
+    if restore is not None and restore.ok and final_ok and not tolerance_exceeded:
         return Verdict.HELD
     return Verdict.REFUTED
 
@@ -346,7 +358,14 @@ def run_experiment(
         file_hash=file_hash,
         approved_by=approved_by,
         status=status,
-        verdict=_verdict(status, dry_run, interrupted, restore, final_ok),
+        verdict=_verdict(
+            status,
+            dry_run,
+            interrupted,
+            restore,
+            final_ok,
+            _tolerance_exceeded(experiment, session.results),
+        ),
         symptoms=_symptoms(
             status=status,
             tripped=tripped,

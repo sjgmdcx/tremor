@@ -16,6 +16,7 @@ steadyState:
       url: http://127.0.0.1:30080/
       expectStatus: 200
       timeoutSeconds: 2
+      toleratedFailures: 2  # a brief blip while endpoints update is not a refutation
 fault:
   type: pod-delete
   gracePeriodSeconds: 0

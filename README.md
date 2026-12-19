@@ -85,6 +85,7 @@ steadyState:
       type: http            # or: prometheus (url, query, comparator, threshold)
       url: http://127.0.0.1:30080/
       expectStatus: 200
+      toleratedFailures: 0      # failures allowed during the fault before the run is refuted
 fault:
   type: pod-delete
   gracePeriodSeconds: 0
@@ -108,7 +109,7 @@ restore:
 4. Restore: wait up to `restore.timeoutSeconds` for the ready pod count to return to the baseline.
 5. Run every probe again and write the report.
 
-The verdict is `held` only if the run completed, restore succeeded and the final probes passed. An abort, a failed final probe or a failed restore is `refuted`. Not steady, an engine error, an operator interrupt or a dry run is `inconclusive`. `tremor run` exits 0 when the verdict is `held`; with `--expect aborted` it exits 0 when the run aborted and restore succeeded, which suits a CI gate for abort paths.
+The verdict is `held` only if the run completed, no probe failed during the fault more often than its `toleratedFailures` (default 0), restore succeeded and the final probes passed. An abort, a probe that fails during the fault beyond its tolerance, a failed final probe or a failed restore is `refuted`. A probe that blips while the fault is active therefore refutes the hypothesis unless you say how many blips are acceptable. Set `toleratedFailures` on the probe to allow some, as `examples/kind/demo-pod-delete.tremor.yaml` does. Not steady, an engine error, an operator interrupt or a dry run is `inconclusive`. `tremor run` exits 0 when the verdict is `held`; with `--expect aborted` it exits 0 when the run aborted and restore succeeded, which suits a CI gate for abort paths.
 
 Ctrl-C and SIGTERM take the same path: the run aborts, the fault is halted, the blast radius is restored and the report is written. SIGTERM is what Kubernetes sends to stop a Job. A second signal during halt or restore is ignored so cleanup always finishes. SIGKILL cannot be caught, so a run killed that way needs a manual restore.
 

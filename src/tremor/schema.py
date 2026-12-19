@@ -71,6 +71,8 @@ class HttpProbe(_Model):
     method: Literal["GET", "HEAD"] = "GET"
     expect_status: int = Field(default=200, ge=100, le=599)
     timeout_seconds: float = Field(default=5.0, gt=0, le=60)
+    #: Failures allowed while the fault is active before the run is refuted.
+    tolerated_failures: int = Field(default=0, ge=0, le=1000)
 
 
 class PrometheusProbe(_Model):
@@ -81,6 +83,8 @@ class PrometheusProbe(_Model):
     comparator: Literal["<", "<=", ">", ">=", "=="]
     threshold: float
     timeout_seconds: float = Field(default=5.0, gt=0, le=60)
+    #: Failures allowed while the fault is active before the run is refuted.
+    tolerated_failures: int = Field(default=0, ge=0, le=1000)
 
 
 Probe = Annotated[HttpProbe | PrometheusProbe, Field(discriminator="type")]

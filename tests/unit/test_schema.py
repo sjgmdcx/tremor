@@ -223,3 +223,26 @@ def test_allowed_hosts_entries_are_bare_hostnames(valid_yaml: str, host: str) ->
     data["steadyState"]["allowedHosts"].append(host)
     with pytest.raises(ValidationError):
         parse_experiment(yaml.safe_dump(data))
+
+
+# --- toleratedFailures ----------------------------------------------------------
+
+
+def test_tolerated_failures_defaults_to_zero(valid_yaml: str) -> None:
+    exp = parse_experiment(valid_yaml)
+    assert [p.tolerated_failures for p in exp.steady_state.probes] == [0, 0]
+
+
+def test_tolerated_failures_configurable(valid_yaml: str) -> None:
+    data = yaml.safe_load(valid_yaml)
+    data["steadyState"]["probes"][0]["toleratedFailures"] = 3
+    exp = parse_experiment(yaml.safe_dump(data))
+    assert exp.steady_state.probes[0].tolerated_failures == 3
+
+
+@pytest.mark.parametrize("value", [-1, 1.5, 1001, "two"])
+def test_tolerated_failures_bounded(valid_yaml: str, value: object) -> None:
+    data = yaml.safe_load(valid_yaml)
+    data["steadyState"]["probes"][0]["toleratedFailures"] = value
+    with pytest.raises(ValidationError):
+        parse_experiment(yaml.safe_dump(data))
