@@ -72,6 +72,6 @@ def test_dry_run_through_chaos_mesh_creates_nothing(tmp_path: Path) -> None:
     code, data = _run(tmp_path, "--dry-run")
 
     assert code == 0
-    assert data["dry_run"] is True
-    assert data["injection"]["dry_run"] is True
+    assert data["dryRun"] is True
+    assert data["injection"]["dryRun"] is True
     assert _podchaos_left() == []
