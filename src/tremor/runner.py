@@ -36,6 +36,7 @@ from tremor.engines.base import Engine, EngineError, Injection, RestoreResult, T
 from tremor.probes import ProbeEvaluator, ProbeOutcome, Prober
 from tremor.schema import Experiment, HttpProbe, PrometheusProbe
 from tremor.sensitivity import CONDITIONAL, INTERNAL, PUBLIC, level
+from tremor.sink import SinkDelivery
 from tremor.symptoms import RESTORE_SLOW_FRACTION, Symptom
 
 #: Longest single sleep, so an interrupt is noticed promptly.
@@ -98,6 +99,7 @@ class RunResult(BaseModel):
     halt_note: str | None = level(INTERNAL, default=None)
     restore: RestoreResult | None = level(PUBLIC, default=None)
     error: str | None = level(INTERNAL, default=None)
+    sink: SinkDelivery | None = level(PUBLIC, default=None)
 
 
 class _Aborted(Exception):

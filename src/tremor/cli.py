@@ -26,6 +26,7 @@ from tremor.probes import ProbeEvaluator, Prober
 from tremor.report import write_report
 from tremor.runner import RunResult, RunStatus, Verdict, handle_sigterm, run_experiment
 from tremor.schema import Experiment, ExperimentLoadError, load_experiment
+from tremor.sink import SINK_SECRET_ENV, SinkError, build_event, deliver, validate_sink_url
 
 EXIT_OK = 0
 EXIT_RUN_FAILED = 1
@@ -102,6 +103,16 @@ def _cmd_run(args: argparse.Namespace) -> int:
     exp = _load(args.file)
     if exp is None:
         return EXIT_USAGE
+    secret = os.environ.get(SINK_SECRET_ENV)
+    if args.sink:
+        try:
+            validate_sink_url(args.sink)
+        except SinkError as exc:
+            print(f"sink: {exc}", file=sys.stderr)
+            return EXIT_USAGE
+        if not secret:
+            print(f"--sink needs {SINK_SECRET_ENV} to be set; nothing was run", file=sys.stderr)
+            return EXIT_USAGE
     approved_by: str | None = None
     if args.approved:
         try:
@@ -137,6 +148,16 @@ def _cmd_run(args: argparse.Namespace) -> int:
             clock=_clock,
         )
     json_path, md_path = write_report(result, args.report_dir)
+    if args.sink and secret:
+        delivery = deliver(
+            args.sink, build_event(result, args.sink_format), secret, args.sink_format
+        )
+        result.sink = delivery
+        json_path.write_text(
+            result.model_dump_json(indent=2, by_alias=True) + "\n", encoding="utf-8"
+        )
+        if not delivery.delivered:
+            print(f"sink: not delivered after {delivery.attempts} attempt(s)", file=sys.stderr)
     code = EXIT_OK if _succeeded(result, args.expect) else EXIT_RUN_FAILED
     if args.json:
         print(
@@ -333,6 +354,18 @@ def _parser() -> argparse.ArgumentParser:
         "--started-by",
         help="who or what started the run, recorded in the report "
         "(default: $TREMOR_STARTED_BY, else not recorded)",
+    )
+    run.add_argument(
+        "--sink",
+        metavar="URL",
+        help="POST a sanitised, signed event to this https URL when the run finishes. "
+        f"Needs {SINK_SECRET_ENV}",
+    )
+    run.add_argument(
+        "--sink-format",
+        choices=["json", "cloudevents"],
+        default="json",
+        help="event format for --sink (default: %(default)s)",
     )
     run.set_defaults(func=_cmd_run)
     return parser

@@ -454,6 +454,45 @@
       "title": "RunStatus",
       "type": "string"
     },
+    "SinkDelivery": {
+      "properties": {
+        "format": {
+          "enum": [
+            "json",
+            "cloudevents"
+          ],
+          "title": "Format",
+          "type": "string"
+        },
+        "attempts": {
+          "title": "Attempts",
+          "type": "integer"
+        },
+        "delivered": {
+          "title": "Delivered",
+          "type": "boolean"
+        },
+        "httpStatus": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Httpstatus"
+        }
+      },
+      "required": [
+        "format",
+        "attempts",
+        "delivered"
+      ],
+      "title": "SinkDelivery",
+      "type": "object"
+    },
     "SteadyState": {
       "additionalProperties": false,
       "properties": {
@@ -777,6 +816,18 @@
       "default": null,
       "title": "Error",
       "x-tremor-sensitivity": "internal"
+    },
+    "sink": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SinkDelivery"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "x-tremor-sensitivity": "public"
     }
   },
   "required": [

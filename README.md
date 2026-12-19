@@ -176,6 +176,12 @@ An approval is a record, not authentication: `--by` is a name you supply. Keep `
 
 Each finding has an id built from the experiment, the context and the kind, so the same problem keeps its id across runs. Dry runs are ignored. The output is written to `tremor-findings/findings.json` and printed as a summary, or as JSON with `--json`. Nothing leaves the machine. Findings carry observed facts only and none of the internal fields from the run record.
 
+## Webhook sink
+
+`tremor run --sink https://…` sends one event to an HTTPS endpoint when the run finishes. It needs `TREMOR_SINK_SECRET` set, and without it the run refuses to start. The body is signed with HMAC-SHA256 in the `X-Tremor-Signature: sha256=…` header. Use `--sink-format cloudevents` for a CloudEvents 1.0 envelope (`dev.tremor.run.finished`). The default is plain JSON.
+
+The event has the experiment name, engine, verdict, status, symptoms, dry-run flag, times, file hash and approver. It leaves out the kubeconfig context, probe URLs and details, abort and halt notes, and error text. Delivery retries connection errors, 429 and 5xx up to three attempts in total, with a one-second and then two-second wait. It does not follow redirects. The outcome is written to the report as `sink`. A failed delivery prints a warning and does not change the run's exit code.
+
 ## Engines
 
 An engine is whatever injects the fault. Pick one per run with `--engine`; the experiment file stays the same.
