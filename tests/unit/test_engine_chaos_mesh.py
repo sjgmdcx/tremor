@@ -247,3 +247,53 @@ def test_snapshot_matches_native_engine(experiment: Experiment) -> None:
     native = KubernetesEngine(core_v1=api).snapshot(experiment)
     other = _engine(api, custom).snapshot(experiment)
     assert (native.pods, native.ready) == (other.pods, other.ready)
+
+
+# --- deletion is asynchronous (finalizers) ----------------------------------------------
+
+
+def test_restore_waits_for_the_object_to_finish_deleting(experiment: Experiment) -> None:
+    api = _pods()
+    custom = FakeCustomObjectsApi(core=api, delete_delay_gets=3)
+    clock = FakeClock()
+    engine = _engine(api, custom, clock)
+    before = engine.snapshot(experiment)
+    engine.inject(experiment)
+    api.pods.append(make_pod("demo-replacement"))
+    started = clock.now
+
+    result = engine.restore(experiment, before)
+
+    assert result.ok
+    assert custom.objects == {}
+    assert clock.now > started
+
+
+def test_restore_fails_if_the_object_never_goes_away(experiment: Experiment) -> None:
+    api = _pods()
+    custom = FakeCustomObjectsApi(core=api, delete_delay_gets=None)
+    engine = _engine(api, custom)
+    before = engine.snapshot(experiment)
+    engine.inject(experiment)
+    api.pods.append(make_pod("demo-replacement"))
+
+    result = engine.restore(experiment, before)
+
+    assert not result.ok
+    assert "still" in result.detail
+    assert "PodChaos" in result.detail
+
+
+def test_restore_after_halt_still_confirms_deletion(experiment: Experiment) -> None:
+    api = _pods()
+    custom = FakeCustomObjectsApi(core=api, delete_delay_gets=2)
+    engine = _engine(api, custom)
+    before = engine.snapshot(experiment)
+    injection = engine.inject(experiment)
+    engine.halt(injection)
+    api.pods.append(make_pod("demo-replacement"))
+
+    result = engine.restore(experiment, before)
+
+    assert result.ok
+    assert custom.objects == {}

@@ -151,3 +151,19 @@ def test_unknown_engine_rejected(experiment_file: Path) -> None:
 def test_build_engine_rejects_unknown_name() -> None:
     with pytest.raises(ValueError, match="unknown engine"):
         cli.build_engine(None, "nope")
+
+
+def test_completed_dry_run_exits_zero(
+    experiment_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch(monkeypatch, FakeEngine())
+    code = cli.main(["run", str(experiment_file), "--dry-run", "--report-dir", str(tmp_path)])
+    assert code == 0
+
+
+def test_dry_run_that_is_not_steady_exits_nonzero(
+    experiment_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch(monkeypatch, FakeEngine(), FakeProber(script={"demo-responds": [False]}))
+    code = cli.main(["run", str(experiment_file), "--dry-run", "--report-dir", str(tmp_path)])
+    assert code == 1

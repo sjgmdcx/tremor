@@ -163,6 +163,10 @@ class FakeCustomObjectsApi:
     #: Condition to publish once the kill happened; None means never injected.
     final_condition: str | None = "AllInjected"
     fail_create: Exception | None = None
+    #: Like a Chaos Mesh finalizer: a deleted object stays visible for this many
+    #: reads (marked with deletionTimestamp) before it disappears. None = forever.
+    delete_delay_gets: int | None = 0
+    pending_delete: dict[tuple[str, str], int] = field(default_factory=dict)
     objects: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
     created: list[dict[str, Any]] = field(default_factory=list)
     deleted: list[tuple[str, str]] = field(default_factory=list)
@@ -206,17 +210,32 @@ class FakeCustomObjectsApi:
         self, group: str, version: str, namespace: str, plural: str, name: str, **kw: Any
     ) -> dict[str, Any]:
         self.kwargs_seen.append(kw)
-        try:
-            return self.objects[(namespace, name)]
-        except KeyError:
-            raise FakeApiException(404, "not found") from None
+        key = (namespace, name)
+        if key not in self.objects:
+            raise FakeApiException(404, "not found")
+        if key in self.pending_delete:
+            left = self.pending_delete[key]
+            if left == 0:
+                del self.objects[key]
+                del self.pending_delete[key]
+                raise FakeApiException(404, "not found")
+            if left > 0:
+                self.pending_delete[key] = left - 1
+        return self.objects[key]
 
     def delete_namespaced_custom_object(
         self, group: str, version: str, namespace: str, plural: str, name: str, **kw: Any
     ) -> dict[str, Any]:
         self.kwargs_seen.append(kw)
-        if (namespace, name) not in self.objects:
+        key = (namespace, name)
+        if key not in self.objects:
             raise FakeApiException(404, "not found")
-        del self.objects[(namespace, name)]
-        self.deleted.append((namespace, name))
+        self.deleted.append(key)
+        if self.delete_delay_gets == 0:
+            del self.objects[key]
+        else:
+            self.objects[key]["metadata"]["deletionTimestamp"] = "2026-12-19T12:00:00Z"
+            self.pending_delete[key] = (
+                -1 if self.delete_delay_gets is None else self.delete_delay_gets
+            )
         return {"status": "Success"}
