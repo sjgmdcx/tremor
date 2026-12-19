@@ -8,6 +8,7 @@ import os
 import sys
 import time
 from collections.abc import Sequence
+from pathlib import Path
 
 from pydantic import ValidationError
 
@@ -21,12 +22,20 @@ from tremor.approval import (
     write_approval,
 )
 from tremor.engines.base import Engine, EngineError
-from tremor.findings import derive_findings, findings_document, load_records, write_findings
+from tremor.findings import (
+    FINDINGS_FILE,
+    Finding,
+    derive_findings,
+    findings_document,
+    load_records,
+    write_findings,
+)
 from tremor.probes import ProbeEvaluator, Prober
 from tremor.report import write_report
 from tremor.runner import RunResult, RunStatus, Verdict, handle_sigterm, run_experiment
 from tremor.schema import Experiment, ExperimentLoadError, load_experiment
 from tremor.sink import SINK_SECRET_ENV, SinkError, build_event, deliver, validate_sink_url
+from tremor.tracker import GitHubTracker, TrackerError, track_findings
 
 EXIT_OK = 0
 EXIT_RUN_FAILED = 1
@@ -287,6 +296,39 @@ def _cmd_findings(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+TRACKER_TOKEN_ENV = "GITHUB_TOKEN"  # noqa: S105 (env var name, not a secret)
+
+
+def _cmd_track(args: argparse.Namespace) -> int:
+    path = Path(args.findings_dir) / FINDINGS_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        findings = [Finding.model_validate(f) for f in data["findings"]]
+    except (OSError, ValueError, KeyError) as exc:
+        print(
+            f"cannot read findings from {path}: {exc}; run tremor findings first", file=sys.stderr
+        )
+        return EXIT_USAGE
+    token = os.environ.get(TRACKER_TOKEN_ENV, "")
+    if not args.dry_run and not token:
+        print(f"creating items needs {TRACKER_TOKEN_ENV}; nothing was sent", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        tracker = GitHubTracker(args.repo, token)
+        results = track_findings(findings, tracker, dry_run=args.dry_run)
+    except TrackerError as exc:
+        print(f"tracker: {exc}", file=sys.stderr)
+        return EXIT_RUN_FAILED
+    for r in results:
+        if r.dry_run:
+            print(f"would create: {r.title} ({r.finding_id})")
+        elif r.created and r.ref is not None:
+            print(f"created #{r.ref.id}: {r.title} ({r.finding_id})")
+        elif r.ref is not None:
+            print(f"already tracked #{r.ref.id}: {r.title} ({r.finding_id})")
+    return EXIT_OK
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="tremor", description=__doc__)
     parser.add_argument("--version", action="version", version=f"tremor {__version__}")
@@ -322,6 +364,14 @@ def _parser() -> argparse.ArgumentParser:
     )
     findings.add_argument("--json", action="store_true", help="print the findings as JSON")
     findings.set_defaults(func=_cmd_findings)
+
+    track = sub.add_parser("track", help="create proposed items for findings on a GitHub repo")
+    track.add_argument("--findings-dir", default=DEFAULT_FINDINGS_DIR, help="default: %(default)s")
+    track.add_argument("--repo", required=True, help="owner/name of the repository for items")
+    track.add_argument(
+        "--dry-run", action="store_true", help="print what would be created; send nothing"
+    )
+    track.set_defaults(func=_cmd_track)
 
     run = sub.add_parser("run", help="run an experiment and write a report")
     run.add_argument("file")

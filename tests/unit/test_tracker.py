@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -10,7 +11,6 @@ from tremor import cli
 from tremor.findings import Finding, FindingKind, findings_document
 from tremor.tracker import (
     GitHubTracker,
-    ItemRef,
     TrackerError,
     finding_marker,
     render_item,
@@ -52,11 +52,13 @@ class FakeGitHub:
         path = parts.path
         payload = json.loads(body) if body else {}
         if method == "GET" and path == "/search/issues":
-            needle = parse_qs(parts.query)["q"][0]
+            query = parse_qs(parts.query)["q"][0]
+            needle = re.search(r'"([^"]+)"', query)
+            assert needle is not None, "search must quote the finding id"
             hits = [
                 {"number": n, "html_url": f"https://github.test/i/{n}"}
                 for n, issue in self.issues.items()
-                if issue["body"] and needle.split(" ")[0] in issue["body"]
+                if needle.group(1) in issue["body"]
             ]
             return 200, json.dumps({"items": hits}).encode()
         if method == "POST" and path == "/repos/o/r/issues":
@@ -88,12 +90,12 @@ class FakeGitHub:
         return 404, b"{}"
 
 
-@pytest.fixture()
+@pytest.fixture
 def github() -> FakeGitHub:
     return FakeGitHub()
 
 
-@pytest.fixture()
+@pytest.fixture
 def gh_tracker(github: FakeGitHub) -> GitHubTracker:
     return GitHubTracker("o/r", "token", transport=github)
 
@@ -101,7 +103,8 @@ def gh_tracker(github: FakeGitHub) -> GitHubTracker:
 def test_item_text_carries_the_finding_id_and_observed_facts() -> None:
     title, body = render_item(_finding())
 
-    assert "refuted" in title and "demo" in title
+    assert "refuted" in title
+    assert "demo" in title
     assert finding_marker("f-demo-refuted") in body
     assert "2026-12-19T09:00:00Z" in body
     assert "Proposed" in body or "proposed" in body.lower()
@@ -130,14 +133,18 @@ def test_tracking_twice_does_not_duplicate(gh_tracker: GitHubTracker, github: Fa
 
 
 def test_dry_run_makes_no_requests(github: FakeGitHub) -> None:
-    results = track_findings([_finding()], GitHubTracker("o/r", "token", transport=github), dry_run=True)
+    results = track_findings(
+        [_finding()], GitHubTracker("o/r", "token", transport=github), dry_run=True
+    )
 
     assert github.requests == []
     assert results[0].created is False
     assert results[0].dry_run is True
 
 
-def test_read_status_reports_open_then_closed(gh_tracker: GitHubTracker, github: FakeGitHub) -> None:
+def test_read_status_reports_open_then_closed(
+    gh_tracker: GitHubTracker, github: FakeGitHub
+) -> None:
     (result,) = track_findings([_finding()], gh_tracker)
     ref = result.ref
     assert ref is not None
@@ -161,7 +168,9 @@ def test_comment_and_reopen(gh_tracker: GitHubTracker, github: FakeGitHub) -> No
 
 
 def test_http_errors_raise_tracker_error(github: FakeGitHub) -> None:
-    def refuse(method: str, url: str, headers: dict[str, str], body: bytes | None) -> tuple[int, bytes]:
+    def refuse(
+        method: str, url: str, headers: dict[str, str], body: bytes | None
+    ) -> tuple[int, bytes]:
         return 403, b'{"message":"forbidden"}'
 
     tracker = GitHubTracker("o/r", "token", transport=refuse)
@@ -180,9 +189,7 @@ def test_cli_track_dry_run_needs_no_token(
         json.dumps(findings_document([_finding()])), encoding="utf-8"
     )
 
-    code = cli.main(
-        ["track", "--findings-dir", str(findings_dir), "--repo", "o/r", "--dry-run"]
-    )
+    code = cli.main(["track", "--findings-dir", str(findings_dir), "--repo", "o/r", "--dry-run"])
 
     assert code == 0
     assert "would create" in capsys.readouterr().out
