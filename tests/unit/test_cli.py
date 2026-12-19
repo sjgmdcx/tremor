@@ -6,7 +6,12 @@ import pytest
 
 from tremor import cli
 
-from .fakes import FakeEngine
+from .fakes import FakeEngine, FakeProber
+
+
+@pytest.fixture(autouse=True)
+def _no_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli, "_sleep", lambda _: None)
 
 
 def test_validate_ok(experiment_file: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -21,14 +26,20 @@ def test_validate_bad_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
     assert "invalid" in capsys.readouterr().err.lower()
 
 
-def test_run_writes_report(
+def _patch(
+    monkeypatch: pytest.MonkeyPatch, engine: FakeEngine, prober: FakeProber | None = None
+) -> None:
+    monkeypatch.setattr(cli, "build_engine", lambda context: engine)
+    monkeypatch.setattr(cli, "build_prober", lambda: prober or FakeProber())
+
+
+def test_run_writes_report_and_exits_zero_when_held(
     experiment_file: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr(cli, "build_engine", lambda context: FakeEngine())
-    monkeypatch.setattr(cli, "_sleep", lambda _: None)
+    _patch(monkeypatch, FakeEngine())
     out = tmp_path / "reports"
 
     code = cli.main(["run", str(experiment_file), "--report-dir", str(out), "--yes"])
@@ -36,13 +47,15 @@ def test_run_writes_report(
     assert code == 0
     assert list(out.rglob("report.json"))
     assert list(out.rglob("report.md"))
-    assert "completed" in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "completed" in printed
+    assert "held" in printed
 
 
 def test_run_without_yes_refuses_on_non_tty(
     experiment_file: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(cli, "build_engine", lambda context: FakeEngine())
+    _patch(monkeypatch, FakeEngine())
     monkeypatch.setattr("sys.stdin.isatty", lambda: False)
 
     assert cli.main(["run", str(experiment_file)]) == 2
@@ -52,9 +65,32 @@ def test_run_without_yes_refuses_on_non_tty(
 def test_failed_run_exit_code(
     experiment_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(cli, "build_engine", lambda context: FakeEngine(fail_inject=True))
-    monkeypatch.setattr(cli, "_sleep", lambda _: None)
-
+    _patch(monkeypatch, FakeEngine(fail_inject=True))
     code = cli.main(["run", str(experiment_file), "--report-dir", str(tmp_path), "--yes"])
-
     assert code == 1
+
+
+def test_aborted_run_exit_code(
+    experiment_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch(monkeypatch, FakeEngine(), FakeProber(script={"demo-responds": [True, False]}))
+    code = cli.main(["run", str(experiment_file), "--report-dir", str(tmp_path), "--yes"])
+    assert code == 1
+
+
+def test_expect_abort_flag_inverts_exit_code(
+    experiment_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch(monkeypatch, FakeEngine(), FakeProber(script={"demo-responds": [True, False]}))
+    code = cli.main(
+        [
+            "run",
+            str(experiment_file),
+            "--report-dir",
+            str(tmp_path),
+            "--yes",
+            "--expect",
+            "aborted",
+        ]
+    )
+    assert code == 0

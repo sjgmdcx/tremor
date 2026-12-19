@@ -142,3 +142,23 @@ def test_shipped_examples_are_valid() -> None:
     assert examples, "expected at least one example experiment"
     for path in examples:
         load_experiment(path)
+
+
+def test_probe_interval_and_restore_defaults(valid_yaml: str) -> None:
+    exp = parse_experiment(valid_yaml)
+    assert exp.steady_state.interval_seconds == 5
+    assert exp.restore.timeout_seconds == 120
+
+
+def test_probe_interval_and_restore_configurable(valid_yaml: str) -> None:
+    exp = parse_experiment(
+        _mutate(valid_yaml, steadyState__intervalSeconds=1, restore={"timeoutSeconds": 30})
+    )
+    assert exp.steady_state.interval_seconds == 1
+    assert exp.restore.timeout_seconds == 30
+
+
+@pytest.mark.parametrize("interval", [0, 301])
+def test_probe_interval_bounded(valid_yaml: str, interval: int) -> None:
+    with pytest.raises(ValidationError):
+        parse_experiment(_mutate(valid_yaml, steadyState__intervalSeconds=interval))
