@@ -221,32 +221,9 @@ Not in this version: placing items on a GitHub Project in a "Proposed" column, a
 
 The loop turns a chaos experiment into work a team can track, and then checks the result. Tremor does the first steps. People approve and build the fix.
 
-```mermaid
-flowchart TD
-    exp["Experiment run<br/>report.json"] --> find["Findings<br/>tremor findings"]
-    find --> item["Tracker item<br/>tremor track: GitHub issue"]
-    find --> hook["Webhook sink<br/>JSON or CloudEvents"]
-    find --> plat["Platform sinks<br/>incident.io, PagerDuty, Komodor"]
-    item --> pm["Product manager or team<br/>approves on the board"]
-    hook --> pm
-    plat --> pm
-    pm --> build["Team builds the fix<br/>outside Tremor"]
-    build --> verify["Verification run<br/>held or refuted"]
-    verify -->|held| close["Item can close"]
-    verify -->|refuted| reopen["Reopen the finding<br/>and comment on the item"]
-    reopen --> item
-    item -.->|read back status| verify
-    find -.->|remediation draft PR| build
+![The findings loop: experiment run, finding, item draft, board, product review, team lifecycle, verification](docs/diagrams/findings-loop.svg)
 
-    classDef built fill:#e6f4ea,stroke:#2e7d32,color:#1b1b1b
-    classDef planned fill:#fff8e1,stroke:#f9a825,stroke-dasharray:4 3,color:#1b1b1b
-    classDef outside fill:#f2f2f2,stroke:#757575,color:#1b1b1b
-    class exp,find,item,hook,verify built
-    class plat,reopen planned
-    class pm,build,close outside
-```
-
-Colours: green is built and merged, amber is planned, and grey is outside Tremor. The list below is the source of truth.
+Each step is tagged built, planned or outside Tremor. The list below is the source of truth.
 
 Built:
 
