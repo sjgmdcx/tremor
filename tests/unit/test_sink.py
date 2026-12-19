@@ -24,7 +24,7 @@ from tremor.sink import (
 from .fakes import FakeClock, FakeEngine, FakeProber
 
 URL = "https://hooks.example.com/tremor"
-SECRET = "test-secret"
+SECRET = "test-secret"  # noqa: S105 (test value)
 
 
 def _result(valid_yaml: str) -> RunResult:
@@ -127,9 +127,7 @@ def test_gives_up_after_three_attempts() -> None:
 
 
 def test_connection_errors_are_retried_without_status() -> None:
-    delivery = deliver(
-        URL, b"{}", SECRET, post=Replies(OSError("refused")), sleep=lambda _: None
-    )
+    delivery = deliver(URL, b"{}", SECRET, post=Replies(OSError("refused")), sleep=lambda _: None)
 
     assert delivery.delivered is False
     assert delivery.attempts == 3
@@ -174,9 +172,7 @@ def test_cli_records_delivery_in_report(
     monkeypatch.setattr(sink, "_default_post", Replies(200))
     out = tmp_path / "reports"
 
-    code = cli.main(
-        ["run", str(experiment_file), "--report-dir", str(out), "--yes", "--sink", URL]
-    )
+    code = cli.main(["run", str(experiment_file), "--report-dir", str(out), "--yes", "--sink", URL])
 
     assert code == 0
     (report,) = out.rglob("report.json")
