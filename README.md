@@ -109,6 +109,16 @@ restore:
 
 The verdict is `held` only if the run completed, restore succeeded and the final probes passed. An abort, a failed final probe or a failed restore is `refuted`. Not steady, an engine error, an operator interrupt or a dry run is `inconclusive`. `tremor run` exits 0 when the verdict is `held`; with `--expect aborted` it exits 0 when the run aborted and restore succeeded, which suits a CI gate for abort paths.
 
+Ctrl-C and SIGTERM take the same path: the run aborts, the fault is halted, the blast radius is restored and the report is written. SIGTERM is what Kubernetes sends to stop a Job. A second signal during halt or restore is ignored so cleanup always finishes. SIGKILL cannot be caught, so a run killed that way needs a manual restore.
+
+## Run record
+
+`report.json` is the machine-readable record of a run, with camelCase keys. Consumers should check `schemaVersion` (currently `1`) and treat a higher number as unknown. Besides the status, verdict, probe results, injection and restore details it records:
+
+- `context`: the kubeconfig context passed with `--context`, or null for the current context.
+- `expect`: the `--expect` value (`held` or `aborted`) the run was judged against.
+- `startedBy`: who or what started the run, from `--started-by` or `$TREMOR_STARTED_BY`. Null when neither is set. Tremor never fills it in from the operating system.
+
 Probe failures are data, not crashes: timeouts, refused connections, wrong status codes, empty or multi-series Prometheus results and NaN all count as a failed check with the reason recorded. Kubernetes API calls have a 10 second request timeout, and restore keeps polling through transient API errors.
 
 Guard rails enforced by the schema: unknown fields are rejected, `kube-system`, `kube-public` and `kube-node-lease` cannot be targeted, a label selector is mandatory, `maxPods` is 1 to 10, duration is at most one hour, and abort conditions must name a declared probe.

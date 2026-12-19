@@ -58,7 +58,7 @@ def _podchaos_left() -> list[str]:
 def test_pod_kill_through_chaos_mesh_holds_and_cleans_up(tmp_path: Path) -> None:
     code, data = _run(tmp_path)
 
-    assert data["status"] == "completed", data.get("abort_reason") or data.get("error")
+    assert data["status"] == "completed", data.get("abortReason") or data.get("error")
     assert data["verdict"] == "held"
     assert code == 0
     assert data["engine"] == "chaos-mesh"
