@@ -229,3 +229,66 @@ def test_handle_sigterm_restores_previous_handler() -> None:
     with handle_sigterm():
         assert signal.getsignal(signal.SIGTERM) is not before
     assert signal.getsignal(signal.SIGTERM) is before
+
+
+# --- symptoms -----------------------------------------------------------------
+
+
+def test_clean_run_has_no_symptoms(experiment: Experiment) -> None:
+    result, _, _, _ = _run(experiment)
+    assert result.symptoms == []
+
+
+def test_not_steady_symptoms(experiment: Experiment) -> None:
+    from tremor.symptoms import Symptom
+
+    result, _, _, _ = _run(experiment, prober=FakeProber(script={"demo-responds": [False]}))
+    assert result.symptoms == [Symptom.NOT_STEADY, Symptom.PROBE_HTTP_STATUS]
+
+
+def test_abort_symptoms_are_deduplicated_in_order(experiment: Experiment) -> None:
+    from tremor.symptoms import Symptom
+
+    prober = FakeProber(script={"demo-responds": [True, True, False, False, False, True]})
+    result, _, _, _ = _run(experiment, prober=prober)
+    assert result.status is RunStatus.ABORTED
+    assert result.symptoms == [Symptom.PROBE_HTTP_STATUS, Symptom.ABORT_TRIPPED]
+
+
+def test_operator_interrupt_is_not_an_abort_trip(experiment: Experiment) -> None:
+    def interrupted(_: float) -> None:
+        raise KeyboardInterrupt
+
+    result = run_experiment(experiment, FakeEngine(), prober=FakeProber(), sleep=interrupted)
+    assert result.symptoms == []
+
+
+def test_single_replica_symptom(experiment: Experiment) -> None:
+    from tremor.symptoms import Symptom
+
+    result, _, _, _ = _run(experiment, engine=FakeEngine(ready_before=1))
+    assert result.symptoms == [Symptom.SINGLE_REPLICA]
+
+
+def test_slow_restore_symptom(experiment: Experiment) -> None:
+    from tremor.symptoms import Symptom
+
+    # Default restore timeout is 120s; half of it counts as slow.
+    result, _, _, _ = _run(experiment, engine=FakeEngine(restore_waited=60.0))
+    assert result.restore is not None
+    assert result.restore.ok
+    assert result.symptoms == [Symptom.RESTORE_SLOW]
+    fast, _, _, _ = _run(experiment, engine=FakeEngine(restore_waited=59.9))
+    assert fast.symptoms == []
+
+
+def test_failed_restore_symptom(experiment: Experiment) -> None:
+    from tremor.symptoms import Symptom
+
+    result, _, _, _ = _run(experiment, engine=FakeEngine(restore_ok=False, restore_waited=120.0))
+    assert result.symptoms == [Symptom.RESTORE_FAILED]
+
+
+def test_symptoms_serialise_as_plain_strings(experiment: Experiment) -> None:
+    result, _, _, _ = _run(experiment, engine=FakeEngine(ready_before=1))
+    assert json.loads(result.model_dump_json(by_alias=True))["symptoms"] == ["single_replica"]

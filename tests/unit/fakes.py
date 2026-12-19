@@ -9,6 +9,7 @@ from typing import Any
 
 from tremor.engines.base import EngineError, Injection, RestoreResult, TargetSnapshot
 from tremor.probes import ProbeOutcome
+from tremor.symptoms import Symptom
 from tremor.schema import Experiment, HttpProbe, PrometheusProbe
 
 
@@ -88,6 +89,8 @@ class FakeEngine:
     name: str = "fake"
     fail_inject: bool = False
     restore_ok: bool = True
+    restore_waited: float = 3.0
+    ready_before: int = 2
     calls: list[str] = field(default_factory=list)
 
     def snapshot(self, experiment: Experiment) -> TargetSnapshot:
@@ -96,7 +99,7 @@ class FakeEngine:
             namespace=experiment.blast_radius.namespace,
             label_selector=experiment.blast_radius.label_selector,
             pods=["demo-a", "demo-b"],
-            ready=["demo-a", "demo-b"],
+            ready=["demo-a", "demo-b"][: self.ready_before],
         )
 
     def inject(self, experiment: Experiment, *, dry_run: bool = False) -> Injection:
@@ -120,7 +123,7 @@ class FakeEngine:
         return RestoreResult(
             ok=self.restore_ok,
             detail="2/2 ready" if self.restore_ok else "1/2 ready after 120s",
-            waited_seconds=3.0,
+            waited_seconds=self.restore_waited,
         )
 
 
@@ -138,7 +141,11 @@ class FakeProber:
             raise RuntimeError("prober bug")
         outcomes = self.script.get(probe.name, [True])
         ok = outcomes.pop(0) if len(outcomes) > 1 else outcomes[0]
-        return ProbeOutcome(ok=ok, detail="ok" if ok else "scripted failure")
+        return ProbeOutcome(
+            ok=ok,
+            detail="ok" if ok else "scripted failure",
+            symptom=None if ok else Symptom.PROBE_HTTP_STATUS,
+        )
 
 
 class FakeApiException(Exception):
