@@ -1,10 +1,14 @@
 # Tremor
 
-Chaos experiments as code for Kubernetes: declare a hypothesis, inject a bounded fault, verify steady state, abort safely and keep the evidence.
+Chaos-as-Code (CaC) for Kubernetes: declare a hypothesis, inject a bounded fault, verify steady state, abort safely and keep the evidence.
 
 > **Run Tremor only against clusters you own or are explicitly authorised to test.** It deletes real pods.
 
-**Status: pre-alpha (Week 2 of 4).** What works today: the experiment schema, a native pod-deletion engine using the official Kubernetes Python client, HTTP and Prometheus steady-state probes, automatic abort when a probe keeps failing, restore (waiting for the blast radius to return to its baseline), and a Markdown and JSON report with a verdict. An optional adapter that integrates with Gremlin arrives in Week 3.
+**Status: pre-alpha.** What works today: the experiment schema, a native pod-deletion engine using the official Kubernetes Python client, HTTP and Prometheus steady-state probes, automatic abort when a probe keeps failing, restore (waiting for the blast radius to return to its baseline), and a Markdown and JSON report with a verdict. An optional adapter that integrates with Gremlin is planned.
+
+## Chaos-as-Code (CaC)
+
+CaC means the experiment is a reviewable file in your repository, not a click-through in a console. Each experiment states its hypothesis, blast radius, abort conditions and restore expectations in YAML, so it can be reviewed in a pull request, run the same way locally and in CI, and leave a report that reads well in git. The name of the practice is CaC, in the same spirit as infrastructure as code.
 
 ## Quickstart (kind)
 
