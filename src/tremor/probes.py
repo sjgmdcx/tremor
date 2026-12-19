@@ -21,6 +21,7 @@ from typing import Any, Protocol
 from pydantic import BaseModel
 
 from tremor.schema import HttpProbe, PrometheusProbe
+from tremor.symptoms import Symptom
 
 #: ``fetch(method, url, timeout_seconds) -> (status, body)``.
 Fetch = Callable[[str, str, float], tuple[int, bytes]]
@@ -44,6 +45,7 @@ class ProbeTimeoutError(Exception):
 class ProbeOutcome(BaseModel):
     ok: bool
     detail: str
+    symptom: Symptom | None = None
 
 
 class ProbeEvaluator(Protocol):
@@ -96,9 +98,13 @@ class Prober:
         try:
             return self._fetch(method, url, timeout)
         except ProbeTimeoutError as exc:
-            return ProbeOutcome(ok=False, detail=str(exc))
+            return ProbeOutcome(ok=False, detail=str(exc), symptom=Symptom.PROBE_TIMEOUT)
         except (OSError, ValueError) as exc:
-            return ProbeOutcome(ok=False, detail=f"request failed: {exc}")
+            return ProbeOutcome(
+                ok=False,
+                detail=f"request failed: {exc}",
+                symptom=Symptom.PROBE_CONNECTION_ERROR,
+            )
 
     def _http(self, probe: HttpProbe) -> ProbeOutcome:
         got = self._get(probe.method, probe.url, probe.timeout_seconds)
@@ -107,7 +113,11 @@ class Prober:
         status, _ = got
         if status == probe.expect_status:
             return ProbeOutcome(ok=True, detail=f"HTTP {status}")
-        return ProbeOutcome(ok=False, detail=f"HTTP {status}, expected {probe.expect_status}")
+        return ProbeOutcome(
+            ok=False,
+            detail=f"HTTP {status}, expected {probe.expect_status}",
+            symptom=Symptom.PROBE_HTTP_STATUS,
+        )
 
     def _prometheus(self, probe: PrometheusProbe) -> ProbeOutcome:
         url = (
@@ -120,25 +130,41 @@ class Prober:
             return got
         status, body = got
         if status != 200:
-            return ProbeOutcome(ok=False, detail=f"Prometheus returned HTTP {status}")
+            return ProbeOutcome(
+                ok=False,
+                detail=f"Prometheus returned HTTP {status}",
+                symptom=Symptom.PROBE_HTTP_STATUS,
+            )
         try:
             payload = json.loads(body)
         except ValueError:
-            return ProbeOutcome(ok=False, detail="Prometheus response is not JSON")
+            return ProbeOutcome(
+                ok=False,
+                detail="Prometheus response is not JSON",
+                symptom=Symptom.PROBE_INVALID_RESULT,
+            )
         value = _extract_value(payload)
         if isinstance(value, ProbeOutcome):
             return value
         if math.isnan(value):
-            return ProbeOutcome(ok=False, detail="query returned NaN")
+            return ProbeOutcome(
+                ok=False, detail="query returned NaN", symptom=Symptom.PROBE_INVALID_RESULT
+            )
         passed = _COMPARATORS[probe.comparator](value, probe.threshold)
         rel = probe.comparator if passed else f"not {probe.comparator}"
-        return ProbeOutcome(ok=passed, detail=f"value {value:g} {rel} {probe.threshold:g}")
+        return ProbeOutcome(
+            ok=passed,
+            detail=f"value {value:g} {rel} {probe.threshold:g}",
+            symptom=None if passed else Symptom.PROMETHEUS_THRESHOLD,
+        )
 
 
 def _extract_value(payload: Any) -> float | ProbeOutcome:
     if not isinstance(payload, dict) or payload.get("status") != "success":
         err = payload.get("error", "unknown") if isinstance(payload, dict) else "unknown"
-        return ProbeOutcome(ok=False, detail=f"Prometheus query error: {err}")
+        return ProbeOutcome(
+            ok=False, detail=f"Prometheus query error: {err}", symptom=Symptom.PROBE_INVALID_RESULT
+        )
     data = payload.get("data") or {}
     kind: Any = data.get("resultType")
     result: Any = data.get("result")
@@ -147,12 +173,24 @@ def _extract_value(payload: Any) -> float | ProbeOutcome:
             return float(result[1])
         if kind == "vector":
             if not result:
-                return ProbeOutcome(ok=False, detail="query returned no data")
+                return ProbeOutcome(
+                    ok=False, detail="query returned no data", symptom=Symptom.PROBE_INVALID_RESULT
+                )
             if len(result) > 1:
                 return ProbeOutcome(
-                    ok=False, detail=f"query returned {len(result)} series; expected 1"
+                    ok=False,
+                    detail=f"query returned {len(result)} series; expected 1",
+                    symptom=Symptom.PROBE_INVALID_RESULT,
                 )
             return float(result[0]["value"][1])
     except (TypeError, KeyError, IndexError, ValueError):
-        return ProbeOutcome(ok=False, detail="cannot read value from Prometheus result")
-    return ProbeOutcome(ok=False, detail=f"unsupported result type {kind!r}; use an instant query")
+        return ProbeOutcome(
+            ok=False,
+            detail="cannot read value from Prometheus result",
+            symptom=Symptom.PROBE_INVALID_RESULT,
+        )
+    return ProbeOutcome(
+        ok=False,
+        detail=f"unsupported result type {kind!r}; use an instant query",
+        symptom=Symptom.PROBE_INVALID_RESULT,
+    )

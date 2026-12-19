@@ -25,6 +25,8 @@ from pydantic import (
 )
 from pydantic.alias_generators import to_camel
 
+from tremor.sensitivity import INTERNAL, level
+
 API_VERSION = "tremor/v1alpha1"
 
 #: Hard ceiling on a single experiment's fault window.
@@ -65,7 +67,7 @@ class Metadata(_Model):
 class HttpProbe(_Model):
     type: Literal["http"]
     name: DnsLabel
-    url: NonBlank
+    url: NonBlank = level(INTERNAL)
     method: Literal["GET", "HEAD"] = "GET"
     expect_status: int = Field(default=200, ge=100, le=599)
     timeout_seconds: float = Field(default=5.0, gt=0, le=60)
@@ -74,8 +76,8 @@ class HttpProbe(_Model):
 class PrometheusProbe(_Model):
     type: Literal["prometheus"]
     name: DnsLabel
-    url: NonBlank
-    query: NonBlank
+    url: NonBlank = level(INTERNAL)
+    query: NonBlank = level(INTERNAL)
     comparator: Literal["<", "<=", ">", ">=", "=="]
     threshold: float
     timeout_seconds: float = Field(default=5.0, gt=0, le=60)
@@ -114,7 +116,7 @@ def _probe_host(url: str) -> str:
 class SteadyState(_Model):
     #: Hosts the probes may call. Every probe URL host must be listed, so loopback,
     #: link-local and cloud metadata addresses are only reachable when named here.
-    allowed_hosts: list[str] = Field(default_factory=list)
+    allowed_hosts: list[str] = level(INTERNAL, default_factory=list)
     probes: list[Probe] = Field(default_factory=list)
     #: How often probes run while the fault is active.
     interval_seconds: int = Field(default=5, ge=1, le=300)

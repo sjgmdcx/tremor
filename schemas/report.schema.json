@@ -1,0 +1,781 @@
+{
+  "$defs": {
+    "AbortCondition": {
+      "additionalProperties": false,
+      "properties": {
+        "probe": {
+          "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+          "title": "Probe",
+          "type": "string"
+        },
+        "consecutiveFailures": {
+          "default": 1,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Consecutivefailures",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "probe"
+      ],
+      "title": "AbortCondition",
+      "type": "object"
+    },
+    "BlastRadius": {
+      "additionalProperties": false,
+      "properties": {
+        "namespace": {
+          "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+          "title": "Namespace",
+          "type": "string"
+        },
+        "labelSelector": {
+          "minLength": 1,
+          "title": "Labelselector",
+          "type": "string"
+        },
+        "maxPods": {
+          "default": 1,
+          "maximum": 10,
+          "minimum": 1,
+          "title": "Maxpods",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "namespace",
+        "labelSelector"
+      ],
+      "title": "BlastRadius",
+      "type": "object"
+    },
+    "Experiment": {
+      "additionalProperties": false,
+      "properties": {
+        "apiVersion": {
+          "const": "tremor/v1alpha1",
+          "title": "Apiversion",
+          "type": "string"
+        },
+        "kind": {
+          "const": "Experiment",
+          "title": "Kind",
+          "type": "string"
+        },
+        "metadata": {
+          "$ref": "#/$defs/Metadata"
+        },
+        "hypothesis": {
+          "minLength": 1,
+          "title": "Hypothesis",
+          "type": "string"
+        },
+        "steadyState": {
+          "$ref": "#/$defs/SteadyState"
+        },
+        "fault": {
+          "discriminator": {
+            "mapping": {
+              "pod-delete": "#/$defs/PodDeleteFault"
+            },
+            "propertyName": "type"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/PodDeleteFault"
+            }
+          ],
+          "title": "Fault"
+        },
+        "blastRadius": {
+          "$ref": "#/$defs/BlastRadius"
+        },
+        "abortConditions": {
+          "items": {
+            "$ref": "#/$defs/AbortCondition"
+          },
+          "title": "Abortconditions",
+          "type": "array"
+        },
+        "restore": {
+          "$ref": "#/$defs/Restore"
+        },
+        "duration": {
+          "title": "Duration",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "apiVersion",
+        "kind",
+        "metadata",
+        "hypothesis",
+        "fault",
+        "blastRadius",
+        "duration"
+      ],
+      "title": "Experiment",
+      "type": "object"
+    },
+    "HttpProbe": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "http",
+          "title": "Type",
+          "type": "string"
+        },
+        "name": {
+          "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+          "title": "Name",
+          "type": "string"
+        },
+        "url": {
+          "minLength": 1,
+          "title": "Url",
+          "type": "string",
+          "x-tremor-sensitivity": "internal"
+        },
+        "method": {
+          "default": "GET",
+          "enum": [
+            "GET",
+            "HEAD"
+          ],
+          "title": "Method",
+          "type": "string"
+        },
+        "expectStatus": {
+          "default": 200,
+          "maximum": 599,
+          "minimum": 100,
+          "title": "Expectstatus",
+          "type": "integer"
+        },
+        "timeoutSeconds": {
+          "default": 5.0,
+          "exclusiveMinimum": 0,
+          "maximum": 60,
+          "title": "Timeoutseconds",
+          "type": "number"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "url"
+      ],
+      "title": "HttpProbe",
+      "type": "object"
+    },
+    "Injection": {
+      "description": "Record of a fault an engine started.",
+      "properties": {
+        "engine": {
+          "title": "Engine",
+          "type": "string"
+        },
+        "faultType": {
+          "title": "Faulttype",
+          "type": "string"
+        },
+        "targets": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Targets",
+          "type": "array"
+        },
+        "startedAt": {
+          "format": "date-time",
+          "title": "Startedat",
+          "type": "string"
+        },
+        "dryRun": {
+          "default": false,
+          "title": "Dryrun",
+          "type": "boolean"
+        },
+        "details": {
+          "additionalProperties": true,
+          "title": "Details",
+          "type": "object"
+        }
+      },
+      "required": [
+        "engine",
+        "faultType",
+        "targets",
+        "startedAt"
+      ],
+      "title": "Injection",
+      "type": "object"
+    },
+    "Metadata": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "Metadata",
+      "type": "object"
+    },
+    "PodDeleteFault": {
+      "additionalProperties": false,
+      "description": "Delete pods and let their controller replace them.",
+      "properties": {
+        "type": {
+          "const": "pod-delete",
+          "title": "Type",
+          "type": "string"
+        },
+        "gracePeriodSeconds": {
+          "anyOf": [
+            {
+              "maximum": 300,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Graceperiodseconds"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "PodDeleteFault",
+      "type": "object"
+    },
+    "ProbeResult": {
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string",
+          "x-tremor-sensitivity": "public"
+        },
+        "type": {
+          "title": "Type",
+          "type": "string",
+          "x-tremor-sensitivity": "public"
+        },
+        "phase": {
+          "title": "Phase",
+          "type": "string",
+          "x-tremor-sensitivity": "public"
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean",
+          "x-tremor-sensitivity": "public"
+        },
+        "detail": {
+          "title": "Detail",
+          "type": "string",
+          "x-tremor-sensitivity": "internal"
+        },
+        "symptom": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Symptom"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "x-tremor-sensitivity": "public"
+        },
+        "at": {
+          "format": "date-time",
+          "title": "At",
+          "type": "string",
+          "x-tremor-sensitivity": "public"
+        },
+        "elapsedSeconds": {
+          "title": "Elapsedseconds",
+          "type": "number",
+          "x-tremor-sensitivity": "public"
+        }
+      },
+      "required": [
+        "name",
+        "type",
+        "phase",
+        "ok",
+        "detail",
+        "at",
+        "elapsedSeconds"
+      ],
+      "title": "ProbeResult",
+      "type": "object"
+    },
+    "PrometheusProbe": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "prometheus",
+          "title": "Type",
+          "type": "string"
+        },
+        "name": {
+          "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+          "title": "Name",
+          "type": "string"
+        },
+        "url": {
+          "minLength": 1,
+          "title": "Url",
+          "type": "string",
+          "x-tremor-sensitivity": "internal"
+        },
+        "query": {
+          "minLength": 1,
+          "title": "Query",
+          "type": "string",
+          "x-tremor-sensitivity": "internal"
+        },
+        "comparator": {
+          "enum": [
+            "<",
+            "<=",
+            ">",
+            ">=",
+            "=="
+          ],
+          "title": "Comparator",
+          "type": "string"
+        },
+        "threshold": {
+          "title": "Threshold",
+          "type": "number"
+        },
+        "timeoutSeconds": {
+          "default": 5.0,
+          "exclusiveMinimum": 0,
+          "maximum": 60,
+          "title": "Timeoutseconds",
+          "type": "number"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "url",
+        "query",
+        "comparator",
+        "threshold"
+      ],
+      "title": "PrometheusProbe",
+      "type": "object"
+    },
+    "Restore": {
+      "additionalProperties": false,
+      "properties": {
+        "timeoutSeconds": {
+          "default": 120,
+          "maximum": 3600,
+          "minimum": 1,
+          "title": "Timeoutseconds",
+          "type": "integer"
+        }
+      },
+      "title": "Restore",
+      "type": "object"
+    },
+    "RestoreResult": {
+      "description": "Whether the blast radius returned to its baseline after the fault.",
+      "properties": {
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "detail": {
+          "title": "Detail",
+          "type": "string",
+          "x-tremor-sensitivity": "internal"
+        },
+        "waitedSeconds": {
+          "title": "Waitedseconds",
+          "type": "number"
+        }
+      },
+      "required": [
+        "ok",
+        "detail",
+        "waitedSeconds"
+      ],
+      "title": "RestoreResult",
+      "type": "object"
+    },
+    "RunStatus": {
+      "enum": [
+        "completed",
+        "aborted",
+        "failed",
+        "not-steady"
+      ],
+      "title": "RunStatus",
+      "type": "string"
+    },
+    "SteadyState": {
+      "additionalProperties": false,
+      "properties": {
+        "allowedHosts": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowedhosts",
+          "type": "array",
+          "x-tremor-sensitivity": "internal"
+        },
+        "probes": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "http": "#/$defs/HttpProbe",
+                "prometheus": "#/$defs/PrometheusProbe"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/HttpProbe"
+              },
+              {
+                "$ref": "#/$defs/PrometheusProbe"
+              }
+            ]
+          },
+          "title": "Probes",
+          "type": "array"
+        },
+        "intervalSeconds": {
+          "default": 5,
+          "maximum": 300,
+          "minimum": 1,
+          "title": "Intervalseconds",
+          "type": "integer"
+        }
+      },
+      "title": "SteadyState",
+      "type": "object"
+    },
+    "Symptom": {
+      "enum": [
+        "not_steady",
+        "probe_http_status",
+        "probe_timeout",
+        "probe_connection_error",
+        "probe_invalid_result",
+        "prometheus_threshold",
+        "abort_tripped",
+        "restore_slow",
+        "restore_failed",
+        "single_replica"
+      ],
+      "title": "Symptom",
+      "type": "string"
+    },
+    "TargetSnapshot": {
+      "description": "What the blast radius looked like at one moment.",
+      "properties": {
+        "namespace": {
+          "title": "Namespace",
+          "type": "string"
+        },
+        "labelSelector": {
+          "title": "Labelselector",
+          "type": "string"
+        },
+        "pods": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Pods",
+          "type": "array"
+        },
+        "ready": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Ready",
+          "type": "array"
+        },
+        "takenAt": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Takenat"
+        }
+      },
+      "required": [
+        "namespace",
+        "labelSelector",
+        "pods",
+        "ready"
+      ],
+      "title": "TargetSnapshot",
+      "type": "object"
+    },
+    "Verdict": {
+      "enum": [
+        "held",
+        "refuted",
+        "inconclusive"
+      ],
+      "title": "Verdict",
+      "type": "string"
+    }
+  },
+  "properties": {
+    "schemaVersion": {
+      "default": 1,
+      "title": "Schemaversion",
+      "type": "integer",
+      "x-tremor-sensitivity": "public"
+    },
+    "tremorVersion": {
+      "title": "Tremorversion",
+      "type": "string",
+      "x-tremor-sensitivity": "public"
+    },
+    "experiment": {
+      "$ref": "#/$defs/Experiment",
+      "x-tremor-sensitivity": "public"
+    },
+    "engine": {
+      "title": "Engine",
+      "type": "string",
+      "x-tremor-sensitivity": "public"
+    },
+    "context": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Context",
+      "x-tremor-sensitivity": "conditional"
+    },
+    "expect": {
+      "default": "held",
+      "title": "Expect",
+      "type": "string",
+      "x-tremor-sensitivity": "public"
+    },
+    "startedBy": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Startedby",
+      "x-tremor-sensitivity": "public"
+    },
+    "fileHash": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Filehash",
+      "x-tremor-sensitivity": "public"
+    },
+    "approvedBy": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Approvedby",
+      "x-tremor-sensitivity": "public"
+    },
+    "status": {
+      "$ref": "#/$defs/RunStatus",
+      "x-tremor-sensitivity": "public"
+    },
+    "verdict": {
+      "$ref": "#/$defs/Verdict",
+      "x-tremor-sensitivity": "public"
+    },
+    "symptoms": {
+      "items": {
+        "$ref": "#/$defs/Symptom"
+      },
+      "title": "Symptoms",
+      "type": "array",
+      "x-tremor-sensitivity": "public"
+    },
+    "dryRun": {
+      "title": "Dryrun",
+      "type": "boolean",
+      "x-tremor-sensitivity": "public"
+    },
+    "startedAt": {
+      "format": "date-time",
+      "title": "Startedat",
+      "type": "string",
+      "x-tremor-sensitivity": "public"
+    },
+    "finishedAt": {
+      "format": "date-time",
+      "title": "Finishedat",
+      "type": "string",
+      "x-tremor-sensitivity": "public"
+    },
+    "before": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TargetSnapshot"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "x-tremor-sensitivity": "public"
+    },
+    "after": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TargetSnapshot"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "x-tremor-sensitivity": "public"
+    },
+    "injection": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Injection"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "x-tremor-sensitivity": "public"
+    },
+    "probeResults": {
+      "items": {
+        "$ref": "#/$defs/ProbeResult"
+      },
+      "title": "Proberesults",
+      "type": "array",
+      "x-tremor-sensitivity": "public"
+    },
+    "abortReason": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Abortreason",
+      "x-tremor-sensitivity": "internal"
+    },
+    "haltNote": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Haltnote",
+      "x-tremor-sensitivity": "internal"
+    },
+    "restore": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RestoreResult"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "x-tremor-sensitivity": "public"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Error",
+      "x-tremor-sensitivity": "internal"
+    }
+  },
+  "required": [
+    "tremorVersion",
+    "experiment",
+    "engine",
+    "status",
+    "verdict",
+    "dryRun",
+    "startedAt",
+    "finishedAt",
+    "probeResults"
+  ],
+  "title": "RunResult",
+  "type": "object"
+}

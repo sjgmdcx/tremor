@@ -219,6 +219,11 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_schema(_: argparse.Namespace) -> int:
+    print(json.dumps(RunResult.model_json_schema(by_alias=True, mode="serialization"), indent=2))
+    return EXIT_OK
+
+
 def _cmd_approve(args: argparse.Namespace) -> int:
     try:
         path = write_approval(args.file, args.approvals_dir, approved_by=args.by, note=args.note)
@@ -256,6 +261,9 @@ def _parser() -> argparse.ArgumentParser:
     plan.add_argument("--json", action="store_true", help="print the plan as JSON")
     plan.add_argument("--approvals-dir", default=DEFAULT_APPROVALS_DIR, help="default: %(default)s")
     plan.set_defaults(func=_cmd_plan)
+
+    schema = sub.add_parser("schema", help="print the JSON Schema of report.json")
+    schema.set_defaults(func=_cmd_schema)
 
     approve = sub.add_parser("approve", help="record that a person approved this exact file")
     approve.add_argument("file")

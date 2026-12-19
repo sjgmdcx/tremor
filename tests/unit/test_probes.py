@@ -244,12 +244,17 @@ def test_prometheus_symptoms() -> None:
     from tremor.symptoms import Symptom
 
     breach = prom_body("vector", [{"metric": {}, "value": [1, "0.9"]}])
-    assert Prober(Recorder(body=breach)).evaluate(prom_probe()).symptom is Symptom.PROMETHEUS_THRESHOLD
+    assert (
+        Prober(Recorder(body=breach)).evaluate(prom_probe()).symptom is Symptom.PROMETHEUS_THRESHOLD
+    )
     for body in (
         prom_body("vector", []),
         prom_body("vector", [{"value": [1, "NaN"]}]),
         prom_body("vector", [], status="error"),
         b"<html>not json</html>",
     ):
-        assert Prober(Recorder(body=body)).evaluate(prom_probe()).symptom is Symptom.PROBE_INVALID_RESULT
+        assert (
+            Prober(Recorder(body=body)).evaluate(prom_probe()).symptom
+            is Symptom.PROBE_INVALID_RESULT
+        )
     assert Prober(Recorder(status=500)).evaluate(prom_probe()).symptom is Symptom.PROBE_HTTP_STATUS
