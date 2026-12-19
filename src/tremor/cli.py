@@ -8,6 +8,7 @@ import os
 import sys
 import time
 from collections.abc import Sequence
+from datetime import timedelta
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -339,12 +340,45 @@ def _cmd_track(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+DEFAULT_CONFIRM_DIR = str(Path.home() / ".tremor" / "confirmations")
+
+
+def _cmd_confirm(args: argparse.Namespace) -> int:
+    from datetime import datetime, timezone
+
+    from tremor.confirm import ConfirmError, create_confirmation
+
+    if _load(args.file) is None:
+        return EXIT_USAGE
+    try:
+        require_approval(args.file, args.approvals_dir)
+        token = create_confirmation(
+            args.file,
+            args.context,
+            args.confirm_dir,
+            now=datetime.now(timezone.utc),
+            ttl=timedelta(minutes=args.minutes),
+        )
+    except (ApprovalError, ConfirmError) as exc:
+        print(f"not confirmed: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    print(token)
+    print(
+        f"single-use, valid {args.minutes} minutes, for context {args.context!r}. "
+        "Give it to the run tool once and do not share it.",
+        file=sys.stderr,
+    )
+    return EXIT_OK
+
+
 def _cmd_mcp(args: argparse.Namespace) -> int:
     server = mcp_server.MCPServer(
         report_dir=args.report_dir,
         findings_dir=args.findings_dir,
         approvals_dir=args.approvals_dir,
         experiments_dir=args.experiments_dir,
+        confirm_dir=args.confirm_dir,
+        allowed_contexts=args.allow_context,
     )
     mcp_server.serve(server, sys.stdin, sys.stdout)
     return EXIT_OK
@@ -405,7 +439,28 @@ def _parser() -> argparse.ArgumentParser:
     mcp.add_argument("--findings-dir", default=DEFAULT_FINDINGS_DIR, help="default: %(default)s")
     mcp.add_argument("--approvals-dir", default=DEFAULT_APPROVALS_DIR, help="default: %(default)s")
     mcp.add_argument("--experiments-dir", default=".", help="default: %(default)s")
+    mcp.add_argument("--confirm-dir", default=DEFAULT_CONFIRM_DIR, help="default: %(default)s")
+    mcp.add_argument(
+        "--allow-context",
+        action="append",
+        default=[],
+        metavar="CONTEXT",
+        help="a kubeconfig context the run tool may target. Repeat for several. "
+        "Default: none, so the run tool refuses everything",
+    )
     mcp.set_defaults(func=_cmd_mcp)
+
+    confirm = sub.add_parser(
+        "confirm", help="create a single-use token that lets an agent run an approved file"
+    )
+    confirm.add_argument("file")
+    confirm.add_argument("--context", required=True, help="kubeconfig context for the run")
+    confirm.add_argument("--minutes", type=int, default=10, help="validity (default: %(default)s)")
+    confirm.add_argument("--confirm-dir", default=DEFAULT_CONFIRM_DIR, help="default: %(default)s")
+    confirm.add_argument(
+        "--approvals-dir", default=DEFAULT_APPROVALS_DIR, help="default: %(default)s"
+    )
+    confirm.set_defaults(func=_cmd_confirm)
 
     run = sub.add_parser("run", help="run an experiment and write a report")
     run.add_argument("file")

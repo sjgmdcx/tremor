@@ -13,18 +13,30 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
+import subprocess
+import sys
+from collections.abc import Callable
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, TextIO
 
 from pydantic import ValidationError
 
 from tremor import __version__
+from tremor.approval import ApprovalError, require_approval
+from tremor.confirm import ConfirmError, consume_confirmation
 from tremor.findings import FINDINGS_FILE
 from tremor.schema import ExperimentLoadError, load_experiment
 
+RUN_TIMEOUT_MARGIN_SECONDS = 300.0
+RUN_KILL_GRACE_SECONDS = 60.0
+RunCmd = Callable[[list[str], dict[str, str], float], tuple[int, str]]
+
 PROTOCOL_VERSION = "2024-11-05"
 READ_TOOLS = ("validate", "plan", "list_findings", "get_report", "list_experiments")
+RUN_TOOLS = ("run_approved",)
 EXPERIMENT_SUFFIX = ".tremor.yaml"
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
@@ -60,6 +72,20 @@ _TOOL_SPECS: dict[str, dict[str, Any]] = {
     "list_experiments": {
         "description": "List experiment files in the configured directory. No file contents.",
         "inputSchema": {"type": "object", "properties": {}},
+    },
+    "run_approved": {
+        "description": "Run an approved experiment in an allowlisted context. Needs a single-use "
+        "token that a person created outside this session with `tremor confirm`.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "file": {"type": "string"},
+                "context": {"type": "string"},
+                "token": {"type": "string"},
+            },
+            "required": ["file", "context", "token"],
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": True},
     },
 }
 
@@ -99,6 +125,23 @@ def sanitise_report(data: dict[str, Any]) -> dict[str, Any]:
     return clean
 
 
+def _default_run(argv: list[str], env: dict[str, str], timeout: float) -> tuple[int, str]:
+    """Run the CLI. On timeout, send SIGTERM so the runner restores, then wait."""
+    proc = subprocess.Popen(  # noqa: S603 (argv built here, no shell)
+        argv, env=env, stdout=subprocess.PIPE, text=True
+    )
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.terminate()
+        try:
+            out, _ = proc.communicate(timeout=RUN_KILL_GRACE_SECONDS)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, _ = proc.communicate()
+    return int(proc.returncode), out or ""
+
+
 class MCPServer:
     def __init__(
         self,
@@ -107,11 +150,19 @@ class MCPServer:
         findings_dir: Path | str,
         approvals_dir: Path | str,
         experiments_dir: Path | str,
+        confirm_dir: Path | str = "tremor-confirmations",
+        allowed_contexts: list[str] | None = None,
+        run_cmd: RunCmd | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._report_dir = Path(report_dir)
         self._findings_dir = Path(findings_dir)
         self._approvals_dir = Path(approvals_dir)
         self._experiments_dir = Path(experiments_dir)
+        self._confirm_dir = Path(confirm_dir)
+        self._allowed = set(allowed_contexts or [])
+        self._run = run_cmd or _default_run
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
 
     # Protocol
 
@@ -131,7 +182,11 @@ class MCPServer:
             )
         if method == "tools/list":
             tools = [
-                {"name": name, **spec, "annotations": {"readOnlyHint": True}}
+                {
+                    "name": name,
+                    **spec,
+                    "annotations": spec.get("annotations", {"readOnlyHint": True}),
+                }
                 for name, spec in _TOOL_SPECS.items()
             ]
             return _ok(msg_id, {"tools": tools})
@@ -149,6 +204,7 @@ class MCPServer:
             "list_findings": self._list_findings,
             "get_report": self._get_report,
             "list_experiments": self._list_experiments,
+            "run_approved": self._run_approved,
         }.get(name)
         if handler is None:
             return _result({"error": f"unknown tool: {name}"}, is_error=True)
@@ -204,6 +260,41 @@ class MCPServer:
             raise ToolError("report path escapes the report directory")
         data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
         return sanitise_report(data)
+
+    def _run_approved(self, args: dict[str, Any]) -> dict[str, Any]:
+        path = _str_arg(args, "file")
+        context = _str_arg(args, "context")
+        token = _str_arg(args, "token")
+        if context not in self._allowed:
+            raise ToolError(f"context {context!r} is not on the allowlist")
+        try:
+            exp = load_experiment(path)
+            require_approval(path, self._approvals_dir)
+            consume_confirmation(token, path, context, self._confirm_dir, now=self._clock())
+        except (ApprovalError, ConfirmError, ExperimentLoadError, OSError) as exc:
+            raise ToolError(f"run refused: {exc}") from exc
+        except ValidationError as exc:
+            raise ToolError(f"run refused: {exc}") from exc
+        argv = [
+            sys.executable, "-m", "tremor.cli", "run", path,
+            "--context", context,
+            "--approved", "--yes",
+            "--report-dir", str(self._report_dir),
+            "--approvals-dir", str(self._approvals_dir),
+            "--json",
+        ]  # fmt: skip
+        env = dict(os.environ, TREMOR_STARTED_BY="mcp")
+        timeout = float(exp.duration_seconds) + RUN_TIMEOUT_MARGIN_SECONDS
+        code, out = self._run(argv, env, timeout)
+        lines = [line for line in out.splitlines() if line.strip()]
+        summary: dict[str, Any] = {}
+        if lines:
+            try:
+                parsed = json.loads(lines[-1])
+                summary = parsed if isinstance(parsed, dict) else {}
+            except json.JSONDecodeError:
+                summary = {"raw": lines[-1][:500]}
+        return {"exitCode": code, "summary": summary}
 
     def _list_experiments(self, _: dict[str, Any]) -> dict[str, Any]:
         found: list[dict[str, Any]] = []
