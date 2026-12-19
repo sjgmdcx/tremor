@@ -79,7 +79,7 @@ def test_verdict_state_refutes_and_serves_503(valid_yaml: str) -> None:
 
 
 def _probe_result(ok: bool) -> Any:
-    from datetime import UTC, datetime
+    from datetime import datetime, timezone
 
     from tremor.runner import ProbeResult
 
@@ -90,7 +90,7 @@ def _probe_result(ok: bool) -> Any:
         ok=ok,
         detail="ok" if ok else "scripted failure",
         symptom=None,
-        at=datetime.now(UTC),
+        at=datetime.now(timezone.utc),
         elapsed_seconds=1.0,
     )
 
@@ -113,7 +113,7 @@ def test_endpoint_returns_200_then_503(valid_yaml: str) -> None:
         assert refused.value.code == 503
 
         with pytest.raises(urllib.error.HTTPError) as missing:
-            urllib.request.urlopen(url.replace("/verdict", "/other"), timeout=5)
+            urllib.request.urlopen(url.replace("/verdict", "/other"), timeout=5)  # noqa: S310
         assert missing.value.code == 404
     finally:
         server.shutdown()
@@ -129,7 +129,7 @@ def test_observe_report_says_the_blast_radius_is_unenforced(
 
     data = json.loads(json_path.read_text(encoding="utf-8"))
     assert data["blastRadiusEnforced"] is False
-    assert "not enforced by Tremor" in md_path.read_text(encoding="utf-8")
+    assert "did not enforce the blast radius" in md_path.read_text(encoding="utf-8")
 
 
 def test_push_runs_are_marked_enforced(valid_yaml: str) -> None:
@@ -148,7 +148,7 @@ def test_push_runs_are_marked_enforced(valid_yaml: str) -> None:
     )
 
     assert result.blast_radius_enforced is True
-    assert "not enforced by Tremor" not in render_markdown(result)
+    assert "did not enforce the blast radius" not in render_markdown(result)
 
 
 def test_cli_observe_exits_zero_when_held(

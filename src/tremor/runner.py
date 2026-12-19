@@ -100,6 +100,7 @@ class RunResult(BaseModel):
     restore: RestoreResult | None = level(PUBLIC, default=None)
     error: str | None = level(INTERNAL, default=None)
     sink: SinkDelivery | None = level(PUBLIC, default=None)
+    blast_radius_enforced: bool = level(PUBLIC, default=True)
 
 
 class _Aborted(Exception):
@@ -140,10 +141,15 @@ class _Session:
         experiment: Experiment,
         prober: ProbeEvaluator,
         clock: Callable[[], float],
+        *,
+        enforce_aborts: bool = True,
+        on_result: Callable[[ProbeResult], None] | None = None,
     ) -> None:
         self.experiment = experiment
         self.prober = prober
         self.clock = clock
+        self.enforce_aborts = enforce_aborts
+        self.on_result = on_result
         self.t0 = clock()
         self.results: list[ProbeResult] = []
         self._streaks: dict[str, int] = {}
@@ -165,6 +171,8 @@ class _Session:
             elapsed_seconds=round(self.clock() - self.t0, 3),
         )
         self.results.append(result)
+        if self.on_result is not None:
+            self.on_result(result)
         return result
 
     def check_all(self, phase: str) -> bool:
@@ -183,7 +191,7 @@ class _Session:
                     f"probe {probe.name!r} failed {streak} consecutive time(s) "
                     f"(limit {limit}): {result.detail}"
                 )
-        if tripped:
+        if tripped and self.enforce_aborts:
             raise _Aborted(tripped)
 
 
@@ -230,9 +238,14 @@ def _verdict(
     restore: RestoreResult | None,
     final_ok: bool,
     tolerance_exceeded: bool,
+    *,
+    observe: bool = False,
 ) -> Verdict:
     if dry_run or interrupted or status in {RunStatus.NOT_STEADY, RunStatus.FAILED}:
         return Verdict.INCONCLUSIVE
+    if observe:
+        # Nothing was restored by Tremor, so restore does not enter the rule.
+        return Verdict.HELD if final_ok and not tolerance_exceeded else Verdict.REFUTED
     if status is RunStatus.ABORTED:
         return Verdict.REFUTED
     if restore is not None and restore.ok and final_ok and not tolerance_exceeded:
@@ -273,12 +286,17 @@ def _symptoms(
     return found
 
 
+EXTERNAL_ENGINE = "external"
+
+
 def run_experiment(
     experiment: Experiment,
-    engine: Engine,
+    engine: Engine | None,
     *,
     prober: ProbeEvaluator | None = None,
     dry_run: bool = False,
+    observe: bool = False,
+    on_result: Callable[[ProbeResult], None] | None = None,
     context: str | None = None,
     expect: str = "held",
     started_by: str | None = None,
@@ -289,7 +307,15 @@ def run_experiment(
 ) -> RunResult:
     global _cleanup_active
     started = datetime.now(timezone.utc)
-    session = _Session(experiment, prober or Prober(), clock)
+    if engine is None and not observe:
+        raise ValueError("an engine is required unless observe is set")
+    session = _Session(
+        experiment,
+        prober or Prober(),
+        clock,
+        enforce_aborts=not observe,
+        on_result=on_result,
+    )
     status = RunStatus.COMPLETED
     injection: Injection | None = None
     injected = False
@@ -303,11 +329,23 @@ def run_experiment(
     tripped = False
 
     try:
-        before = engine.snapshot(experiment)
+        if engine is not None and not observe:
+            before = engine.snapshot(experiment)
         if not session.check_all("before"):
             status = RunStatus.NOT_STEADY
             error = "steady state not met before injection; no fault injected"
+        elif observe:
+            # An external tool injects the fault. Tremor only watches.
+            _hold(
+                session,
+                experiment.duration_seconds,
+                experiment.steady_state.interval_seconds,
+                sleep,
+                clock,
+            )
         else:
+            if engine is None:
+                raise RuntimeError("engine is required for a push run")
             injected = not dry_run
             injection = engine.inject(experiment, dry_run=dry_run)
             if not dry_run:
@@ -334,7 +372,12 @@ def run_experiment(
 
     _cleanup_active = True
     try:
-        if status is not RunStatus.COMPLETED and injection is not None and not injection.dry_run:
+        if (
+            engine is not None
+            and status is not RunStatus.COMPLETED
+            and injection is not None
+            and not injection.dry_run
+        ):
             try:
                 halt_note = engine.halt(injection)
             except EngineError as exc:
@@ -342,18 +385,20 @@ def run_experiment(
 
         if injected:
             # Also runs after an engine error mid-injection: pods may already be gone.
+            if engine is None:
+                raise RuntimeError("engine is required to restore")
             restore = engine.restore(experiment, before)
-            if not interrupted:
-                final_ok = session.check_all("after")
+        if (injected or observe) and not interrupted:
+            final_ok = session.check_all("after")
 
-        after = _safe_snapshot(engine, experiment)
+        after = _safe_snapshot(engine, experiment) if engine is not None else None
     finally:
         _cleanup_active = False
 
     return RunResult(
         tremor_version=__version__,
         experiment=experiment,
-        engine=engine.name,
+        engine=engine.name if engine is not None else EXTERNAL_ENGINE,
         context=context,
         expect=expect,
         started_by=started_by,
@@ -367,6 +412,7 @@ def run_experiment(
             restore,
             final_ok,
             _tolerance_exceeded(experiment, session.results),
+            observe=observe,
         ),
         symptoms=_symptoms(
             status=status,
@@ -377,6 +423,7 @@ def run_experiment(
             restore_timeout=experiment.restore.timeout_seconds,
         ),
         dry_run=dry_run,
+        blast_radius_enforced=not observe,
         started_at=started,
         finished_at=datetime.now(timezone.utc),
         before=before,

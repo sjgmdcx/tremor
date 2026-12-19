@@ -211,6 +211,12 @@ Tremor stores only the token's SHA-256 digest, and deletes the record on use. Th
 
 This is a gate against an agent acting alone. It is not an identity check. Keep the confirmation directory (default `~/.tremor/confirmations`) outside any path the agent can write to.
 
+## Observe mode
+
+`tremor observe FILE` watches the probes while an external tool injects the fault. Tremor does not inject, restore or abort. It applies the same verdict rule as a push run, so a probe failing during the fault beyond its `toleratedFailures` refutes the hypothesis. The report has `engine: external` and `blastRadiusEnforced: false`, and its Markdown carries a banner saying so. Exit code is 0 when held and 1 otherwise.
+
+`--verdict-port PORT` serves `GET /verdict` while the run goes on. It returns 200 with `{"verdict": "running" | "held"}` until a refutation, then 503 with `"refuted"`. Health checks in tools such as Gremlin, Steadybit and Chaos Mesh's StatusCheck can poll it to stop a fault. The endpoint has no authentication and binds `127.0.0.1` by default. Tools that poll from outside the host need a protecting proxy in front of it, which is not built yet.
+
 ## Engines
 
 An engine is whatever injects the fault. Pick one per run with `--engine`; the experiment file stays the same.
