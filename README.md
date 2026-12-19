@@ -103,6 +103,31 @@ restore:
 
 ## How a run works
 
+The diagram shows the whole flow, from the experiment file to the outputs. Push runs can be gated by an approval bound to the file hash, and inject the fault through an engine. Observe runs leave the fault to an external tool and only watch.
+
+```mermaid
+flowchart TD
+    file["Experiment file<br/>tremor/v1alpha1 YAML"] --> validate["tremor validate<br/>tremor plan"]
+    validate --> mode{Run mode}
+    mode -->|push| approve["tremor approve<br/>approval bound to the file SHA-256<br/>needed for run --approved"]
+    approve --> run["tremor run<br/>with --approved"]
+    mode -->|observe| observe["tremor observe<br/>tremor fis"]
+    run --> engine["Engine<br/>Kubernetes pod delete<br/>Chaos Mesh PodChaos"]
+    engine --> target[("Target system<br/>Kubernetes cluster,<br/>or cloud resources for FIS")]
+    external["External fault tool<br/>AWS FIS, Gremlin, Steadybit"] -.->|injects| target
+    observe -.->|watches| external
+    run --> probes["Probes<br/>HTTP and Prometheus<br/>allow-listed hosts"]
+    observe --> probes
+    probes --> verdict{"Verdict<br/>held, refuted,<br/>inconclusive"}
+    verdict --> record["report.json and report.md"]
+    record --> findings["tremor findings"]
+    record --> sink["Webhook sink<br/>JSON or CloudEvents"]
+    findings --> tracker["tremor track<br/>GitHub issues"]
+    record --> mcp["MCP server<br/>read tools, gated run tool"]
+```
+
+A push run follows these steps:
+
 1. Snapshot the blast radius and run every probe. If any fails, stop without injecting (`not-steady`).
 2. Inject the fault.
 3. Hold for `duration`, running probes every `intervalSeconds`. If a probe named in `abortConditions` fails `consecutiveFailures` times in a row, abort and halt the fault.
@@ -220,6 +245,10 @@ This is a gate against an agent acting alone. It is not an identity check. Keep 
 ## AWS FIS integration and test infrastructure
 
 `tremor fis FILE --event EVENT.json --fis-experiment-id ID` reads one EventBridge event. When FIS reports the experiment as `running`, Tremor starts an observe run of `FILE`. With `--stop-on-refute`, a refuted run calls FIS `StopExperiment`. FIS injects the fault. Tremor never does. `boto3` is needed only for `--stop-on-refute`.
+
+![AWS architecture for the Tremor FIS test resources](docs/diagrams/aws-fis-test.svg)
+
+The diagram uses the official AWS Architecture Icons. A PNG copy is in `docs/diagrams/aws-fis-test.png`.
 
 The test resources for this live in `infra/aws`. They create one tagged EC2 instance, an FIS experiment template that stops it for five minutes, a role for FIS, a role Tremor runs as (`fis:GetExperiment` and `fis:StopExperiment` only), and an EventBridge rule into an SQS queue. Use a non-production account. Nothing in CI deploys them, and no account ids or credentials are committed. Pick one of the three equivalent builds:
 
