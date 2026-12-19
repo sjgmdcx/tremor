@@ -217,6 +217,41 @@ This is a gate against an agent acting alone. It is not an identity check. Keep 
 
 `--verdict-port PORT` serves `GET /verdict` while the run goes on. It returns 200 with `{"verdict": "running" | "held"}` until a refutation, then 503 with `"refuted"`. Health checks in tools such as Gremlin, Steadybit and Chaos Mesh's StatusCheck can poll it to stop a fault. The endpoint has no authentication and binds `127.0.0.1` by default. Tools that poll from outside the host need a protecting proxy in front of it, which is not built yet.
 
+## AWS FIS integration and test infrastructure
+
+`tremor fis FILE --event EVENT.json --fis-experiment-id ID` reads one EventBridge event. When FIS reports the experiment as `running`, Tremor starts an observe run of `FILE`. With `--stop-on-refute`, a refuted run calls FIS `StopExperiment`. FIS injects the fault. Tremor never does. `boto3` is needed only for `--stop-on-refute`.
+
+The test resources for this live in `infra/aws`. They create one tagged EC2 instance, an FIS experiment template that stops it for five minutes, a role for FIS, a role Tremor runs as (`fis:GetExperiment` and `fis:StopExperiment` only), and an EventBridge rule into an SQS queue. Use a non-production account. Nothing in CI deploys them, and no account ids or credentials are committed. Pick one of the three equivalent builds:
+
+| Option | Path | Notes |
+| --- | --- | --- |
+| CloudFormation | `infra/aws/cloudformation/fis-test.yaml` | Deploy with `aws cloudformation deploy`. Pass `RunnerPrincipalArn`. Passes cfn-lint. |
+| Terraform | `infra/aws/terraform/main.tf` | Set `runner_principal_arn` and `ami_id`. Run `terraform init` and `terraform validate` before apply. Formatting checked, validation not run in CI. |
+| AWS CDK (TypeScript) | `infra/aws/cdk` | Set `runnerPrincipalArn` in `cdk.json`, then `npm ci`, `npx tsc` and `npx cdk deploy`. Synthesis checked, deployment not. |
+
+All three create the same resources, so pick the one your team already uses. Pulumi is not built yet.
+
+What gets built, and what each piece is for:
+
+| Resource | Purpose |
+| --- | --- |
+| EC2 instance tagged `tremor-chaos=test` | The only thing the experiment touches. Its Name tag is `tremor-fis-test`. |
+| FIS experiment template | Stops every instance with the tag for five minutes (`startInstancesAfterDuration: PT5M`). It has no stop-condition alarm (`source: none`), so FIS will not halt it on its own. Use it only in a test account. |
+| FIS service role | Lets FIS stop and start instances, and only those carrying the tag. |
+| Tremor runner role | Lets the process running `tremor fis` call `fis:GetExperiment` and `fis:StopExperiment` on experiments. It cannot create, change or delete FIS templates or EC2 instances. Its trust policy names the principal you pass in. |
+| EventBridge rule and SQS queue | The rule matches `aws.fis` events of type `FIS Experiment State Change` and sends them to the queue. |
+
+How Tremor uses it:
+
+1. Someone starts the FIS experiment from the template, with `aws fis start-experiment` or the console. Tremor does not start it.
+2. FIS publishes state-change events. The rule delivers them to the SQS queue.
+3. A consumer reads the queue and hands each event to Tremor, as a JSON file or on stdin, with the experiment id it should match: `tremor fis experiment.yaml --event - --fis-experiment-id EXP... --stop-on-refute`. Tremor observes the probes while the instance is stopped, and writes the usual run record.
+4. If the observe run is refuted and `--stop-on-refute` is set, Tremor calls `StopExperiment` for that experiment id, which ends the fault early.
+
+Two gaps to know about. The queue consumer is not built. Tremor reads an event that something else has already fetched, so the handler wiring (for example, a small Lambda or a cron job that reads the queue) is yours to write. And the queue is only a convenience. Tremor also has no polling fallback, so a missed event means no observe run.
+
+Verification status: the fake FIS and GitHub clients in the unit tests check Tremor's own logic. They do not check the AWS event fields or the `StopExperiment` response against a live account.
+
 ## Engines
 
 An engine is whatever injects the fault. Pick one per run with `--engine`; the experiment file stays the same.
