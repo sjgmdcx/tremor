@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
 from collections.abc import Sequence
@@ -13,7 +14,7 @@ from tremor import __version__
 from tremor.engines.base import Engine, EngineError
 from tremor.probes import ProbeEvaluator, Prober
 from tremor.report import write_report
-from tremor.runner import RunResult, RunStatus, Verdict, run_experiment
+from tremor.runner import RunResult, RunStatus, Verdict, handle_sigterm, run_experiment
 from tremor.schema import Experiment, ExperimentLoadError, load_experiment
 
 EXIT_OK = 0
@@ -100,9 +101,18 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print(f"engine error: {exc}", file=sys.stderr)
         return EXIT_RUN_FAILED
 
-    result = run_experiment(
-        exp, engine, prober=build_prober(), dry_run=args.dry_run, sleep=_sleep, clock=_clock
-    )
+    with handle_sigterm():
+        result = run_experiment(
+            exp,
+            engine,
+            prober=build_prober(),
+            dry_run=args.dry_run,
+            context=args.context,
+            expect=args.expect,
+            started_by=args.started_by or os.environ.get("TREMOR_STARTED_BY") or None,
+            sleep=_sleep,
+            clock=_clock,
+        )
     json_path, md_path = write_report(result, args.report_dir)
     print(f"{exp.metadata.name}: {result.status.value}, verdict {result.verdict.value}")
     if result.abort_reason:
@@ -143,6 +153,11 @@ def _parser() -> argparse.ArgumentParser:
         default="held",
         help="exit 0 when the hypothesis held (default), or when the run aborted "
         "and the blast radius was restored",
+    )
+    run.add_argument(
+        "--started-by",
+        help="who or what started the run, recorded in the report "
+        "(default: $TREMOR_STARTED_BY, else not recorded)",
     )
     run.set_defaults(func=_cmd_run)
     return parser
