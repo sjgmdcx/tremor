@@ -110,3 +110,115 @@ def test_halt_is_a_recorded_no_op_for_pod_deletion(experiment: Experiment) -> No
     note = engine.halt(injection)
 
     assert "controller" in note
+
+
+# --- Week 2: restore and API timeouts --------------------------------------------
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def _timed_engine(api: FakeCoreV1Api, clock: _Clock) -> KubernetesEngine:
+    return KubernetesEngine(
+        core_v1=api,
+        rng=random.Random(1),
+        request_timeout=7.5,
+        sleep=clock.sleep,
+        clock=clock,
+    )
+
+
+def test_request_timeout_passed_to_every_api_call(experiment: Experiment) -> None:
+    api = FakeCoreV1Api(pods=[make_pod("demo-a")])
+    engine = _timed_engine(api, _Clock())
+
+    engine.inject(experiment)
+
+    assert api.kwargs_seen
+    assert all(kw.get("_request_timeout") == 7.5 for kw in api.kwargs_seen)
+
+
+def test_api_timeout_on_list_is_engine_error(experiment: Experiment) -> None:
+    api = FakeCoreV1Api(pods=[], list_error=TimeoutError("read timed out"))
+
+    with pytest.raises(EngineError, match="timed out"):
+        _timed_engine(api, _Clock()).snapshot(experiment)
+
+
+def test_restore_waits_until_ready_count_recovers(experiment: Experiment) -> None:
+    full = [make_pod("demo-a"), make_pod("demo-b"), make_pod("demo-c")]
+    api = FakeCoreV1Api(
+        pods=[],
+        list_script=[
+            full,  # before snapshot
+            [make_pod("demo-a"), make_pod("demo-b"), make_pod("demo-d", ready=False)],
+            [make_pod("demo-a"), make_pod("demo-b"), make_pod("demo-d", ready=False)],
+            [make_pod("demo-a"), make_pod("demo-b"), make_pod("demo-d")],
+        ],
+    )
+    clock = _Clock()
+    engine = _timed_engine(api, clock)
+    before = engine.snapshot(experiment)
+
+    result = engine.restore(experiment, before)
+
+    assert result.ok
+    assert "3/3" in result.detail
+    assert result.waited_seconds == pytest.approx(clock.now)
+    assert clock.now > 0
+
+
+def test_restore_times_out(experiment: Experiment) -> None:
+    api = FakeCoreV1Api(
+        pods=[],
+        list_script=[
+            [make_pod("demo-a"), make_pod("demo-b")],
+            [make_pod("demo-a"), make_pod("demo-c", ready=False)],
+        ],
+    )
+    clock = _Clock()
+    engine = _timed_engine(api, clock)
+    before = engine.snapshot(experiment)
+
+    result = engine.restore(experiment, before)
+
+    assert not result.ok
+    assert "1/2" in result.detail
+    assert clock.now >= experiment.restore.timeout_seconds
+
+
+def test_restore_survives_transient_api_timeouts(experiment: Experiment) -> None:
+    api = FakeCoreV1Api(pods=[make_pod("demo-a")])
+    clock = _Clock()
+    engine = _timed_engine(api, clock)
+    before = engine.snapshot(experiment)
+    api.list_error = TimeoutError("read timed out")
+
+    calls = {"n": 0}
+    original_sleep = clock.sleep
+
+    def heal_after_two(seconds: float) -> None:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            api.list_error = None
+        original_sleep(seconds)
+
+    engine._sleep = heal_after_two
+
+    result = engine.restore(experiment, before)
+
+    assert result.ok
+
+
+def test_restore_without_baseline_requires_one_ready_pod(experiment: Experiment) -> None:
+    api = FakeCoreV1Api(pods=[make_pod("demo-a")])
+    result = _timed_engine(api, _Clock()).restore(experiment, None)
+    assert result.ok

@@ -1,84 +1,171 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
+import yaml
 
-from tremor.runner import RunStatus, run_experiment
+from tremor.runner import RunResult, RunStatus, Verdict, run_experiment
 from tremor.schema import Experiment, parse_experiment
 
-from .fakes import FakeEngine
+from .fakes import FakeClock, FakeEngine, FakeProber
 
 
 @pytest.fixture
 def experiment(valid_yaml: str) -> Experiment:
+    # 30s duration, 5s interval, abort on 2 consecutive demo-responds failures.
     return parse_experiment(valid_yaml)
 
 
-def test_completed_run_waits_for_duration_and_snapshots(experiment: Experiment) -> None:
-    engine = FakeEngine()
-    slept: list[float] = []
+def _run(
+    experiment: Experiment,
+    engine: FakeEngine | None = None,
+    prober: FakeProber | None = None,
+    clock: FakeClock | None = None,
+    dry_run: bool = False,
+) -> tuple[RunResult, FakeEngine, FakeProber, FakeClock]:
+    engine = engine or FakeEngine()
+    prober = prober or FakeProber()
+    clock = clock or FakeClock()
+    result = run_experiment(
+        experiment, engine, prober=prober, sleep=clock.sleep, clock=clock, dry_run=dry_run
+    )
+    return result, engine, prober, clock
 
-    result = run_experiment(experiment, engine, sleep=slept.append)
 
-    assert result.status is RunStatus.COMPLETED
-    assert sum(slept) == experiment.duration_seconds
-    assert engine.calls == ["snapshot", "inject(dry_run=False)", "snapshot"]
-    assert result.injection is not None
-    assert result.injection.targets == ["demo-a"]
-    assert result.before is not None
-    assert result.after is not None
-    assert result.error is None
-    assert result.finished_at >= result.started_at
-
-
-def test_dry_run_skips_wait(experiment: Experiment) -> None:
-    engine = FakeEngine()
-    slept: list[float] = []
-
-    result = run_experiment(experiment, engine, sleep=slept.append, dry_run=True)
+def test_happy_path_holds_hypothesis(experiment: Experiment) -> None:
+    result, engine, _, clock = _run(experiment)
 
     assert result.status is RunStatus.COMPLETED
-    assert result.dry_run
-    assert slept == []
-    assert "inject(dry_run=True)" in engine.calls
+    assert result.verdict is Verdict.HELD
+    assert clock.now == pytest.approx(experiment.duration_seconds)
+    assert engine.calls == ["snapshot", "inject(dry_run=False)", "restore", "snapshot"]
+    assert result.restore is not None
+    assert result.restore.ok
+    assert result.abort_reason is None
 
 
-def test_engine_failure_marks_run_failed_and_still_snapshots(experiment: Experiment) -> None:
-    engine = FakeEngine(fail_inject=True)
+def test_probes_evaluated_before_during_and_after(experiment: Experiment) -> None:
+    result, _, _, _ = _run(experiment)
+    phases = [r.phase for r in result.probe_results]
 
-    result = run_experiment(experiment, engine, sleep=lambda _: None)
+    assert phases.count("before") == 2
+    assert phases.count("after") == 2
+    # 30s at a 5s interval: evaluations at t=0,5,...,25 for each of two probes.
+    assert phases.count("during") == 12
+    assert phases[:2] == ["before", "before"]
+    assert phases[-2:] == ["after", "after"]
 
-    assert result.status is RunStatus.FAILED
-    assert result.error is not None
-    assert "injection exploded" in result.error
-    assert engine.calls[-1] == "snapshot"
+
+def test_steady_state_not_met_skips_injection(experiment: Experiment) -> None:
+    prober = FakeProber(script={"demo-responds": [False]})
+
+    result, engine, _, _ = _run(experiment, prober=prober)
+
+    assert result.status is RunStatus.NOT_STEADY
+    assert result.verdict is Verdict.INCONCLUSIVE
+    assert result.injection is None
+    assert not any(c.startswith("inject") for c in engine.calls)
+    assert "restore" not in engine.calls
 
 
-def test_interrupt_during_wait_aborts_and_halts(experiment: Experiment) -> None:
-    engine = FakeEngine()
+def test_failed_probe_aborts_halts_and_restores(experiment: Experiment) -> None:
+    # before: pass; during: pass, fail, fail -> abort at the third during check (t=10s).
+    prober = FakeProber(script={"demo-responds": [True, True, False, False, True]})
 
-    def interrupted_sleep(_: float) -> None:
-        raise KeyboardInterrupt
-
-    result = run_experiment(experiment, engine, sleep=interrupted_sleep)
+    result, engine, _, clock = _run(experiment, prober=prober)
 
     assert result.status is RunStatus.ABORTED
+    assert result.verdict is Verdict.REFUTED
+    assert "demo-responds" in (result.abort_reason or "")
+    assert "2 consecutive" in (result.abort_reason or "")
+    assert clock.now == pytest.approx(10)
+    assert engine.calls.index("halt") < engine.calls.index("restore")
+    assert result.restore is not None
+    assert result.restore.ok
+
+
+def test_intermittent_failure_below_threshold_does_not_abort(experiment: Experiment) -> None:
+    prober = FakeProber(script={"demo-responds": [True, False, True, False, True]})
+
+    result, engine, _, _ = _run(experiment, prober=prober)
+
+    assert result.status is RunStatus.COMPLETED
+    assert "halt" not in engine.calls
+
+
+def test_failing_probe_without_abort_condition_refutes_at_end(valid_yaml: str) -> None:
+    data = yaml.safe_load(valid_yaml)
+    data["abortConditions"] = []
+    exp = parse_experiment(yaml.safe_dump(data))
+    # error-rate-low: passes before, fails from then on.
+    prober = FakeProber(script={"error-rate-low": [True, False]})
+
+    result, _, _, _ = _run(exp, prober=prober)
+
+    assert result.status is RunStatus.COMPLETED
+    assert result.verdict is Verdict.REFUTED
+
+
+def test_prober_exception_counts_as_failure(experiment: Experiment) -> None:
+    prober = FakeProber(raise_for={"demo-responds"})
+
+    result, _, _, _ = _run(experiment, prober=prober)
+
+    assert result.status is RunStatus.NOT_STEADY
+    first = result.probe_results[0]
+    assert not first.ok
+    assert "prober bug" in first.detail
+
+
+def test_engine_api_timeout_fails_run_and_still_restores(experiment: Experiment) -> None:
+    engine = FakeEngine(fail_inject=True)
+
+    result, _, _, _ = _run(experiment, engine=engine)
+
+    assert result.status is RunStatus.FAILED
+    assert result.verdict is Verdict.INCONCLUSIVE
+    assert "timed out" in (result.error or "")
+    assert "restore" in engine.calls
+
+
+def test_restore_failure_refutes(experiment: Experiment) -> None:
+    result, _, _, _ = _run(experiment, engine=FakeEngine(restore_ok=False))
+
+    assert result.status is RunStatus.COMPLETED
+    assert result.verdict is Verdict.REFUTED
+    assert result.restore is not None
+    assert not result.restore.ok
+
+
+def test_interrupt_aborts_halts_and_restores(experiment: Experiment) -> None:
+    engine = FakeEngine()
+
+    def interrupted(_: float) -> None:
+        raise KeyboardInterrupt
+
+    result = run_experiment(experiment, engine, prober=FakeProber(), sleep=interrupted)
+
+    assert result.status is RunStatus.ABORTED
+    assert result.abort_reason == "interrupted by operator"
+    assert result.verdict is Verdict.INCONCLUSIVE
     assert "halt" in engine.calls
-    assert result.halt_note == "nothing to halt"
-    assert result.after is not None
+    assert "restore" in engine.calls
 
 
-def test_probes_are_recorded_as_not_evaluated_yet(experiment: Experiment) -> None:
-    result = run_experiment(experiment, FakeEngine(), sleep=lambda _: None)
+def test_dry_run_checks_steady_state_only(experiment: Experiment) -> None:
+    result, engine, _, clock = _run(experiment, dry_run=True)
 
-    assert [p.name for p in result.probes] == ["demo-responds", "error-rate-low"]
-    assert all(p.outcome == "not-evaluated" for p in result.probes)
+    assert result.status is RunStatus.COMPLETED
+    assert result.verdict is Verdict.INCONCLUSIVE
+    assert clock.now == 0
+    assert "restore" not in engine.calls
+    assert {r.phase for r in result.probe_results} == {"before"}
 
 
-def test_result_is_json_serialisable(experiment: Experiment, tmp_path: Path) -> None:
-    result = run_experiment(experiment, FakeEngine(), sleep=lambda _: None)
-    data = json.loads(result.model_dump_json())
+def test_result_is_json_serialisable(experiment: Experiment) -> None:
+    result, _, _, _ = _run(experiment)
+    data = json.loads(result.model_dump_json(by_alias=True))
     assert data["status"] == "completed"
+    assert data["verdict"] == "held"
     assert data["experiment"]["metadata"]["name"] == "demo-survives-pod-loss"

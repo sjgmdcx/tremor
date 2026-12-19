@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import random
+import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
-from tremor.engines.base import EngineError, Injection, TargetSnapshot
+from tremor.engines.base import EngineError, Injection, RestoreResult, TargetSnapshot
 from tremor.schema import Experiment
+
+#: Default per-request timeout for Kubernetes API calls, in seconds.
+DEFAULT_REQUEST_TIMEOUT = 10.0
+#: Seconds between readiness checks while restoring.
+RESTORE_POLL_SECONDS = 2.0
 
 
 def _is_ready(pod: Any) -> bool:
@@ -21,20 +28,42 @@ def _is_eligible(pod: Any) -> bool:
     return pod.status.phase == "Running" and pod.metadata.deletion_timestamp is None
 
 
+def _describe(exc: Exception) -> str:
+    text = str(exc) or type(exc).__name__
+    if isinstance(exc, TimeoutError) or "timed out" in text.lower() or "timeout" in text.lower():
+        return f"timed out: {text}"
+    return text
+
+
 class KubernetesEngine:
     """Pod deletion through ``CoreV1Api``.
 
     ``core_v1`` is injected so tests can pass a fake; :meth:`from_kubeconfig`
     builds the real client. Credentials come from the kubeconfig (or
     ``KUBECONFIG``) on the machine running Tremor, never from the experiment file.
+
+    Restore for pod deletion means waiting for the owning controller to bring
+    the ready count back to the baseline, within ``restore.timeoutSeconds``.
+    Tremor does not recreate pods itself.
     """
 
     name = "kubernetes"
 
-    def __init__(self, core_v1: Any, rng: random.Random | None = None) -> None:
+    def __init__(
+        self,
+        core_v1: Any,
+        rng: random.Random | None = None,
+        *,
+        request_timeout: float = DEFAULT_REQUEST_TIMEOUT,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._api = core_v1
         # Random target selection is a chaos choice, not a security one.
         self._rng = rng or random.Random()  # noqa: S311
+        self._timeout = request_timeout
+        self._sleep = sleep
+        self._clock = clock
 
     @classmethod
     def from_kubeconfig(cls, context: str | None = None) -> KubernetesEngine:
@@ -49,9 +78,11 @@ class KubernetesEngine:
     def _list(self, experiment: Experiment) -> list[Any]:
         br = experiment.blast_radius
         try:
-            resp = self._api.list_namespaced_pod(br.namespace, label_selector=br.label_selector)
+            resp = self._api.list_namespaced_pod(
+                br.namespace, label_selector=br.label_selector, _request_timeout=self._timeout
+            )
         except Exception as exc:
-            raise EngineError(f"listing pods in {br.namespace!r} failed: {exc}") from exc
+            raise EngineError(f"listing pods in {br.namespace!r} failed: {_describe(exc)}") from exc
         return sorted(resp.items, key=lambda p: p.metadata.name)
 
     def snapshot(self, experiment: Experiment) -> TargetSnapshot:
@@ -77,9 +108,14 @@ class KubernetesEngine:
         if not dry_run:
             for name in targets:
                 try:
-                    self._api.delete_namespaced_pod(name, br.namespace, grace_period_seconds=grace)
+                    self._api.delete_namespaced_pod(
+                        name,
+                        br.namespace,
+                        grace_period_seconds=grace,
+                        _request_timeout=self._timeout,
+                    )
                 except Exception as exc:
-                    raise EngineError(f"deleting pod {name!r} failed: {exc}") from exc
+                    raise EngineError(f"deleting pod {name!r} failed: {_describe(exc)}") from exc
         return Injection(
             engine=self.name,
             fault_type=experiment.fault.type,
@@ -94,3 +130,29 @@ class KubernetesEngine:
             "pod deletion is instantaneous and cannot be halted; "
             "recovery is left to the owning controller"
         )
+
+    def restore(self, experiment: Experiment, before: TargetSnapshot | None) -> RestoreResult:
+        want = max(len(before.ready), 1) if before is not None else 1
+        timeout = experiment.restore.timeout_seconds
+        start = self._clock()
+        ready = 0
+        last_error: str | None = None
+        while True:
+            try:
+                ready = len(self.snapshot(experiment).ready)
+                last_error = None
+            except EngineError as exc:
+                last_error = str(exc)
+            waited = self._clock() - start
+            if last_error is None and ready >= want:
+                return RestoreResult(
+                    ok=True,
+                    detail=f"{ready}/{want} pods ready after {waited:.1f}s",
+                    waited_seconds=waited,
+                )
+            if waited >= timeout:
+                detail = f"{ready}/{want} pods ready after {waited:.1f}s (timeout {timeout}s)"
+                if last_error:
+                    detail += f"; last error: {last_error}"
+                return RestoreResult(ok=False, detail=detail, waited_seconds=waited)
+            self._sleep(min(RESTORE_POLL_SECONDS, timeout - waited))
