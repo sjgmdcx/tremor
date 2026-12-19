@@ -1,8 +1,9 @@
 # Local kind workflow for the first experiment. Needs Docker, kind and kubectl.
 K8S_VERSION ?= v1.37.0
 CLUSTER     ?= tremor
+CHAOS_MESH_VERSION ?= 2.8.10
 
-.PHONY: check kind-up demo-up experiment abort-demo e2e kind-down
+.PHONY: check kind-up demo-up chaos-mesh-up experiment experiment-chaos-mesh abort-demo e2e e2e-chaos-mesh kind-down
 
 check:
 	uv run ruff check .
@@ -19,14 +20,31 @@ demo-up:
 	kubectl --context kind-$(CLUSTER) -n tremor-demo rollout status deploy/demo --timeout=120s
 	kubectl --context kind-$(CLUSTER) -n tremor-demo rollout status deploy/fragile --timeout=120s
 
+# Chaos Mesh is only needed for --engine chaos-mesh. Needs helm.
+chaos-mesh-up:
+	helm repo add chaos-mesh https://charts.chaos-mesh.org
+	helm upgrade --install chaos-mesh chaos-mesh/chaos-mesh \
+		--kube-context kind-$(CLUSTER) --namespace chaos-mesh --create-namespace \
+		--version $(CHAOS_MESH_VERSION) \
+		--set chaosDaemon.runtime=containerd \
+		--set chaosDaemon.socketPath=/run/containerd/containerd.sock \
+		--set dashboard.create=false --set controllerManager.replicaCount=1 \
+		--wait --timeout 5m
+
 experiment: demo-up
 	uv run tremor run examples/kind/demo-pod-delete.tremor.yaml --context kind-$(CLUSTER) --yes
+
+experiment-chaos-mesh: demo-up chaos-mesh-up
+	uv run tremor run examples/kind/demo-pod-delete.tremor.yaml --engine chaos-mesh --context kind-$(CLUSTER) --yes
 
 abort-demo: demo-up
 	uv run tremor run examples/kind/fragile-pod-delete.tremor.yaml --context kind-$(CLUSTER) --yes --expect aborted
 
 e2e: demo-up
 	TREMOR_KIND=1 uv run pytest -m kind -v
+
+e2e-chaos-mesh: demo-up chaos-mesh-up
+	TREMOR_CHAOS_MESH=1 uv run pytest -m chaos_mesh -v
 
 kind-down:
 	kind delete cluster --name $(CLUSTER)
