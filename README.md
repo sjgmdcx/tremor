@@ -103,28 +103,11 @@ restore:
 
 ## How a run works
 
-The diagram shows the whole flow, from the experiment file to the outputs. Push runs can be gated by an approval bound to the file hash, and inject the fault through an engine. Observe runs leave the fault to an external tool and only watch.
+Push runs can be gated by an approval bound to the file hash, and inject the fault through an engine. Observe runs leave the fault to an external tool and only watch.
 
-```mermaid
-flowchart TD
-    file["Experiment file<br/>tremor/v1alpha1 YAML"] --> validate["tremor validate<br/>tremor plan"]
-    validate --> mode{Run mode}
-    mode -->|push| approve["tremor approve<br/>approval bound to the file SHA-256<br/>needed for run --approved"]
-    approve --> run["tremor run<br/>with --approved"]
-    mode -->|observe| observe["tremor observe<br/>tremor fis"]
-    run --> engine["Engine<br/>Kubernetes pod delete<br/>Chaos Mesh PodChaos"]
-    engine --> target[("Target system<br/>Kubernetes cluster,<br/>or cloud resources for FIS")]
-    external["External fault tool<br/>AWS FIS, Gremlin, Steadybit"] -.->|injects| target
-    observe -.->|watches| external
-    run --> probes["Probes<br/>HTTP and Prometheus<br/>allow-listed hosts"]
-    observe --> probes
-    probes --> verdict{"Verdict<br/>held, refuted,<br/>inconclusive"}
-    verdict --> record["report.json and report.md"]
-    record --> findings["tremor findings"]
-    record --> sink["Webhook sink<br/>JSON or CloudEvents"]
-    findings --> tracker["tremor track<br/>GitHub issues"]
-    record --> mcp["MCP server<br/>read tools, gated run tool"]
-```
+![Tremor architecture: inputs, core, engines, targets and outputs](docs/diagrams/tremor-architecture.svg)
+
+The architecture above shows the core and what it touches. The steps of a run are below.
 
 A push run follows these steps:
 
