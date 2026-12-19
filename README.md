@@ -198,6 +198,19 @@ Not in this version: placing items on a GitHub Project in a "Proposed" column, a
 
 Outputs leave out internal fields: abort and halt notes, errors, the kubeconfig context, probe URLs, queries, allowed hosts and probe detail. `get_report` accepts plain names only, so it cannot read outside the report directory.
 
+## Gated run tool
+
+`tremor mcp` also offers `run_approved`, which runs an approved experiment on behalf of an agent. It refuses unless all four checks pass:
+
+1. The context is on the allowlist. Pass `--allow-context NAME` once per context. The default is none, so the tool refuses everything.
+2. The file has an approval whose hash matches its current bytes, as `run --approved` requires.
+3. The caller presents a single-use token. A person creates it outside the agent's session with `tremor confirm FILE --context NAME`, which prints the token once and lasts ten minutes by default.
+4. The token matches this file and context, has not expired, and has not been used.
+
+Tremor stores only the token's SHA-256 digest, and deletes the record on use. The run goes through the same CLI path as `tremor run --approved`, with `TREMOR_STARTED_BY=mcp`. If it overruns its timeout, Tremor sends SIGTERM so the runner restores the target. Abort is never exposed over MCP.
+
+This is a gate against an agent acting alone. It is not an identity check. Keep the confirmation directory (default `~/.tremor/confirmations`) outside any path the agent can write to.
+
 ## Engines
 
 An engine is whatever injects the fault. Pick one per run with `--engine`; the experiment file stays the same.

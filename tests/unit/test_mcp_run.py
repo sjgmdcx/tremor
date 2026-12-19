@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -12,9 +12,7 @@ from tremor.approval import write_approval
 from tremor.confirm import ConfirmError, consume_confirmation, create_confirmation
 from tremor.mcp_server import MCPServer
 
-from .fakes import FakeClock
-
-NOW = datetime(2026, 12, 19, 22, 30, tzinfo=UTC)
+NOW = datetime(2026, 12, 19, 22, 30, tzinfo=timezone.utc)
 CONTEXT = "kind-tremor"
 
 
@@ -31,7 +29,7 @@ class FakeRun:
         return self.code, json.dumps(summary)
 
 
-@pytest.fixture()
+@pytest.fixture
 def dirs(tmp_path: Path) -> dict[str, Path]:
     found = {
         "reports": tmp_path / "reports",
@@ -43,7 +41,7 @@ def dirs(tmp_path: Path) -> dict[str, Path]:
     return found
 
 
-@pytest.fixture()
+@pytest.fixture
 def runner() -> FakeRun:
     return FakeRun()
 
@@ -63,8 +61,12 @@ def _server(dirs: dict[str, Path], runner: FakeRun, allowed: list[str] | None = 
 
 def _call(server: MCPServer, args: dict[str, Any]) -> dict[str, Any]:
     response = server.handle(
-        {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-         "params": {"name": "run_approved", "arguments": args}}
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "run_approved", "arguments": args},
+        }
     )
     assert response is not None
     result = response["result"]
@@ -98,7 +100,9 @@ def test_refuses_a_context_that_is_not_allowlisted(
 ) -> None:
     token = _prepared(dirs, experiment_file, context="prod-eu")
 
-    out = _call(_server(dirs, runner), {"file": str(experiment_file), "context": "prod-eu", "token": token})
+    out = _call(
+        _server(dirs, runner), {"file": str(experiment_file), "context": "prod-eu", "token": token}
+    )
 
     assert out["_isError"] is True
     assert runner.calls == []
@@ -111,7 +115,9 @@ def test_refuses_without_an_approval(
         experiment_file, CONTEXT, dirs["confirm"], now=NOW, ttl=timedelta(minutes=10)
     )
 
-    out = _call(_server(dirs, runner), {"file": str(experiment_file), "context": CONTEXT, "token": token})
+    out = _call(
+        _server(dirs, runner), {"file": str(experiment_file), "context": CONTEXT, "token": token}
+    )
 
     assert out["_isError"] is True
     assert runner.calls == []
@@ -123,7 +129,9 @@ def test_refuses_a_missing_or_wrong_token(
 ) -> None:
     _prepared(dirs, experiment_file)
 
-    out = _call(_server(dirs, runner), {"file": str(experiment_file), "context": CONTEXT, "token": token})
+    out = _call(
+        _server(dirs, runner), {"file": str(experiment_file), "context": CONTEXT, "token": token}
+    )
 
     assert out["_isError"] is True
     assert runner.calls == []
@@ -134,14 +142,17 @@ def test_valid_confirmation_runs_the_cli_path_once(
 ) -> None:
     token = _prepared(dirs, experiment_file)
 
-    out = _call(_server(dirs, runner), {"file": str(experiment_file), "context": CONTEXT, "token": token})
+    out = _call(
+        _server(dirs, runner), {"file": str(experiment_file), "context": CONTEXT, "token": token}
+    )
 
     assert out["_isError"] is False
     assert out["exitCode"] == 0
     assert out["summary"]["verdict"] == "held"
     (call,) = runner.calls
     assert call["argv"][1:4] == ["-m", "tremor.cli", "run"]
-    assert "--approved" in call["argv"] and "--yes" in call["argv"]
+    assert "--approved" in call["argv"]
+    assert "--yes" in call["argv"]
     assert call["argv"][call["argv"].index("--context") + 1] == CONTEXT
     assert call["env"]["TREMOR_STARTED_BY"] == "mcp"
     assert call["timeout"] > 0
@@ -179,9 +190,7 @@ def test_token_expires(dirs: dict[str, Path], runner: FakeRun, experiment_file: 
     assert runner.calls == []
 
 
-def test_token_is_not_stored_in_plain_text(
-    dirs: dict[str, Path], experiment_file: Path
-) -> None:
+def test_token_is_not_stored_in_plain_text(dirs: dict[str, Path], experiment_file: Path) -> None:
     token = _prepared(dirs, experiment_file)
 
     stored = "".join(p.read_text(encoding="utf-8") for p in dirs["confirm"].glob("*.json"))
@@ -193,9 +202,13 @@ def test_changed_file_invalidates_the_confirmation(
     dirs: dict[str, Path], runner: FakeRun, experiment_file: Path
 ) -> None:
     token = _prepared(dirs, experiment_file)
-    experiment_file.write_text(experiment_file.read_text(encoding="utf-8") + "\n# edited\n", encoding="utf-8")
+    experiment_file.write_text(
+        experiment_file.read_text(encoding="utf-8") + "\n# edited\n", encoding="utf-8"
+    )
 
-    out = _call(_server(dirs, runner), {"file": str(experiment_file), "context": CONTEXT, "token": token})
+    out = _call(
+        _server(dirs, runner), {"file": str(experiment_file), "context": CONTEXT, "token": token}
+    )
 
     assert out["_isError"] is True
     assert runner.calls == []
@@ -207,9 +220,7 @@ def test_consume_rejects_wrong_context(dirs: dict[str, Path], experiment_file: P
     )
 
     with pytest.raises(ConfirmError):
-        consume_confirmation(
-            token, experiment_file, "other", dirs["confirm"], now=NOW
-        )
+        consume_confirmation(token, experiment_file, "other", dirs["confirm"], now=NOW)
 
 
 def test_cli_confirm_prints_a_token_once(
@@ -218,11 +229,21 @@ def test_cli_confirm_prints_a_token_once(
     write_approval(experiment_file, dirs["approvals"], approved_by="Simon")
 
     code = cli.main(
-        ["confirm", str(experiment_file), "--context", CONTEXT,
-         "--confirm-dir", str(dirs["confirm"]), "--approvals-dir", str(dirs["approvals"])]
+        [
+            "confirm",
+            str(experiment_file),
+            "--context",
+            CONTEXT,
+            "--confirm-dir",
+            str(dirs["confirm"]),
+            "--approvals-dir",
+            str(dirs["approvals"]),
+        ]
     )
 
     assert code == 0
     token = capsys.readouterr().out.split()[0]
     assert len(token) >= 40
-    assert token not in "".join(p.read_text(encoding="utf-8") for p in dirs["confirm"].glob("*.json"))
+    assert token not in "".join(
+        p.read_text(encoding="utf-8") for p in dirs["confirm"].glob("*.json")
+    )

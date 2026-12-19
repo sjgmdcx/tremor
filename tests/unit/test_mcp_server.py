@@ -48,13 +48,15 @@ def test_initialize_advertises_tools_only(server: MCPServer) -> None:
     assert result["serverInfo"]["name"] == "tremor"
 
 
-def test_tool_list_is_read_only_and_has_no_run_tool(server: MCPServer) -> None:
+def test_tool_list_marks_read_tools_read_only(server: MCPServer) -> None:
     tools = _call(server, "tools/list")["result"]["tools"]
     names = {t["name"] for t in tools}
 
-    assert names == set(READ_TOOLS)
-    assert all(t["annotations"]["readOnlyHint"] is True for t in tools)
-    assert not any("run" in name for name in names)
+    assert names == set(READ_TOOLS) | {"run_approved"}
+    for tool in tools:
+        if tool["name"] in READ_TOOLS:
+            assert tool["annotations"]["readOnlyHint"] is True
+    assert not any("abort" in name for name in names)
 
 
 def test_validate_reports_ok_and_errors(
@@ -147,7 +149,7 @@ def test_list_experiments_names_files_without_content(
 
 
 def test_unknown_tool_is_an_error(server: MCPServer) -> None:
-    out = _tool(server, "run_approved", {"file": "x"})
+    out = _tool(server, "nope", {"file": "x"})
 
     assert out["_isError"] is True
 
