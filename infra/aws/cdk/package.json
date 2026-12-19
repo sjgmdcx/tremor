@@ -1,0 +1,22 @@
+{
+  "name": "tremor-fis-test-cdk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "CDK app for the Tremor AWS FIS test resources. Non-production accounts only.",
+  "bin": {
+    "tremor-fis-test": "bin/app.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "synth": "cdk synth"
+  },
+  "dependencies": {
+    "aws-cdk-lib": "^2.170.0",
+    "constructs": "^10.4.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "aws-cdk": "^2.170.0",
+    "typescript": "~5.6.3"
+  }
+}
