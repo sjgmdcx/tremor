@@ -7,8 +7,8 @@ import pytest
 
 from tremor.fis import (
     FisError,
-    parse_state_change,
     handle_state_change,
+    parse_state_change,
     stop_experiment,
 )
 from tremor.runner import Verdict
@@ -37,7 +37,7 @@ class FakeFisClient:
     status: str = "stopping"
     calls: list[str] = field(default_factory=list)
 
-    def stop_experiment(self, id: str) -> dict[str, Any]:  # noqa: A002 - boto3 parameter name
+    def stop_experiment(self, id: str) -> dict[str, Any]:
         self.calls.append(id)
         return {"experiment": {"id": id, "state": {"status": self.status}}}
 
@@ -72,7 +72,7 @@ def test_stop_experiment_calls_the_fis_api_and_returns_the_status() -> None:
 
 def test_stop_experiment_rejects_an_unexpected_response() -> None:
     class Odd:
-        def stop_experiment(self, id: str) -> dict[str, Any]:  # noqa: A002
+        def stop_experiment(self, id: str) -> dict[str, Any]:
             return {"unexpected": True}
 
     with pytest.raises(FisError):
@@ -160,3 +160,32 @@ def test_non_running_state_is_ignored(valid_yaml: str) -> None:
 
     assert outcome.action == "ignored"
     assert outcome.result is None
+
+
+def test_cli_fis_ignores_an_event_for_another_experiment(
+    tmp_path: Any, experiment_file: Any
+) -> None:
+    from tremor import cli
+
+    event_file = tmp_path / "event.json"
+    event_file.write_text(
+        '{"source": "aws.fis", "detail-type": "FIS Experiment State Change",'
+        ' "detail": {"experiment-id": "EXPother", "state": {"status": "running"}}}',
+        encoding="utf-8",
+    )
+
+    code = cli.main(
+        [
+            "fis",
+            str(experiment_file),
+            "--event",
+            str(event_file),
+            "--fis-experiment-id",
+            FIS_ID,
+            "--report-dir",
+            str(tmp_path / "reports"),
+        ]
+    )
+
+    assert code == 0
+    assert not (tmp_path / "reports").exists()
