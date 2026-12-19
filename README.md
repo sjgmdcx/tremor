@@ -4,7 +4,7 @@
 
 > **Run Tremor only against clusters you own or are explicitly authorised to test.** It deletes real pods.
 
-**Status: pre-alpha.** Everything under "What works today" runs and is tested on kind with Kubernetes 1.35, 1.36 and 1.37. The Gremlin adapter, further fault types and the CI gate are not built yet.
+**Status: pre-alpha.** Everything under "What works today" runs and is tested on kind with Kubernetes 1.35, 1.36 and 1.37. Adapters for other fault injection systems, further fault types and the CI gate are not built yet.
 
 ## What Tremor is
 
@@ -28,7 +28,7 @@ A platform engineer or SRE on a small team that wants resilience checks without 
 
 Tremor is not trying to out-feature Chaos Mesh, LitmusChaos, Chaos Toolkit or Gremlin. The aim is a narrower thing done carefully:
 
-- **Engine-neutral experiment files.** The file describes the fault, not the tool that injects it. A native Kubernetes engine ships first, and Gremlin is planned as an optional adapter behind the same interface, so one file can run on either.
+- **Engine-neutral experiment files.** The file describes the fault, not the tool that injects it. A native Kubernetes engine ships first. Optional adapters for other fault injection systems are planned behind the same interface, such as Gremlin, AWS Fault Injection Service, Azure Chaos Studio and Google Cloud Fault Injection Testing. One file can then run on any engine that supports the fault it describes. Adapters are optional, so Tremor never needs an account with any of them.
 - **Safe by construction.** System namespaces are refused, a label selector is mandatory, pod counts and durations are capped, and the run always tries to restore before it reports.
 - **Evidence as a first-class output.** Every run, including aborted and failed ones, leaves a report.
 - **A CI gate.** Experiments are meant to run on every pull request against a throwaway kind cluster. The abort path itself is testable: `--expect aborted` passes only if the run aborted and the cluster recovered.
@@ -41,7 +41,7 @@ The experiment schema, a native pod-deletion engine on the official Kubernetes P
 
 ### Where it is going
 
-- An optional adapter that integrates with Gremlin, running the same experiment files.
+- Optional adapters that integrate with other fault injection systems (Gremlin, AWS Fault Injection Service, Azure Chaos Studio, Google Cloud Fault Injection Testing), running the same experiment files. Each service supports different faults, so an adapter will reject a file it cannot run rather than approximate it.
 - More fault types in the native engine, such as network latency.
 - A ready-made GitHub Actions workflow that runs experiments on kind for every pull request.
 - A published package and a short demo.
@@ -114,7 +114,7 @@ Guard rails enforced by the schema: unknown fields are rejected, `kube-system`, 
 
 ## Design
 
-- **Engine-neutral files.** The schema describes the fault, not the tool. Engines implement one small protocol (`snapshot`, `inject`, `halt`, `restore`) in `src/tremor/engines/base.py`, so the planned Gremlin adapter can run the same file.
+- **Engine-neutral files.** The schema describes the fault, not the tool. Engines implement one small protocol (`snapshot`, `inject`, `halt`, `restore`) in `src/tremor/engines/base.py`, so a planned adapter for another fault injection system can run the same file.
 - **Evidence first.** Every run, including failed and aborted ones, writes a report with the pods in the blast radius before and after, the targets chosen and any error.
 - **Credentials stay outside the repo.** The Kubernetes engine uses your kubeconfig (or `KUBECONFIG`). Future adapters read credentials from environment variables only.
 
