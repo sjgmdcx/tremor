@@ -5,7 +5,7 @@ real fault and knows how to stop it. The runner only talks to this protocol,
 so the native Kubernetes engine and the planned Gremlin adapter are
 interchangeable.
 
-Mapping for the Gremlin adapter (Week 3, not built): ``inject`` maps to
+Planned mapping for the Gremlin adapter (not built yet): ``inject`` maps to
 ``POST /attacks`` and returns the execution id in ``Injection.details``;
 ``halt`` maps to halting that execution; ``snapshot`` and ``restore`` stay
 on the Kubernetes API so evidence and recovery are judged the same way
