@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 from tremor.schema import Experiment
+from tremor.sensitivity import INTERNAL, level
 
 
 class EngineError(Exception):
@@ -46,7 +47,7 @@ class RestoreResult(BaseModel):
     model_config = ConfigDict(frozen=True, alias_generator=to_camel, populate_by_name=True)
 
     ok: bool
-    detail: str
+    detail: str = level(INTERNAL)
     waited_seconds: float
 
 

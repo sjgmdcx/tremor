@@ -221,3 +221,40 @@ def test_http_fetch_does_not_follow_redirects() -> None:
         server.server_close()
         thread.join()
     assert status == 302
+
+
+# --- symptom classification ---------------------------------------------------
+
+
+def test_successful_probe_has_no_symptom() -> None:
+    assert Prober(Recorder(200)).evaluate(http_probe()).symptom is None
+
+
+def test_http_symptoms() -> None:
+    from tremor.symptoms import Symptom
+
+    assert Prober(Recorder(503)).evaluate(http_probe()).symptom is Symptom.PROBE_HTTP_STATUS
+    timeout = Prober(Recorder(exc=ProbeTimeoutError("timed out after 5s")))
+    assert timeout.evaluate(http_probe()).symptom is Symptom.PROBE_TIMEOUT
+    refused = Prober(Recorder(exc=ConnectionRefusedError("refused")))
+    assert refused.evaluate(http_probe()).symptom is Symptom.PROBE_CONNECTION_ERROR
+
+
+def test_prometheus_symptoms() -> None:
+    from tremor.symptoms import Symptom
+
+    breach = prom_body("vector", [{"metric": {}, "value": [1, "0.9"]}])
+    assert (
+        Prober(Recorder(body=breach)).evaluate(prom_probe()).symptom is Symptom.PROMETHEUS_THRESHOLD
+    )
+    for body in (
+        prom_body("vector", []),
+        prom_body("vector", [{"value": [1, "NaN"]}]),
+        prom_body("vector", [], status="error"),
+        b"<html>not json</html>",
+    ):
+        assert (
+            Prober(Recorder(body=body)).evaluate(prom_probe()).symptom
+            is Symptom.PROBE_INVALID_RESULT
+        )
+    assert Prober(Recorder(status=500)).evaluate(prom_probe()).symptom is Symptom.PROBE_HTTP_STATUS

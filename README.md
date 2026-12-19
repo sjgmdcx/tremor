@@ -126,6 +126,29 @@ Probe URLs are restricted. Each must be plain `http` or `https`, carry no creden
 
 Guard rails enforced by the schema: unknown fields are rejected, `kube-system`, `kube-public` and `kube-node-lease` cannot be targeted, a label selector is mandatory, `maxPods` is 1 to 10, duration is at most one hour, and abort conditions must name a declared probe.
 
+### Symptom tags
+
+`report.json` has a `symptoms` list that says what the run observed. Tags come from a fixed set so other tools can rely on them, and each names something Tremor measured, never a cause:
+
+| Tag | Observed when |
+| --- | --- |
+| `not_steady` | A probe failed before injection |
+| `probe_http_status` | A probe got an unexpected HTTP status |
+| `probe_timeout` | A probe timed out |
+| `probe_connection_error` | A probe could not connect |
+| `probe_invalid_result` | A Prometheus query returned no data, NaN, several series, an error or a non-JSON body |
+| `prometheus_threshold` | A Prometheus value breached its threshold |
+| `abort_tripped` | An abort condition stopped the run (not an operator interrupt) |
+| `restore_slow` | Restore succeeded but took at least half of `restore.timeoutSeconds` (a guess until there is run history) |
+| `restore_failed` | Restore did not return to baseline |
+| `single_replica` | The blast radius had exactly one ready pod before injection |
+
+Tags are listed in order of first occurrence, without duplicates. A clean run has an empty list. The field is additive, so `schemaVersion` stays 1.
+
+### Field sensitivity
+
+`tremor schema` prints the JSON Schema of `report.json`, also committed as `schemas/report.schema.json`. Every field carries an `x-tremor-sensitivity` level: `public` (safe to show and to send to sinks, trackers and agents), `conditional` (show it, but send it outside Tremor only if allowed; the kubeconfig `context` name) or `internal` (probe URLs and queries, `allowedHosts`, and the free-text `detail`, `abortReason`, `haltNote` and `error` fields). A level on a nested field overrides the level of the field containing it. Use the symptom tags, not the free text, when sending results outside Tremor.
+
 ## Staged commands and approval
 
 For pipelines, the console and AI-assisted runs, a run can be split into stages that each print JSON with `--json`:

@@ -35,6 +35,8 @@ from tremor import __version__
 from tremor.engines.base import Engine, EngineError, Injection, RestoreResult, TargetSnapshot
 from tremor.probes import ProbeEvaluator, ProbeOutcome, Prober
 from tremor.schema import Experiment, HttpProbe, PrometheusProbe
+from tremor.sensitivity import CONDITIONAL, INTERNAL, PUBLIC, level
+from tremor.symptoms import RESTORE_SLOW_FRACTION, Symptom
 
 #: Longest single sleep, so an interrupt is noticed promptly.
 _TICK_SECONDS = 1.0
@@ -56,13 +58,14 @@ class Verdict(str, Enum):
 class ProbeResult(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
-    name: str
-    type: str
-    phase: str
-    ok: bool
-    detail: str
-    at: datetime
-    elapsed_seconds: float
+    name: str = level(PUBLIC)
+    type: str = level(PUBLIC)
+    phase: str = level(PUBLIC)
+    ok: bool = level(PUBLIC)
+    detail: str = level(INTERNAL)
+    symptom: Symptom | None = level(PUBLIC, default=None)
+    at: datetime = level(PUBLIC)
+    elapsed_seconds: float = level(PUBLIC)
 
 
 #: Version of the ``report.json`` layout. Bump it on any incompatible change.
@@ -72,28 +75,29 @@ RUN_RECORD_SCHEMA_VERSION = 1
 class RunResult(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
-    schema_version: int = RUN_RECORD_SCHEMA_VERSION
-    tremor_version: str
-    experiment: Experiment
-    engine: str
-    context: str | None = None
-    expect: str = "held"
-    started_by: str | None = None
-    file_hash: str | None = None
-    approved_by: str | None = None
-    status: RunStatus
-    verdict: Verdict
-    dry_run: bool
-    started_at: datetime
-    finished_at: datetime
-    before: TargetSnapshot | None = None
-    after: TargetSnapshot | None = None
-    injection: Injection | None = None
-    probe_results: list[ProbeResult]
-    abort_reason: str | None = None
-    halt_note: str | None = None
-    restore: RestoreResult | None = None
-    error: str | None = None
+    schema_version: int = level(PUBLIC, default=RUN_RECORD_SCHEMA_VERSION)
+    tremor_version: str = level(PUBLIC)
+    experiment: Experiment = level(PUBLIC)
+    engine: str = level(PUBLIC)
+    context: str | None = level(CONDITIONAL, default=None)
+    expect: str = level(PUBLIC, default="held")
+    started_by: str | None = level(PUBLIC, default=None)
+    file_hash: str | None = level(PUBLIC, default=None)
+    approved_by: str | None = level(PUBLIC, default=None)
+    status: RunStatus = level(PUBLIC)
+    verdict: Verdict = level(PUBLIC)
+    symptoms: list[Symptom] = level(PUBLIC, default_factory=list)
+    dry_run: bool = level(PUBLIC)
+    started_at: datetime = level(PUBLIC)
+    finished_at: datetime = level(PUBLIC)
+    before: TargetSnapshot | None = level(PUBLIC, default=None)
+    after: TargetSnapshot | None = level(PUBLIC, default=None)
+    injection: Injection | None = level(PUBLIC, default=None)
+    probe_results: list[ProbeResult] = level(PUBLIC)
+    abort_reason: str | None = level(INTERNAL, default=None)
+    halt_note: str | None = level(INTERNAL, default=None)
+    restore: RestoreResult | None = level(PUBLIC, default=None)
+    error: str | None = level(INTERNAL, default=None)
 
 
 class _Aborted(Exception):
@@ -154,6 +158,7 @@ class _Session:
             phase=phase,
             ok=outcome.ok,
             detail=outcome.detail,
+            symptom=outcome.symptom,
             at=datetime.now(timezone.utc),
             elapsed_seconds=round(self.clock() - self.t0, 3),
         )
@@ -221,6 +226,39 @@ def _verdict(
     return Verdict.REFUTED
 
 
+def _symptoms(
+    *,
+    status: RunStatus,
+    tripped: bool,
+    probe_results: list[ProbeResult],
+    before: TargetSnapshot | None,
+    restore: RestoreResult | None,
+    restore_timeout: int,
+) -> list[Symptom]:
+    """What the run observed, in order of first occurrence, without duplicates."""
+    found: list[Symptom] = []
+
+    def add(tag: Symptom) -> None:
+        if tag not in found:
+            found.append(tag)
+
+    if status is RunStatus.NOT_STEADY:
+        add(Symptom.NOT_STEADY)
+    for result in probe_results:
+        if not result.ok and result.symptom is not None:
+            add(result.symptom)
+    if tripped:
+        add(Symptom.ABORT_TRIPPED)
+    if before is not None and len(before.ready) == 1:
+        add(Symptom.SINGLE_REPLICA)
+    if restore is not None:
+        if not restore.ok:
+            add(Symptom.RESTORE_FAILED)
+        elif restore.waited_seconds >= RESTORE_SLOW_FRACTION * restore_timeout:
+            add(Symptom.RESTORE_SLOW)
+    return found
+
+
 def run_experiment(
     experiment: Experiment,
     engine: Engine,
@@ -248,6 +286,7 @@ def run_experiment(
     restore: RestoreResult | None = None
     final_ok = False
     interrupted = False
+    tripped = False
 
     try:
         before = engine.snapshot(experiment)
@@ -268,6 +307,7 @@ def run_experiment(
     except _Aborted as exc:
         status = RunStatus.ABORTED
         abort_reason = str(exc)
+        tripped = True
     except KeyboardInterrupt as exc:
         status = RunStatus.ABORTED
         abort_reason = (
@@ -307,6 +347,14 @@ def run_experiment(
         approved_by=approved_by,
         status=status,
         verdict=_verdict(status, dry_run, interrupted, restore, final_ok),
+        symptoms=_symptoms(
+            status=status,
+            tripped=tripped,
+            probe_results=session.results,
+            before=before,
+            restore=restore,
+            restore_timeout=experiment.restore.timeout_seconds,
+        ),
         dry_run=dry_run,
         started_at=started,
         finished_at=datetime.now(timezone.utc),
