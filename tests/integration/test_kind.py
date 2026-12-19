@@ -44,7 +44,7 @@ def _run(name: str, tmp_path: Path, *extra: str) -> tuple[int, dict[str, Any]]:
 def test_replicated_app_survives_pod_loss(tmp_path: Path) -> None:
     code, data = _run("demo-pod-delete.tremor.yaml", tmp_path)
 
-    assert data["status"] == "completed", data.get("abort_reason") or data.get("error")
+    assert data["status"] == "completed", data.get("abortReason") or data.get("error")
     assert data["verdict"] == "held"
     assert code == 0
     assert len(data["injection"]["targets"]) == 1
@@ -56,7 +56,7 @@ def test_failed_probe_aborts_and_restores(tmp_path: Path) -> None:
     code, data = _run("fragile-pod-delete.tremor.yaml", tmp_path, "--expect", "aborted")
 
     assert data["status"] == "aborted", data
-    assert "fragile-responds" in data["abort_reason"]
+    assert "fragile-responds" in data["abortReason"]
     assert data["restore"]["ok"] is True
     assert len(data["after"]["ready"]) == len(data["before"]["ready"]) == 1
     assert code == 0

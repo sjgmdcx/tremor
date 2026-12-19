@@ -20,12 +20,16 @@ run) is ``inconclusive``.
 
 from __future__ import annotations
 
+import signal
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from enum import Enum
+from types import FrameType
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
+from pydantic.alias_generators import to_camel
 
 from tremor import __version__
 from tremor.engines.base import Engine, EngineError, Injection, RestoreResult, TargetSnapshot
@@ -50,6 +54,8 @@ class Verdict(str, Enum):
 
 
 class ProbeResult(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
     name: str
     type: str
     phase: str
@@ -59,10 +65,20 @@ class ProbeResult(BaseModel):
     elapsed_seconds: float
 
 
+#: Version of the ``report.json`` layout. Bump it on any incompatible change.
+RUN_RECORD_SCHEMA_VERSION = 1
+
+
 class RunResult(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    schema_version: int = RUN_RECORD_SCHEMA_VERSION
     tremor_version: str
     experiment: Experiment
     engine: str
+    context: str | None = None
+    expect: str = "held"
+    started_by: str | None = None
     status: RunStatus
     verdict: Verdict
     dry_run: bool
@@ -80,6 +96,34 @@ class RunResult(BaseModel):
 
 class _Aborted(Exception):
     pass
+
+
+class _Terminated(KeyboardInterrupt):
+    """Raised by the SIGTERM handler so a termination takes the same path as Ctrl-C."""
+
+
+_cleanup_active = False
+
+
+@contextmanager
+def handle_sigterm() -> Iterator[None]:
+    """Treat SIGTERM like Ctrl-C: abort, halt, restore and write the report.
+
+    A Kubernetes Job is stopped with SIGTERM, so without this the blast radius could be
+    left damaged. The handler only interrupts the hold phase. A signal that arrives while
+    the runner is halting or restoring is ignored so that cleanup always finishes.
+    Must be used from the main thread.
+    """
+
+    def _handler(signum: int, frame: FrameType | None) -> None:
+        if not _cleanup_active:
+            raise _Terminated
+
+    previous = signal.signal(signal.SIGTERM, _handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 class _Session:
@@ -181,9 +225,13 @@ def run_experiment(
     *,
     prober: ProbeEvaluator | None = None,
     dry_run: bool = False,
+    context: str | None = None,
+    expect: str = "held",
+    started_by: str | None = None,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> RunResult:
+    global _cleanup_active
     started = datetime.now(timezone.utc)
     session = _Session(experiment, prober or Prober(), clock)
     status = RunStatus.COMPLETED
@@ -216,32 +264,41 @@ def run_experiment(
     except _Aborted as exc:
         status = RunStatus.ABORTED
         abort_reason = str(exc)
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as exc:
         status = RunStatus.ABORTED
-        abort_reason = "interrupted by operator"
+        abort_reason = (
+            "terminated by SIGTERM" if isinstance(exc, _Terminated) else "interrupted by operator"
+        )
         interrupted = True
     except EngineError as exc:
         status = RunStatus.FAILED
         error = str(exc)
 
-    if status is not RunStatus.COMPLETED and injection is not None and not injection.dry_run:
-        try:
-            halt_note = engine.halt(injection)
-        except EngineError as exc:
-            halt_note = f"halt failed: {exc}"
+    _cleanup_active = True
+    try:
+        if status is not RunStatus.COMPLETED and injection is not None and not injection.dry_run:
+            try:
+                halt_note = engine.halt(injection)
+            except EngineError as exc:
+                halt_note = f"halt failed: {exc}"
 
-    if injected:
-        # Also runs after an engine error mid-injection: pods may already be gone.
-        restore = engine.restore(experiment, before)
-        if not interrupted:
-            final_ok = session.check_all("after")
+        if injected:
+            # Also runs after an engine error mid-injection: pods may already be gone.
+            restore = engine.restore(experiment, before)
+            if not interrupted:
+                final_ok = session.check_all("after")
 
-    after = _safe_snapshot(engine, experiment)
+        after = _safe_snapshot(engine, experiment)
+    finally:
+        _cleanup_active = False
 
     return RunResult(
         tremor_version=__version__,
         experiment=experiment,
         engine=engine.name,
+        context=context,
+        expect=expect,
+        started_by=started_by,
         status=status,
         verdict=_verdict(status, dry_run, interrupted, restore, final_ok),
         dry_run=dry_run,

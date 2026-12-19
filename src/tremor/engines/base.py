@@ -19,6 +19,7 @@ from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
+from pydantic.alias_generators import to_camel
 
 from tremor.schema import Experiment
 
@@ -30,7 +31,7 @@ class EngineError(Exception):
 class TargetSnapshot(BaseModel):
     """What the blast radius looked like at one moment."""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, alias_generator=to_camel, populate_by_name=True)
 
     namespace: str
     label_selector: str
@@ -42,7 +43,7 @@ class TargetSnapshot(BaseModel):
 class RestoreResult(BaseModel):
     """Whether the blast radius returned to its baseline after the fault."""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, alias_generator=to_camel, populate_by_name=True)
 
     ok: bool
     detail: str
@@ -52,7 +53,7 @@ class RestoreResult(BaseModel):
 class Injection(BaseModel):
     """Record of a fault an engine started."""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, alias_generator=to_camel, populate_by_name=True)
 
     engine: str
     fault_type: str
