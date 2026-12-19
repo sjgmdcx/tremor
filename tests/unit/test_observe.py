@@ -1,0 +1,176 @@
+from __future__ import annotations
+
+import json
+import threading
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tremor import cli
+from tremor.observe import VerdictState, serve_verdict
+from tremor.report import render_markdown, write_report
+from tremor.runner import RunStatus, Verdict, run_experiment
+from tremor.schema import parse_experiment
+
+from .fakes import FakeClock, FakeProber
+
+
+def _observe(valid_yaml: str, prober: FakeProber) -> Any:
+    clock = FakeClock()
+    return run_experiment(
+        parse_experiment(valid_yaml),
+        None,
+        prober=prober,
+        observe=True,
+        sleep=clock.sleep,
+        clock=clock,
+    )
+
+
+def test_observe_run_is_held_without_injecting_anything(valid_yaml: str) -> None:
+    result = _observe(valid_yaml, FakeProber())
+
+    assert result.verdict is Verdict.HELD
+    assert result.engine == "external"
+    assert result.injection is None
+    assert result.restore is None
+    assert result.blast_radius_enforced is False
+
+
+def test_observe_does_not_abort_when_an_abort_condition_trips(valid_yaml: str) -> None:
+    # demo-responds has an abort condition at 2 consecutive failures. Observe mode must not abort.
+    prober = FakeProber(script={"demo-responds": [True, False, False, False, False, False]})
+
+    result = _observe(valid_yaml, prober)
+
+    assert result.status is RunStatus.COMPLETED
+    assert result.verdict is Verdict.REFUTED
+    assert "abort_tripped" not in [s.value for s in result.symptoms]
+
+
+def test_observe_failures_within_tolerance_still_hold(valid_yaml: str) -> None:
+    # demo-responds tolerates 2 failures during the fault in the demo file.
+    prober = FakeProber(script={"demo-responds": [True, False, True]})
+    tolerant = valid_yaml.replace("consecutiveFailures: 2", "consecutiveFailures: 9")
+
+    result = _observe(tolerant, prober)
+
+    assert result.verdict is Verdict.HELD
+
+
+def test_verdict_state_refutes_and_serves_503(valid_yaml: str) -> None:
+    exp = parse_experiment(valid_yaml)
+    state = VerdictState(exp)
+    assert state.status() == (200, {"verdict": "running", "experiment": exp.metadata.name})
+
+    for _ in range(3):
+        state.add(_probe_result(False))
+
+    code, body = state.status()
+    assert code == 503
+    assert body["verdict"] == "refuted"
+
+
+def _probe_result(ok: bool) -> Any:
+    from datetime import UTC, datetime
+
+    from tremor.runner import ProbeResult
+
+    return ProbeResult(
+        name="demo-responds",
+        type="http",
+        phase="during",
+        ok=ok,
+        detail="ok" if ok else "scripted failure",
+        symptom=None,
+        at=datetime.now(UTC),
+        elapsed_seconds=1.0,
+    )
+
+
+def test_endpoint_returns_200_then_503(valid_yaml: str) -> None:
+    state = VerdictState(parse_experiment(valid_yaml))
+    server = serve_verdict(state, "127.0.0.1", 0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}/verdict"
+    try:
+        with urllib.request.urlopen(url, timeout=5) as ok:
+            assert ok.status == 200
+            assert json.loads(ok.read())["verdict"] == "running"
+
+        for _ in range(3):
+            state.add(_probe_result(False))
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(url, timeout=5)
+        assert refused.value.code == 503
+
+        with pytest.raises(urllib.error.HTTPError) as missing:
+            urllib.request.urlopen(url.replace("/verdict", "/other"), timeout=5)
+        assert missing.value.code == 404
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_observe_report_says_the_blast_radius_is_unenforced(
+    valid_yaml: str, tmp_path: Path
+) -> None:
+    result = _observe(valid_yaml, FakeProber())
+
+    json_path, md_path = write_report(result, tmp_path)
+
+    data = json.loads(json_path.read_text(encoding="utf-8"))
+    assert data["blastRadiusEnforced"] is False
+    assert "not enforced by Tremor" in md_path.read_text(encoding="utf-8")
+
+
+def test_push_runs_are_marked_enforced(valid_yaml: str) -> None:
+    from tremor.engines.base import RestoreResult  # noqa: F401  (import check)
+    from tremor.runner import run_experiment as run
+
+    from .fakes import FakeEngine
+
+    clock = FakeClock()
+    result = run(
+        parse_experiment(valid_yaml),
+        FakeEngine(),
+        prober=FakeProber(),
+        sleep=clock.sleep,
+        clock=clock,
+    )
+
+    assert result.blast_radius_enforced is True
+    assert "not enforced by Tremor" not in render_markdown(result)
+
+
+def test_cli_observe_exits_zero_when_held(
+    experiment_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli, "build_prober", lambda: FakeProber())
+    monkeypatch.setattr(cli, "_sleep", FakeClock().sleep)
+    out = tmp_path / "reports"
+
+    code = cli.main(["observe", str(experiment_file), "--report-dir", str(out)])
+
+    assert code == 0
+    (report,) = out.rglob("report.json")
+    assert json.loads(report.read_text(encoding="utf-8"))["engine"] == "external"
+
+
+def test_cli_observe_exits_one_when_refuted(
+    experiment_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prober = FakeProber(script={"demo-responds": [False]})
+    monkeypatch.setattr(cli, "build_prober", lambda: prober)
+    monkeypatch.setattr(cli, "_sleep", FakeClock().sleep)
+    out = tmp_path / "reports"
+    text = experiment_file.read_text(encoding="utf-8").replace("consecutiveFailures: 2", "consecutiveFailures: 99")
+    experiment_file.write_text(text, encoding="utf-8")
+
+    code = cli.main(["observe", str(experiment_file), "--report-dir", str(out)])
+
+    assert code == 1
