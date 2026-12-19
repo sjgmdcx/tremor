@@ -17,7 +17,7 @@ from tremor.drafting import (
 from tremor.findings import Finding, FindingKind
 from tremor.tracker import ItemRef, render_item, track_findings
 
-VALID = {
+VALID: dict[str, Any] = {
     "title": "Single replica makes the checkout service fail on pod loss",
     "problem": "One pod serves checkout, so killing it stops orders until it restarts.",
     "approaches": ["Run at least two replicas", "Add a PodDisruptionBudget"],
