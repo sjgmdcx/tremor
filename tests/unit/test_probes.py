@@ -191,3 +191,33 @@ def test_urllib_fetch_timeout(server: str) -> None:
 def test_urllib_fetch_rejects_non_http_scheme() -> None:
     with pytest.raises(ValueError, match="scheme"):
         urllib_fetch("GET", "file:///etc/passwd", 1.0)
+
+
+# --- redirects ----------------------------------------------------------------
+
+
+def test_http_fetch_does_not_follow_redirects() -> None:
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from tremor.probes import urllib_fetch
+
+    class Redirect(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(302)
+            self.send_header("Location", "http://169.254.169.254/")
+            self.end_headers()
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Redirect)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        status, _ = urllib_fetch("GET", f"http://127.0.0.1:{server.server_port}/", 2.0)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+    assert status == 302

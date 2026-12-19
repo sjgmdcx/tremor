@@ -78,6 +78,7 @@ metadata:
   name: demo-survives-pod-loss
 hypothesis: Deleting one demo pod leaves the Deployment back at three ready pods within 45 seconds.
 steadyState:
+  allowedHosts: [127.0.0.1] # every probe URL host must be listed here
   intervalSeconds: 2        # how often probes run during the fault
   probes:
     - name: demo-responds
@@ -120,6 +121,8 @@ Ctrl-C and SIGTERM take the same path: the run aborts, the fault is halted, the 
 - `startedBy`: who or what started the run, from `--started-by` or `$TREMOR_STARTED_BY`. Null when neither is set. Tremor never fills it in from the operating system.
 
 Probe failures are data, not crashes: timeouts, refused connections, wrong status codes, empty or multi-series Prometheus results and NaN all count as a failed check with the reason recorded. Kubernetes API calls have a 10 second request timeout, and restore keeps polling through transient API errors.
+
+Probe URLs are restricted. Each must be plain `http` or `https`, carry no credentials, and name a host listed in `steadyState.allowedHosts` (bare hostnames or IP addresses, no ports or wildcards). Loopback, private, link-local and cloud metadata addresses such as `169.254.169.254` are therefore refused unless you list them deliberately. Probes do not follow redirects, so a listed host cannot send a probe elsewhere; a redirect counts as a failed check. The list is checked as written: it does not resolve DNS, so a listed hostname that resolves to a sensitive address is not caught.
 
 Guard rails enforced by the schema: unknown fields are rejected, `kube-system`, `kube-public` and `kube-node-lease` cannot be targeted, a label selector is mandatory, `maxPods` is 1 to 10, duration is at most one hour, and abort conditions must name a declared probe.
 

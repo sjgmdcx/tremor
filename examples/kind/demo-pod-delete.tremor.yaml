@@ -7,6 +7,8 @@ hypothesis: >-
   Deleting one demo pod does not interrupt the service, and the Deployment is
   back at three ready pods within 90 seconds.
 steadyState:
+  allowedHosts:
+    - 127.0.0.1
   intervalSeconds: 2
   probes:
     - name: demo-responds
