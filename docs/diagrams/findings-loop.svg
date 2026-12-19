@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="676" viewBox="0 0 1200 676" font-family="Helvetica, Arial, sans-serif">
+<defs><marker id="m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#232F3E"/></marker></defs>
+<rect width="1200" height="676" fill="#ffffff"/>
+<rect x="30" y="30" width="1140" height="616" rx="14" fill="none" stroke="#c4cad1" stroke-width="1.5"/>
+<text x="60" y="78" font-size="22" font-weight="bold" fill="#232F3E">Product managers decide which chaos findings become features</text>
+<text x="60" y="102" font-size="13" fill="#545B64">Dashed box: the team's own process, unchanged by Tremor. Tags show what is built in Tremor today.</text>
+<rect x="60" y="150" width="200" height="92" rx="10" fill="#ffffff" stroke="#232F3E" stroke-width="2"/>
+<text x="160.0" y="192.0" font-size="16" font-weight="bold" text-anchor="middle" fill="#232F3E">Experiment run</text>
+<text x="160.0" y="212.0" font-size="13" text-anchor="middle" fill="#545B64">report.json</text>
+<text x="160.0" y="234" font-size="10" text-anchor="middle" fill="#2E7D32" font-weight="bold">BUILT</text>
+<rect x="330" y="150" width="200" height="92" rx="10" fill="#ffffff" stroke="#232F3E" stroke-width="2"/>
+<text x="430.0" y="192.0" font-size="16" font-weight="bold" text-anchor="middle" fill="#232F3E">Finding</text>
+<text x="430.0" y="212.0" font-size="13" text-anchor="middle" fill="#545B64">rules, stable id</text>
+<text x="430.0" y="234" font-size="10" text-anchor="middle" fill="#2E7D32" font-weight="bold">BUILT</text>
+<rect x="600" y="150" width="200" height="92" rx="10" fill="#ffffff" stroke="#232F3E" stroke-width="2"/>
+<text x="700.0" y="192.0" font-size="16" font-weight="bold" text-anchor="middle" fill="#232F3E">Item draft</text>
+<text x="700.0" y="212.0" font-size="13" text-anchor="middle" fill="#545B64">agent or template text</text>
+<text x="700.0" y="234" font-size="10" text-anchor="middle" fill="#2E7D32" font-weight="bold">BUILT</text>
+<rect x="870" y="150" width="200" height="92" rx="10" fill="#ffffff" stroke="#232F3E" stroke-width="2"/>
+<text x="970.0" y="192.0" font-size="16" font-weight="bold" text-anchor="middle" fill="#232F3E">Board: Proposed</text>
+<text x="970.0" y="212.0" font-size="13" text-anchor="middle" fill="#545B64">GitHub built, Jira planned</text>
+<text x="970.0" y="234" font-size="10" text-anchor="middle" fill="#2E7D32" font-weight="bold">BUILT</text>
+<path d="M260,196.0 L330,196.0" fill="none" stroke="#232F3E" stroke-width="2" marker-end="url(#m)"/>
+<path d="M530,196.0 L600,196.0" fill="none" stroke="#232F3E" stroke-width="2" marker-end="url(#m)"/>
+<path d="M800,196.0 L870,196.0" fill="none" stroke="#232F3E" stroke-width="2" marker-end="url(#m)"/>
+<path d="M970,242 L970,400" fill="none" stroke="#232F3E" stroke-width="2" marker-end="url(#m)"/>
+<rect x="870" y="400" width="200" height="92" rx="10" fill="#eef4ff" stroke="#3B6FD4" stroke-width="2"/>
+<text x="970.0" y="442.0" font-size="16" font-weight="bold" text-anchor="middle" fill="#232F3E">Product review</text>
+<text x="970.0" y="462.0" font-size="13" text-anchor="middle" fill="#545B64">accept or reject</text>
+<text x="970.0" y="484" font-size="10" text-anchor="middle" fill="#757575" font-weight="bold">OUTSIDE</text>
+<rect x="866" y="396" width="208" height="100" rx="12" fill="none" stroke="#3B6FD4" stroke-width="0"/>
+<rect x="600" y="400" width="200" height="92" rx="10" fill="#ffffff" stroke="#757575" stroke-width="2" stroke-dasharray="6 4"/>
+<text x="700.0" y="442.0" font-size="16" font-weight="bold" text-anchor="middle" fill="#545B64">Team lifecycle</text>
+<text x="700.0" y="462.0" font-size="13" text-anchor="middle" fill="#545B64">refine, build, release</text>
+<text x="700.0" y="484" font-size="10" text-anchor="middle" fill="#757575" font-weight="bold">OUTSIDE</text>
+<path d="M870,446.0 L800,446.0" fill="none" stroke="#232F3E" stroke-width="2" marker-end="url(#m)"/>
+<text x="835" y="436.0" font-size="13" text-anchor="middle" fill="#232F3E">accepted</text>
+<rect x="330" y="400" width="200" height="92" rx="10" fill="#ffffff" stroke="#232F3E" stroke-width="2"/>
+<text x="430.0" y="442.0" font-size="16" font-weight="bold" text-anchor="middle" fill="#232F3E">Item done</text>
+<text x="430.0" y="462.0" font-size="13" text-anchor="middle" fill="#545B64">status read back</text>
+<text x="430.0" y="484" font-size="10" text-anchor="middle" fill="#B26A00" font-weight="bold">PLANNED</text>
+<path d="M600,446.0 L530,446.0" fill="none" stroke="#232F3E" stroke-width="2" marker-end="url(#m)"/>
+<rect x="60" y="400" width="200" height="92" rx="10" fill="#ffffff" stroke="#232F3E" stroke-width="2"/>
+<text x="160.0" y="442.0" font-size="16" font-weight="bold" text-anchor="middle" fill="#232F3E">Verification run</text>
+<text x="160.0" y="462.0" font-size="13" text-anchor="middle" fill="#545B64">same approved file</text>
+<text x="160.0" y="484" font-size="10" text-anchor="middle" fill="#2E7D32" font-weight="bold">BUILT</text>
+<path d="M330,446.0 L260,446.0" fill="none" stroke="#232F3E" stroke-width="2" marker-end="url(#m)"/>
+<rect x="60" y="530" width="200" height="80" rx="10" fill="#f1faf2" stroke="#2E7D32" stroke-width="2"/>
+<text x="160.0" y="566.0" font-size="16" font-weight="bold" text-anchor="middle" fill="#232F3E">Verified</text>
+<text x="160.0" y="586.0" font-size="13" text-anchor="middle" fill="#545B64">comment on the item</text>
+<text x="160.0" y="602" font-size="10" text-anchor="middle" fill="#B26A00" font-weight="bold">PLANNED</text>
+<path d="M160,492 L160,530" fill="none" stroke="#232F3E" stroke-width="2" marker-end="url(#m)"/>
+<text x="172" y="522" font-size="13" text-anchor="start" fill="#232F3E">held</text>
+<path d="M60,446.0 L40,446.0 L40,330 L430,330 L430,242" fill="none" stroke="#232F3E" stroke-width="2" marker-end="url(#m)"/>
+<text x="60" y="322" font-size="13" fill="#232F3E">refuted: reopen with new evidence (planned)</text>
+<text x="1070" y="516" font-size="13" text-anchor="end" fill="#232F3E">rejected: not proposed again (planned)</text>
+</svg>
