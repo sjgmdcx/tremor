@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import time
@@ -11,6 +12,14 @@ from collections.abc import Sequence
 from pydantic import ValidationError
 
 from tremor import __version__
+from tremor.approval import (
+    ApprovalError,
+    approval_path,
+    file_hash,
+    read_approval,
+    require_approval,
+    write_approval,
+)
 from tremor.engines.base import Engine, EngineError
 from tremor.probes import ProbeEvaluator, Prober
 from tremor.report import write_report
@@ -20,6 +29,8 @@ from tremor.schema import Experiment, ExperimentLoadError, load_experiment
 EXIT_OK = 0
 EXIT_RUN_FAILED = 1
 EXIT_USAGE = 2
+PLAN_SCHEMA_VERSION = 1
+DEFAULT_APPROVALS_DIR = "tremor-approvals"
 
 _sleep = time.sleep
 _clock = time.monotonic
@@ -88,6 +99,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
     exp = _load(args.file)
     if exp is None:
         return EXIT_USAGE
+    approved_by: str | None = None
+    if args.approved:
+        try:
+            approved_by = require_approval(args.file, args.approvals_dir).approved_by
+        except ApprovalError as exc:
+            print(f"not approved: {exc}", file=sys.stderr)
+            return EXIT_USAGE
     if not args.yes and not args.dry_run:
         if not sys.stdin.isatty():
             print("refusing to run without a terminal; pass --yes to confirm", file=sys.stderr)
@@ -110,10 +128,30 @@ def _cmd_run(args: argparse.Namespace) -> int:
             context=args.context,
             expect=args.expect,
             started_by=args.started_by or os.environ.get("TREMOR_STARTED_BY") or None,
+            file_hash=file_hash(args.file),
+            approved_by=approved_by,
             sleep=_sleep,
             clock=_clock,
         )
     json_path, md_path = write_report(result, args.report_dir)
+    code = EXIT_OK if _succeeded(result, args.expect) else EXIT_RUN_FAILED
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "experiment": exp.metadata.name,
+                    "status": result.status.value,
+                    "verdict": result.verdict.value,
+                    "restoreOk": None if result.restore is None else result.restore.ok,
+                    "abortReason": result.abort_reason,
+                    "error": result.error,
+                    "reportJson": str(json_path),
+                    "reportMd": str(md_path),
+                    "exitCode": code,
+                }
+            )
+        )
+        return code
     print(f"{exp.metadata.name}: {result.status.value}, verdict {result.verdict.value}")
     if result.abort_reason:
         print(f"  abort:   {result.abort_reason}")
@@ -122,7 +160,86 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if result.restore is not None:
         print(f"  restore: {'ok' if result.restore.ok else 'FAILED'} ({result.restore.detail})")
     print(f"  report: {md_path}\n  json:   {json_path}")
-    return EXIT_OK if _succeeded(result, args.expect) else EXIT_RUN_FAILED
+    return code
+
+
+def _plan(file: str, exp: Experiment, approvals_dir: str) -> dict[str, object]:
+    br = exp.blast_radius
+    hosts = sorted(exp.steady_state.allowed_hosts)
+    plan: dict[str, object] = {
+        "schemaVersion": PLAN_SCHEMA_VERSION,
+        "experiment": exp.metadata.name,
+        "file": file,
+        "fileHash": file_hash(file),
+        "hypothesis": exp.hypothesis,
+        "fault": exp.fault.type,
+        "blastRadius": {
+            "namespace": br.namespace,
+            "labelSelector": br.label_selector,
+            "maxPods": br.max_pods,
+        },
+        "durationSeconds": exp.duration_seconds,
+        "probes": [{"name": p.name, "type": p.type, "url": p.url} for p in exp.steady_state.probes],
+        "probeHosts": hosts,
+        "abortConditions": [
+            {"probe": a.probe, "consecutiveFailures": a.consecutive_failures}
+            for a in exp.abort_conditions
+        ],
+        "approved": False,
+        "approvedBy": None,
+    }
+    path = approval_path(approvals_dir, exp.metadata.name)
+    if path.exists():
+        try:
+            record = read_approval(path)
+        except ApprovalError:
+            return plan
+        if record.file_hash == plan["fileHash"]:
+            plan["approved"] = True
+            plan["approvedBy"] = record.approved_by
+    return plan
+
+
+def _cmd_plan(args: argparse.Namespace) -> int:
+    exp = _load(args.file)
+    if exp is None:
+        return EXIT_USAGE
+    plan = _plan(args.file, exp, args.approvals_dir)
+    if args.json:
+        print(json.dumps(plan))
+        return EXIT_OK
+    br = exp.blast_radius
+    state = f"approved by {plan['approvedBy']}" if plan["approved"] else "not approved"
+    print(
+        f"{exp.metadata.name}: {exp.fault.type} on up to {br.max_pods} pod(s) matching "
+        f"{br.label_selector!r} in namespace {br.namespace!r} for {exp.duration_seconds}s\n"
+        f"  probe hosts: {', '.join(sorted(exp.steady_state.allowed_hosts)) or 'none'}\n"
+        f"  file hash:   {plan['fileHash']}\n  status:      {state}"
+    )
+    return EXIT_OK
+
+
+def _cmd_approve(args: argparse.Namespace) -> int:
+    try:
+        path = write_approval(args.file, args.approvals_dir, approved_by=args.by, note=args.note)
+    except ApprovalError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_USAGE
+    record = read_approval(path)
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "experiment": record.experiment,
+                    "fileHash": record.file_hash,
+                    "approvedBy": record.approved_by,
+                    "path": str(path),
+                }
+            )
+        )
+    else:
+        print(f"approved {record.experiment} ({record.file_hash}) by {record.approved_by}: {path}")
+    return EXIT_OK
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -133,6 +250,22 @@ def _parser() -> argparse.ArgumentParser:
     validate = sub.add_parser("validate", help="check an experiment file")
     validate.add_argument("file")
     validate.set_defaults(func=_cmd_validate)
+
+    plan = sub.add_parser("plan", help="describe what a run would do, without a cluster")
+    plan.add_argument("file")
+    plan.add_argument("--json", action="store_true", help="print the plan as JSON")
+    plan.add_argument("--approvals-dir", default=DEFAULT_APPROVALS_DIR, help="default: %(default)s")
+    plan.set_defaults(func=_cmd_plan)
+
+    approve = sub.add_parser("approve", help="record that a person approved this exact file")
+    approve.add_argument("file")
+    approve.add_argument("--by", required=True, help="name of the person approving")
+    approve.add_argument("--note", help="optional note stored with the approval")
+    approve.add_argument("--json", action="store_true", help="print the result as JSON")
+    approve.add_argument(
+        "--approvals-dir", default=DEFAULT_APPROVALS_DIR, help="default: %(default)s"
+    )
+    approve.set_defaults(func=_cmd_approve)
 
     run = sub.add_parser("run", help="run an experiment and write a report")
     run.add_argument("file")
@@ -154,6 +287,13 @@ def _parser() -> argparse.ArgumentParser:
         help="exit 0 when the hypothesis held (default), or when the run aborted "
         "and the blast radius was restored",
     )
+    run.add_argument(
+        "--approved",
+        action="store_true",
+        help="refuse to run unless the file's current bytes have an approval record",
+    )
+    run.add_argument("--approvals-dir", default=DEFAULT_APPROVALS_DIR, help="default: %(default)s")
+    run.add_argument("--json", action="store_true", help="print a one-line JSON summary")
     run.add_argument(
         "--started-by",
         help="who or what started the run, recorded in the report "
