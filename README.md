@@ -140,4 +140,4 @@ Not yet chosen. Until a licence is added, no rights to use, copy or modify this 
 
 ## AI assistance
 
-Tremor is human designed and AI assisted. The maintainer designs the architecture and is responsible for it, for its security, and for reviewing the code. An AI coding assistant (Claude, by Anthropic) helps write code, tests and documentation under that direction. The maintainer reviews and merges every change.
+Tremor is human designed and AI assisted. The maintainer designs the architecture, is responsible for its security, and authors and reviews the critical code: the safety guard rails, fault injection, and abort and restore paths. AI tools help write the rest of the code, the tests and the documentation under that direction. The maintainer reviews and merges every change.
