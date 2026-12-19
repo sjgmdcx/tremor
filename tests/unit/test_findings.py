@@ -149,9 +149,7 @@ def test_write_findings_writes_a_stable_file(tmp_path: Path) -> None:
 def test_cli_findings_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     reports = tmp_path / "reports" / "demo" / "20261219T100000.000000Z"
     reports.mkdir(parents=True)
-    (reports / "report.json").write_text(
-        json.dumps(_record(verdict="refuted")), encoding="utf-8"
-    )
+    (reports / "report.json").write_text(json.dumps(_record(verdict="refuted")), encoding="utf-8")
 
     code = cli.main(
         [

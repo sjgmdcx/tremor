@@ -166,6 +166,16 @@ tremor run experiment.yaml --approved --json    # refuses unless this exact file
 
 An approval is a record, not authentication: `--by` is a name you supply. Keep `tremor-approvals/` where only reviewers can write, for example a protected branch, and run `--approved` from CI or the console rather than from a developer's shell.
 
+## Findings
+
+`tremor findings` reads the reports under `tremor-reports/` and derives findings from them. A finding is something a person may want to act on:
+
+- `refuted`: a run refuted its hypothesis.
+- `repeated_refutation`: the same experiment and context were refuted at least twice.
+- `abort_tripped`, `restore_slow`, `restore_failed`, `single_replica`: the matching symptom appeared in a run.
+
+Each finding has an id built from the experiment, the context and the kind, so the same problem keeps its id across runs. Dry runs are ignored. The output is written to `tremor-findings/findings.json` and printed as a summary, or as JSON with `--json`. Nothing leaves the machine. Findings carry observed facts only and none of the internal fields from the run record.
+
 ## Engines
 
 An engine is whatever injects the fault. Pick one per run with `--engine`; the experiment file stays the same.
