@@ -44,6 +44,10 @@ def build_prober() -> ProbeEvaluator:
 
 
 def _succeeded(result: RunResult, expect: str) -> bool:
+    if result.dry_run:
+        # A dry run changes nothing, so it can only be inconclusive. Success means
+        # steady state held and targets were selected.
+        return result.status is RunStatus.COMPLETED
     if expect == "aborted":
         # A gate for "this fault must trip the abort and the cluster must recover".
         return (

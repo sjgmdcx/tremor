@@ -211,7 +211,12 @@ class ChaosMeshEngine:
     # --- cleanup ------------------------------------------------------------------
 
     def _delete(self, namespace: str, name: str) -> bool:
-        """Delete the object. True if it existed, False if it was already gone."""
+        """Ask for deletion. True if the object existed, False if it was already gone.
+
+        Chaos Mesh removes a PodChaos asynchronously (it holds a finalizer while
+        it recovers the fault), so a successful call does not mean the object is
+        gone. It stays in ``_active`` until :meth:`_wait_gone` confirms that.
+        """
         try:
             self._custom.delete_namespaced_custom_object(
                 GROUP, VERSION, namespace, PLURAL, name, _request_timeout=self._timeout
@@ -221,8 +226,25 @@ class ChaosMeshEngine:
                 self._active.discard((namespace, name))
                 return False
             raise EngineError(f"deleting PodChaos {name!r} failed: {exc}") from exc
-        self._active.discard((namespace, name))
         return True
+
+    def _wait_gone(self, namespace: str, name: str) -> bool:
+        """Poll until the object is gone. False if it is still there after the timeout."""
+        start = self._clock()
+        while True:
+            try:
+                self._custom.get_namespaced_custom_object(
+                    GROUP, VERSION, namespace, PLURAL, name, _request_timeout=self._timeout
+                )
+            except Exception as exc:
+                if _is_not_found(exc):
+                    self._active.discard((namespace, name))
+                    return True
+                raise EngineError(f"reading PodChaos {name!r} failed: {exc}") from exc
+            waited = self._clock() - start
+            if waited >= self._ready_timeout:
+                return False
+            self._sleep(min(_POLL_SECONDS, self._ready_timeout - waited))
 
     def halt(self, injection: Injection) -> str:
         name = injection.details.get("chaosObject")
@@ -238,6 +260,10 @@ class ChaosMeshEngine:
         for namespace, name in sorted(self._active):
             try:
                 self._delete(namespace, name)
+                if not self._wait_gone(namespace, name):
+                    problems.append(
+                        f"PodChaos {name!r} still present after {self._ready_timeout:.0f}s"
+                    )
             except EngineError as exc:
                 problems.append(str(exc))
         result = self._native.restore(experiment, before)
@@ -245,6 +271,6 @@ class ChaosMeshEngine:
             return result
         return RestoreResult(
             ok=False,
-            detail=f"{result.detail}; cleanup failed: {'; '.join(problems)}",
+            detail=f"{result.detail}; cleanup incomplete: {'; '.join(problems)}",
             waited_seconds=result.waited_seconds,
         )
