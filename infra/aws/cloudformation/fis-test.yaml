@@ -1,0 +1,147 @@
+# Test resources for the Tremor AWS FIS integration (feature 9).
+#
+# Creates one tagged EC2 instance, an FIS experiment template that stops it,
+# a role for the FIS service, a role Tremor runs as (fis:GetExperiment and
+# fis:StopExperiment only), and an EventBridge rule that sends FIS state
+# changes to an SQS queue so the handler can be exercised.
+#
+# Use a non-production account. FIS actions and the instance cost money.
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Tremor AWS FIS test resources (non-production only)
+
+Parameters:
+  RunnerPrincipalArn:
+    Type: String
+    Description: IAM principal (role or user ARN) that runs `tremor fis`. Its account is trusted to assume the Tremor role.
+  TargetTagValue:
+    Type: String
+    Default: test
+  AmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+Resources:
+  TestInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: t3.micro
+      Tags:
+        - Key: tremor-chaos
+          Value: !Ref TargetTagValue
+        - Key: Name
+          Value: tremor-fis-test
+
+  FisServiceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: fis.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: stop-start-tagged-instances
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ec2:StopInstances
+                  - ec2:StartInstances
+                  - ec2:DescribeInstances
+                Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+                Condition:
+                  StringEquals:
+                    aws:ResourceTag/tremor-chaos: !Ref TargetTagValue
+
+  ExperimentTemplate:
+    Type: AWS::FIS::ExperimentTemplate
+    Properties:
+      Description: Stop the tagged Tremor test instance for five minutes
+      RoleArn: !GetAtt FisServiceRole.Arn
+      StopConditions:
+        - Source: none
+      Targets:
+        TestInstances:
+          ResourceType: aws:ec2:instance
+          SelectionMode: ALL
+          ResourceTags:
+            tremor-chaos: !Ref TargetTagValue
+      Actions:
+        StopInstances:
+          ActionId: aws:ec2:stop-instances
+          Parameters:
+            startInstancesAfterDuration: PT5M
+          Targets:
+            Instances: TestInstances
+      Tags:
+        tremor-chaos: test
+
+  TremorRunnerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Ref RunnerPrincipalArn
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: fis-observe-and-stop
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - fis:GetExperiment
+                  - fis:StopExperiment
+                Resource: !Sub arn:${AWS::Partition}:fis:${AWS::Region}:${AWS::AccountId}:experiment/*
+
+  StateChangeQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+
+  StateChangeQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref StateChangeQueue
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt StateChangeQueue.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !GetAtt FisStateChangeRule.Arn
+
+  FisStateChangeRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: FIS experiment state changes, delivered to the test queue
+      EventPattern:
+        source:
+          - aws.fis
+        detail-type:
+          - FIS Experiment State Change
+      Targets:
+        - Arn: !GetAtt StateChangeQueue.Arn
+          Id: fis-state-changes-queue
+
+Outputs:
+  ExperimentTemplateId:
+    Value: !Ref ExperimentTemplate
+  TremorRunnerRoleArn:
+    Value: !GetAtt TremorRunnerRole.Arn
+  StateChangeQueueUrl:
+    Value: !Ref StateChangeQueue
+  TestInstanceId:
+    Value: !Ref TestInstance
