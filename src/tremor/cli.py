@@ -422,6 +422,53 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _read_json(path: str) -> object:
+    if path == "-":
+        return json.load(sys.stdin)
+    with open(path, encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def _cmd_fis(args: argparse.Namespace) -> int:
+    from tremor.fis import FisError, build_fis_client, handle_state_change
+
+    exp = _load(args.file)
+    if exp is None:
+        return EXIT_USAGE
+    try:
+        event = _read_json(args.event)
+    except (OSError, ValueError) as exc:
+        print(f"could not read event: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    if not isinstance(event, dict):
+        print("event must be a JSON object", file=sys.stderr)
+        return EXIT_USAGE
+    client = build_fis_client() if args.stop_on_refute else None
+    try:
+        with handle_sigterm():
+            outcome = handle_state_change(
+                exp,
+                event,
+                fis_experiment_id=args.fis_experiment_id,
+                client=client,
+                stop_on_refute=args.stop_on_refute,
+                prober=build_prober(),
+                sleep=_sleep,
+                clock=_clock,
+            )
+    except FisError as exc:
+        print(f"FIS error: {exc}", file=sys.stderr)
+        return EXIT_RUN_FAILED
+    if outcome.result is None:
+        print("ignored: event is not a running state change for this experiment")
+        return EXIT_OK
+    write_report(outcome.result, args.report_dir)
+    print(f"{exp.metadata.name}: {outcome.result.verdict.value} (observe mode, AWS FIS)")
+    if outcome.stopped_status is not None:
+        print(f"FIS StopExperiment requested, status now: {outcome.stopped_status}")
+    return EXIT_OK if outcome.result.verdict is Verdict.HELD else EXIT_RUN_FAILED
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="tremor", description=__doc__)
     parser.add_argument("--version", action="version", version=f"tremor {__version__}")
@@ -471,6 +518,20 @@ def _parser() -> argparse.ArgumentParser:
         "draft JSON on stdout. Off unless given",
     )
     track.set_defaults(func=_cmd_track)
+
+    fis = sub.add_parser(
+        "fis", help="handle an AWS FIS state-change event by observing the matching experiment"
+    )
+    fis.add_argument("file")
+    fis.add_argument("--event", required=True, help="EventBridge event JSON file, or - for stdin")
+    fis.add_argument("--fis-experiment-id", required=True, help="the FIS experiment id to match")
+    fis.add_argument(
+        "--stop-on-refute",
+        action="store_true",
+        help="call FIS StopExperiment on refutation (needs boto3 and AWS credentials)",
+    )
+    fis.add_argument("--report-dir", default=DEFAULT_REPORT_DIR, help="default: %(default)s")
+    fis.set_defaults(func=_cmd_fis)
 
     observe = sub.add_parser(
         "observe", help="watch probes while an external tool injects a fault; no abort"
