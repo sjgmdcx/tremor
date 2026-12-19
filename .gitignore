@@ -224,3 +224,5 @@ __marimo__/
 
 # Tremor local run output
 tremor-reports/
+
+tremor-findings/

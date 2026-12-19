@@ -21,6 +21,7 @@ from tremor.approval import (
     write_approval,
 )
 from tremor.engines.base import Engine, EngineError
+from tremor.findings import derive_findings, findings_document, load_records, write_findings
 from tremor.probes import ProbeEvaluator, Prober
 from tremor.report import write_report
 from tremor.runner import RunResult, RunStatus, Verdict, handle_sigterm, run_experiment
@@ -31,6 +32,8 @@ EXIT_RUN_FAILED = 1
 EXIT_USAGE = 2
 PLAN_SCHEMA_VERSION = 1
 DEFAULT_APPROVALS_DIR = "tremor-approvals"
+DEFAULT_REPORT_DIR = "tremor-reports"
+DEFAULT_FINDINGS_DIR = "tremor-findings"
 
 _sleep = time.sleep
 _clock = time.monotonic
@@ -247,6 +250,22 @@ def _cmd_approve(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_findings(args: argparse.Namespace) -> int:
+    records, skipped = load_records(args.report_dir)
+    findings = derive_findings(records)
+    path = write_findings(findings, args.findings_dir)
+    if args.json:
+        print(json.dumps(findings_document(findings), indent=2))
+    else:
+        for f in findings:
+            context = f" ({f.context})" if f.context else ""
+            print(f"{f.id}  {f.kind.value}  {f.experiment}{context}  x{f.occurrences}")
+        print(f"{len(findings)} findings from {len(records)} runs: {path}")
+        if skipped:
+            print(f"skipped {skipped} unreadable or unknown-version report files", file=sys.stderr)
+    return EXIT_OK
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="tremor", description=__doc__)
     parser.add_argument("--version", action="version", version=f"tremor {__version__}")
@@ -275,6 +294,14 @@ def _parser() -> argparse.ArgumentParser:
     )
     approve.set_defaults(func=_cmd_approve)
 
+    findings = sub.add_parser("findings", help="derive findings from past run reports")
+    findings.add_argument("--report-dir", default=DEFAULT_REPORT_DIR, help="default: %(default)s")
+    findings.add_argument(
+        "--findings-dir", default=DEFAULT_FINDINGS_DIR, help="default: %(default)s"
+    )
+    findings.add_argument("--json", action="store_true", help="print the findings as JSON")
+    findings.set_defaults(func=_cmd_findings)
+
     run = sub.add_parser("run", help="run an experiment and write a report")
     run.add_argument("file")
     run.add_argument("--context", help="kubeconfig context (default: current context)")
@@ -285,7 +312,7 @@ def _parser() -> argparse.ArgumentParser:
         help="what injects the fault (default: %(default)s). chaos-mesh needs Chaos Mesh "
         "already installed in the cluster",
     )
-    run.add_argument("--report-dir", default="tremor-reports", help="default: %(default)s")
+    run.add_argument("--report-dir", default=DEFAULT_REPORT_DIR, help="default: %(default)s")
     run.add_argument("--dry-run", action="store_true", help="select targets, change nothing")
     run.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
     run.add_argument(
