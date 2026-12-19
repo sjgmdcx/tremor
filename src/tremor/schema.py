@@ -8,9 +8,11 @@ the fault.
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 
 import yaml
 from pydantic import (
@@ -38,6 +40,7 @@ DnsLabel = Annotated[
     StringConstraints(pattern=r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"),
 ]
 
+_HOST_RE = re.compile(r"[a-z0-9_.:\-]+")
 _DURATION_RE = re.compile(r"^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$")
 
 
@@ -81,10 +84,66 @@ class PrometheusProbe(_Model):
 Probe = Annotated[HttpProbe | PrometheusProbe, Field(discriminator="type")]
 
 
+def _host_shape_ok(host: str) -> bool:
+    if ":" not in host:
+        return True
+    try:  # a colon is only valid in an IPv6 literal, never as a port separator
+        ipaddress.IPv6Address(host)
+    except ValueError:
+        return False
+    return True
+
+
+def _probe_host(url: str) -> str:
+    """Return the lower-cased host of a probe URL, or raise ValueError."""
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        parts.port  # noqa: B018 (raises ValueError on a bad port)
+    except ValueError as exc:
+        raise ValueError(f"invalid probe URL {url!r}: {exc}") from exc
+    if parts.scheme not in {"http", "https"}:
+        raise ValueError(f"probe URL {url!r} must use http or https")
+    if not host:
+        raise ValueError(f"probe URL {url!r} has no host")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError(f"probe URL {url!r} must not contain credentials")
+    return host.lower()
+
+
 class SteadyState(_Model):
+    #: Hosts the probes may call. Every probe URL host must be listed, so loopback,
+    #: link-local and cloud metadata addresses are only reachable when named here.
+    allowed_hosts: list[str] = Field(default_factory=list)
     probes: list[Probe] = Field(default_factory=list)
     #: How often probes run while the fault is active.
     interval_seconds: int = Field(default=5, ge=1, le=300)
+
+    @field_validator("allowed_hosts")
+    @classmethod
+    def _bare_hostnames(cls, hosts: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for raw in hosts:
+            host = raw.strip().lower()
+            if not host or not _HOST_RE.fullmatch(host) or not _host_shape_ok(host):
+                raise ValueError(
+                    f"allowedHosts entry {raw!r} must be a bare hostname or IP address "
+                    "(no scheme, port, path or wildcard)"
+                )
+            cleaned.append(host)
+        return cleaned
+
+    @model_validator(mode="after")
+    def _probe_hosts_allowed(self) -> SteadyState:
+        allowed = set(self.allowed_hosts)
+        for probe in self.probes:
+            host = _probe_host(probe.url)
+            if host not in allowed:
+                raise ValueError(
+                    f"probe {probe.name!r} calls host {host!r}, which is not in "
+                    "steadyState.allowedHosts"
+                )
+        return self
 
     @field_validator("probes")
     @classmethod

@@ -50,6 +50,20 @@ class ProbeEvaluator(Protocol):
     def evaluate(self, probe: HttpProbe | PrometheusProbe) -> ProbeOutcome: ...
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Return redirects as plain responses.
+
+    Following one would let a listed host send the probe to a host that is not in
+    ``allowedHosts``. The 3xx status then fails the probe like any unexpected status.
+    """
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def urllib_fetch(method: str, url: str, timeout: float) -> tuple[int, bytes]:
     """Standard-library HTTP fetch. Non-2xx statuses are returned, not raised."""
     scheme = urllib.parse.urlsplit(url).scheme
@@ -57,7 +71,7 @@ def urllib_fetch(method: str, url: str, timeout: float) -> tuple[int, bytes]:
         raise ValueError(f"unsupported URL scheme {scheme!r}; use http or https")
     req = urllib.request.Request(url, method=method)  # noqa: S310 (scheme checked above)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+        with _OPENER.open(req, timeout=timeout) as resp:
             return int(resp.status), resp.read(_MAX_BODY)
     except urllib.error.HTTPError as exc:
         return int(exc.code), exc.read(_MAX_BODY) if exc.fp else b""

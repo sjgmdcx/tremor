@@ -170,7 +170,7 @@ def test_probe_interval_bounded(valid_yaml: str, interval: int) -> None:
 def test_probe_host_must_be_listed(valid_yaml: str) -> None:
     data = yaml.safe_load(valid_yaml)
     del data["steadyState"]["allowedHosts"]
-    with pytest.raises(ValidationError, match="127.0.0.1"):
+    with pytest.raises(ValidationError, match=r"127\.0\.0\.1"):
         parse_experiment(yaml.safe_dump(data))
 
 

@@ -9,6 +9,8 @@ metadata:
 hypothesis: >-
   Deleting the fragile pod does not interrupt the service.
 steadyState:
+  allowedHosts:
+    - 127.0.0.1
   intervalSeconds: 1
   probes:
     - name: fragile-responds
