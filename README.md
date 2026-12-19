@@ -136,7 +136,7 @@ Unit tests use a fake `CoreV1Api` and need no cluster. CI runs unit tests on Pyt
 
 ## Licence
 
-Not yet chosen. Until a licence is added, no rights to use, copy or modify this code are granted beyond those GitHub's terms provide.
+Tremor is released under the [Apache License 2.0](LICENSE).
 
 ## AI assistance
 
