@@ -31,7 +31,7 @@ def _tool(server: MCPServer, name: str, arguments: dict[str, Any]) -> dict[str, 
     return payload
 
 
-@pytest.fixture()
+@pytest.fixture
 def server(tmp_path: Path) -> MCPServer:
     return MCPServer(
         report_dir=tmp_path / "reports",
@@ -57,7 +57,9 @@ def test_tool_list_is_read_only_and_has_no_run_tool(server: MCPServer) -> None:
     assert not any("run" in name for name in names)
 
 
-def test_validate_reports_ok_and_errors(server: MCPServer, experiment_file: Path, tmp_path: Path) -> None:
+def test_validate_reports_ok_and_errors(
+    server: MCPServer, experiment_file: Path, tmp_path: Path
+) -> None:
     ok = _tool(server, "validate", {"file": str(experiment_file)})
     bad_file = tmp_path / "bad.yaml"
     bad_file.write_text("not: [valid", encoding="utf-8")
@@ -88,9 +90,7 @@ def test_list_findings_without_file_says_so(server: MCPServer) -> None:
 def test_list_findings_returns_the_document(server: MCPServer, tmp_path: Path) -> None:
     findings_dir = tmp_path / "tremor-findings"
     findings_dir.mkdir()
-    (findings_dir / "findings.json").write_text(
-        json.dumps(findings_document([])), encoding="utf-8"
-    )
+    (findings_dir / "findings.json").write_text(json.dumps(findings_document([])), encoding="utf-8")
 
     out = _tool(server, "list_findings", {})
 
@@ -121,7 +121,7 @@ def test_get_report_strips_internal_fields(
     text = json.dumps(out)
 
     assert out["_isError"] is False
-    for internal in ("abortReason", "haltNote", "\"error\"", "allowedHosts", "127.0.0.1"):
+    for internal in ("abortReason", "haltNote", '"error"', "allowedHosts", "127.0.0.1"):
         assert internal not in text
     assert "context" not in out
 

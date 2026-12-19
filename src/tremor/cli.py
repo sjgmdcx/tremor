@@ -12,7 +12,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from tremor import __version__
+from tremor import __version__, mcp_server
 from tremor.approval import (
     ApprovalError,
     approval_path,
@@ -197,7 +197,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return code
 
 
-def _plan(file: str, exp: Experiment, approvals_dir: str) -> dict[str, object]:
+def build_plan(file: str, exp: Experiment, approvals_dir: str) -> dict[str, object]:
     br = exp.blast_radius
     hosts = sorted(exp.steady_state.allowed_hosts)
     plan: dict[str, object] = {
@@ -238,7 +238,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     exp = _load(args.file)
     if exp is None:
         return EXIT_USAGE
-    plan = _plan(args.file, exp, args.approvals_dir)
+    plan = build_plan(args.file, exp, args.approvals_dir)
     if args.json:
         print(json.dumps(plan))
         return EXIT_OK
@@ -339,6 +339,17 @@ def _cmd_track(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_mcp(args: argparse.Namespace) -> int:
+    server = mcp_server.MCPServer(
+        report_dir=args.report_dir,
+        findings_dir=args.findings_dir,
+        approvals_dir=args.approvals_dir,
+        experiments_dir=args.experiments_dir,
+    )
+    mcp_server.serve(server, sys.stdin, sys.stdout)
+    return EXIT_OK
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="tremor", description=__doc__)
     parser.add_argument("--version", action="version", version=f"tremor {__version__}")
@@ -388,6 +399,13 @@ def _parser() -> argparse.ArgumentParser:
         "draft JSON on stdout. Off unless given",
     )
     track.set_defaults(func=_cmd_track)
+
+    mcp = sub.add_parser("mcp", help="serve read-only tools to an agent over stdio (MCP)")
+    mcp.add_argument("--report-dir", default=DEFAULT_REPORT_DIR, help="default: %(default)s")
+    mcp.add_argument("--findings-dir", default=DEFAULT_FINDINGS_DIR, help="default: %(default)s")
+    mcp.add_argument("--approvals-dir", default=DEFAULT_APPROVALS_DIR, help="default: %(default)s")
+    mcp.add_argument("--experiments-dir", default=".", help="default: %(default)s")
+    mcp.set_defaults(func=_cmd_mcp)
 
     run = sub.add_parser("run", help="run an experiment and write a report")
     run.add_argument("file")

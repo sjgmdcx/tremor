@@ -192,6 +192,12 @@ Drafting is optional. `tremor track --draft-command CMD` runs your own command o
 
 Not in this version: placing items on a GitHub Project in a "Proposed" column, and any other tracker such as Jira.
 
+## MCP server (read tools)
+
+`tremor mcp` serves read-only tools to an agent over stdio, using the Model Context Protocol. It has no dependency beyond Tremor itself. The tools are `validate`, `plan`, `list_findings`, `get_report` and `list_experiments`, and each is annotated read-only. There is no run tool yet. Running is a separate feature that needs a confirmation a person gives outside the agent's session.
+
+Outputs leave out internal fields: abort and halt notes, errors, the kubeconfig context, probe URLs, queries, allowed hosts and probe detail. `get_report` accepts plain names only, so it cannot read outside the report directory.
+
 ## Engines
 
 An engine is whatever injects the fault. Pick one per run with `--engine`; the experiment file stays the same.
