@@ -182,6 +182,14 @@ Each finding has an id built from the experiment, the context and the kind, so t
 
 The event has the experiment name, engine, verdict, status, symptoms, dry-run flag, times, file hash and approver. It leaves out the kubeconfig context, probe URLs and details, abort and halt notes, and error text. Delivery retries connection errors, 429 and 5xx up to three attempts in total, with a one-second and then two-second wait. It does not follow redirects. The outcome is written to the report as `sink`. A failed delivery prints a warning and does not change the run's exit code.
 
+## Trackers
+
+`tremor track --repo owner/name` creates one GitHub issue for each finding in `tremor-findings/findings.json`. Each issue is labelled `tremor` and `proposed` and says what Tremor observed, with no guess at the cause. Set `GITHUB_TOKEN` to a token with issues write access. Use `--dry-run` to see what would be created without sending anything, and no token is needed for that.
+
+Each item carries a hidden marker with the finding id. Before creating an item, `track` searches for that marker and skips the finding if an item already exists. GitHub search lags by a few seconds to minutes, so two runs close together can still create a duplicate. Items are not closed or changed by Tremor.
+
+Not in this version: placing items on a GitHub Project in a "Proposed" column, and any other tracker such as Jira.
+
 ## Engines
 
 An engine is whatever injects the fault. Pick one per run with `--engine`; the experiment file stays the same.
