@@ -15,7 +15,7 @@ the experiment. It lives at ``$TREMOR_CONFIG`` or ``~/.config/tremor/config.yaml
       caFile: /etc/tremor/chaosd-ca.pem
       certFile: /etc/tremor/client.pem # optional, for chaosd's mTLS mode
       keyFile: /etc/tremor/client-key.pem
-      serverName: chaosd.chaos-mesh.org
+      serverName: chaosd.chaos-mesh.org  # the default
 
 The allowlist is shared. Node faults and the MCP run tool both refuse a context
 that is not on it. A missing file means an empty allowlist, so nothing is allowed.
@@ -65,7 +65,9 @@ class ChaosdConfig(_Model):
     ca_file: str = Field(min_length=1)
     cert_file: str | None = None
     key_file: str | None = None
-    server_name: str | None = None
+    #: Name the server certificate is checked against. Chaos Mesh's chaosd setup issues
+    #: certificates for this name and connects by IP address.
+    server_name: str | None = "chaosd.chaos-mesh.org"
     timeout_seconds: float = Field(default=10.0, gt=0, le=60)
 
 
