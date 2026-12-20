@@ -38,6 +38,10 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 ENDPOINT = "/mcp"
 MAX_BODY_BYTES = 1024 * 1024
+#: An oversized body up to this size is read and dropped before the 413, so the client
+#: is not still sending when the server closes and sees a broken pipe instead of the
+#: answer. Beyond it the connection is closed without reading.
+DRAIN_LIMIT_BYTES = 8 * 1024 * 1024
 MAX_SESSIONS = 64
 SESSION_IDLE_SECONDS = 3600.0
 REQUEST_TIMEOUT_SECONDS = 30.0
@@ -275,6 +279,14 @@ def make_http_server(mcp: MCPServer, settings: HTTPSettings) -> ThreadingHTTPSer
                 return
             length = int(length_header)
             if length > MAX_BODY_BYTES:
+                if length <= DRAIN_LIMIT_BYTES:
+                    remaining = length
+                    while remaining > 0:
+                        chunk = self.rfile.read(min(remaining, 64 * 1024))
+                        if not chunk:
+                            break
+                        remaining -= len(chunk)
+                self.close_connection = True
                 self._refuse(413, "body too large")
                 return
             try:
