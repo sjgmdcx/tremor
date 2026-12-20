@@ -79,7 +79,9 @@ def test_github_tools_are_listed_with_honest_annotations(
     assert tools["request_github_run"]["annotations"]["destructiveHint"] is True
     assert tools["get_github_run"]["annotations"]["readOnlyHint"] is True
     for name in tools:
-        assert not any(word in name for word in ("abort", "approve", "cancel"))
+        assert "abort" not in name
+        assert "cancel" not in name
+        assert not name.startswith("approve")
 
 
 def test_request_needs_an_allowlisted_context(

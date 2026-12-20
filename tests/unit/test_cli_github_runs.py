@@ -79,7 +79,7 @@ def test_start_then_finish(gh: FakeGitHubRuns, experiment_file: Path, tmp_path: 
             "9001",
             "--summary",
             str(summary),
-        ]  # fmt: skip
+        ]
     )
 
     assert code == 0
@@ -113,7 +113,7 @@ def test_finish_with_a_missing_summary_records_failed(
             "9001",
             "--summary",
             str(tmp_path / "missing.json"),
-        ]  # fmt: skip
+        ]
     )
 
     assert code == 0

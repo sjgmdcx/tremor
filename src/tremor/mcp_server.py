@@ -1,8 +1,10 @@
-"""A read-only MCP server over stdio, written by hand with no extra dependency.
+"""An MCP server over stdio, written by hand with no extra dependency.
 
 Agents can validate and plan experiments, list findings and experiment files, and
-read reports. There is no run tool here. Running is a separate feature, gated by a
-confirmation a person gives outside the agent's session.
+read reports. Two ways to run need a person: ``run_approved`` takes a single-use
+token made outside the agent's session, and ``request_github_run`` (only when
+configured) asks for a GitHub-hosted run that a required reviewer approves in GitHub.
+Abort and cancel are never offered.
 
 Outputs never carry internal fields: abort and halt notes, errors, kubeconfig
 context, probe URLs, probe queries, allowed hosts or probe detail. The protocol is
@@ -25,9 +27,10 @@ from typing import Any, TextIO
 from pydantic import ValidationError
 
 from tremor import __version__
-from tremor.approval import ApprovalError, require_approval
+from tremor.approval import ApprovalError, file_hash, require_approval
 from tremor.confirm import ConfirmError, consume_confirmation
 from tremor.findings import FINDINGS_FILE
+from tremor.github_runs import GitHubRunError, GitHubRuns
 from tremor.schema import ExperimentLoadError, load_experiment
 
 RUN_TIMEOUT_MARGIN_SECONDS = 300.0
@@ -37,6 +40,8 @@ RunCmd = Callable[[list[str], dict[str, str], float], tuple[int, str]]
 PROTOCOL_VERSION = "2024-11-05"
 READ_TOOLS = ("validate", "plan", "list_findings", "get_report", "list_experiments")
 RUN_TOOLS = ("run_approved",)
+#: Listed only when GitHub-hosted runs are configured.
+GITHUB_TOOLS = ("request_github_run", "get_github_run")
 EXPERIMENT_SUFFIX = ".tremor.yaml"
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
@@ -86,6 +91,27 @@ _TOOL_SPECS: dict[str, dict[str, Any]] = {
             "required": ["file", "context", "token"],
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": True},
+    },
+    "request_github_run": {
+        "description": "Ask for a GitHub-hosted run of an approved experiment. Opens a request "
+        "issue and dispatches the run workflow. Nothing runs until a required reviewer approves "
+        "the deployment in GitHub. Returns the request number and the workflow run link.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"file": {"type": "string"}, "context": {"type": "string"}},
+            "required": ["file", "context"],
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True},
+    },
+    "get_github_run": {
+        "description": "Read a GitHub-hosted run request: awaiting approval, running, held, "
+        "refuted, aborted, failed, rejected or cancelled, with the reviewers.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"request": {"type": "integer"}},
+            "required": ["request"],
+        },
+        "annotations": {"readOnlyHint": True, "openWorldHint": True},
     },
 }
 
@@ -154,6 +180,7 @@ class MCPServer:
         allowed_contexts: list[str] | None = None,
         run_cmd: RunCmd | None = None,
         clock: Callable[[], datetime] | None = None,
+        github_runs: GitHubRuns | None = None,
     ) -> None:
         self._report_dir = Path(report_dir)
         self._findings_dir = Path(findings_dir)
@@ -163,6 +190,7 @@ class MCPServer:
         self._allowed = set(allowed_contexts or [])
         self._run = run_cmd or _default_run
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._github = github_runs
 
     # Protocol
 
@@ -188,6 +216,7 @@ class MCPServer:
                     "annotations": spec.get("annotations", {"readOnlyHint": True}),
                 }
                 for name, spec in _TOOL_SPECS.items()
+                if self._github is not None or name not in GITHUB_TOOLS
             ]
             return _ok(msg_id, {"tools": tools})
         if method == "tools/call":
@@ -206,6 +235,11 @@ class MCPServer:
             "list_experiments": self._list_experiments,
             "run_approved": self._run_approved,
         }.get(name)
+        if self._github is not None:
+            handler = handler or {
+                "request_github_run": self._request_github_run,
+                "get_github_run": self._get_github_run,
+            }.get(name)
         if handler is None:
             return _result({"error": f"unknown tool: {name}"}, is_error=True)
         try:
@@ -295,6 +329,43 @@ class MCPServer:
             except json.JSONDecodeError:
                 summary = {"raw": lines[-1][:500]}
         return {"exitCode": code, "summary": summary}
+
+    def _request_github_run(self, args: dict[str, Any]) -> dict[str, Any]:
+        if self._github is None:
+            raise ToolError("GitHub-hosted runs are not configured")
+        path = Path(_str_arg(args, "file"))
+        context = _str_arg(args, "context")
+        if context not in self._allowed:
+            raise ToolError(f"context {context!r} is not on the allowlist")
+        root = self._experiments_dir.resolve()
+        resolved = (path if path.is_absolute() else root / path).resolve()
+        if root not in resolved.parents:
+            raise ToolError("the file must be inside the experiments directory")
+        try:
+            exp = load_experiment(resolved)
+            require_approval(resolved, self._approvals_dir)
+            return self._github.request_run(
+                experiment=exp.metadata.name,
+                file=resolved.relative_to(root).as_posix(),
+                context=context,
+                file_hash=file_hash(resolved),
+                requested_by="mcp",
+            ).to_json()
+        except (ApprovalError, ExperimentLoadError, GitHubRunError, OSError) as exc:
+            raise ToolError(f"request refused: {exc}") from exc
+        except ValidationError as exc:
+            raise ToolError(f"request refused: {exc}") from exc
+
+    def _get_github_run(self, args: dict[str, Any]) -> dict[str, Any]:
+        if self._github is None:
+            raise ToolError("GitHub-hosted runs are not configured")
+        number = args.get("request")
+        if not isinstance(number, int) or isinstance(number, bool) or number < 1:
+            raise ToolError("argument 'request' must be a positive issue number")
+        try:
+            return self._github.read(number).to_json()
+        except GitHubRunError as exc:
+            raise ToolError(str(exc)) from exc
 
     def _list_experiments(self, _: dict[str, Any]) -> dict[str, Any]:
         found: list[dict[str, Any]] = []
