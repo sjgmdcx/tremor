@@ -1,0 +1,139 @@
+"""Tremor's own tool config, kept apart from experiment files.
+
+Experiment files say what to break. The tool config says where Tremor may break
+things at all, and it belongs to whoever operates Tremor, not to whoever writes
+the experiment. It lives at ``$TREMOR_CONFIG`` or ``~/.config/tremor/config.yaml``:
+
+.. code-block:: yaml
+
+    allowedContexts: [kind-tremor]     # exact kubeconfig context names, default none
+    protectedNamespaces: [monitoring]  # added to kube-system, kube-public, kube-node-lease
+    nodeFaults:
+      maxNodes: 1                      # operator cap on nodes per run, 1 to 3
+    chaosd:                            # only needed for host-stress faults
+      port: 31768
+      caFile: /etc/tremor/chaosd-ca.pem
+      certFile: /etc/tremor/client.pem # optional, for chaosd's mTLS mode
+      keyFile: /etc/tremor/client-key.pem
+      serverName: chaosd.chaos-mesh.org
+
+The allowlist is shared. Node faults and the MCP run tool both refuse a context
+that is not on it. A missing file means an empty allowlist, so nothing is allowed.
+A file that other users can write to is refused, because anyone who can edit it
+can widen the allowlist.
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+from collections.abc import Iterable
+from pathlib import Path
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic.alias_generators import to_camel
+
+from tremor.schema import PROTECTED_NAMESPACES
+
+CONFIG_ENV = "TREMOR_CONFIG"
+#: Hard ceiling on nodes one run may touch, whatever the config says.
+MAX_NODES_CEILING = 3
+
+
+class ToolConfigError(Exception):
+    """The tool config could not be read or is invalid."""
+
+
+class ContextNotAllowedError(Exception):
+    """The kube context is not on the tool config's allowlist."""
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(
+        alias_generator=to_camel, populate_by_name=True, extra="forbid", frozen=True
+    )
+
+
+class NodeFaultConfig(_Model):
+    max_nodes: int = Field(default=1, ge=1, le=MAX_NODES_CEILING)
+
+
+class ChaosdConfig(_Model):
+    """How to reach chaosd on each node. HTTPS only: chaosd's plain HTTP mode has no auth."""
+
+    port: int = Field(default=31768, ge=1, le=65535)
+    ca_file: str = Field(min_length=1)
+    cert_file: str | None = None
+    key_file: str | None = None
+    server_name: str | None = None
+    timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+
+
+class ToolConfig(_Model):
+    allowed_contexts: list[str] = Field(default_factory=list)
+    protected_namespaces: list[str] = Field(default_factory=list)
+    node_faults: NodeFaultConfig = Field(default_factory=NodeFaultConfig)
+    chaosd: ChaosdConfig | None = None
+
+    @field_validator("allowed_contexts")
+    @classmethod
+    def _exact_names(cls, names: list[str]) -> list[str]:
+        for name in names:
+            if not name.strip() or any(c in name for c in "*?[]"):
+                raise ValueError(f"allowedContexts entry {name!r} must be an exact context name")
+        return names
+
+    def all_protected_namespaces(self) -> frozenset[str]:
+        return PROTECTED_NAMESPACES | frozenset(self.protected_namespaces)
+
+
+def default_config_path() -> Path:
+    env = os.environ.get(CONFIG_ENV)
+    if env:
+        return Path(env)
+    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base) / "tremor" / "config.yaml"
+
+
+def load_tool_config(path: Path | str | None = None) -> ToolConfig:
+    """Load the tool config. A missing file gives the defaults: nothing allowed."""
+    p = Path(path) if path is not None else default_config_path()
+    if not p.exists():
+        return ToolConfig()
+    if os.name == "posix":
+        mode = p.stat().st_mode
+        if mode & (stat.S_IWGRP | stat.S_IWOTH):
+            raise ToolConfigError(
+                f"{p} is writable by other users; run chmod go-w {p} before Tremor will use it"
+            )
+    try:
+        data = yaml.safe_load(p.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        raise ToolConfigError(f"cannot read tool config {p}: {exc}") from exc
+    if data is None:
+        return ToolConfig()
+    if not isinstance(data, dict):
+        raise ToolConfigError(f"tool config {p} must be a YAML mapping")
+    try:
+        return ToolConfig.model_validate(data)
+    except ValidationError as exc:
+        raise ToolConfigError(f"invalid tool config {p}: {exc}") from exc
+
+
+def check_context_allowed(context: str | None, config: ToolConfig) -> None:
+    """Raise :class:`ContextNotAllowedError` unless ``context`` is on the allowlist."""
+    if context is None:
+        raise ContextNotAllowedError(
+            "cannot tell which kube context this run would use, so it is refused"
+        )
+    if context not in config.allowed_contexts:
+        raise ContextNotAllowedError(
+            f"context {context!r} is not on the allowlist in Tremor's tool config "
+            f"({default_config_path()}); add it to allowedContexts to allow it"
+        )
+
+
+def effective_allowlist(config: ToolConfig, extra: Iterable[str]) -> list[str]:
+    """The tool config's contexts plus any given on the command line, sorted."""
+    return sorted(set(config.allowed_contexts) | set(extra))
