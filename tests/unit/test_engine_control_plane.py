@@ -87,10 +87,10 @@ def test_stop_parks_the_manifest_after_arming_the_backstop(valid_yaml: str) -> N
 
 def test_restore_puts_the_manifest_back_and_waits_for_the_component(valid_yaml: str) -> None:
     engine, shell, api, _ = _engine()
-    api.start_lag_reads = 3
     exp = _exp(valid_yaml)
     before = engine.snapshot(exp)
     engine.inject(exp)
+    api.start_lag_reads = 3
     result = engine.restore(exp, before)
 
     assert result.ok, result.detail
