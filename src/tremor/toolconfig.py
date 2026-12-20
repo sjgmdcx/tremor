@@ -34,11 +34,10 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from pydantic.alias_generators import to_camel
 
-from tremor.schema import PROTECTED_NAMESPACES
+from tremor.schema import MAX_NODES_CEILING, PROTECTED_NAMESPACES
 
 CONFIG_ENV = "TREMOR_CONFIG"
-#: Hard ceiling on nodes one run may touch, whatever the config says.
-MAX_NODES_CEILING = 3
+__all__ = ["CONFIG_ENV", "MAX_NODES_CEILING"]
 
 
 class ToolConfigError(Exception):
