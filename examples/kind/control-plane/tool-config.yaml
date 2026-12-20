@@ -1,0 +1,9 @@
+# Example tool config for the kind control-plane fault examples. Copy it to
+# ~/.config/tremor/config.yaml (or point TREMOR_CONFIG at it) and chmod 600.
+# Control-plane faults stay refused unless controlPlaneFaults.enabled is true
+# and the context is listed in allowedContexts.
+allowedContexts:
+  - kind-tremor
+controlPlaneFaults:
+  enabled: true
+  maxDurationSeconds: 120

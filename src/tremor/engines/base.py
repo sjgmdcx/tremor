@@ -92,3 +92,12 @@ class Engine(Protocol):
         Must not raise for a target that stays unhealthy: that is a result.
         """
         ...
+
+
+@runtime_checkable
+class PlansRestore(Protocol):
+    """An engine that can say how to undo its fault by hand before it injects."""
+
+    def planned_restore(self, experiment: Experiment) -> list[str]:
+        """Manual undo steps, written into the report before the fault starts."""
+        ...

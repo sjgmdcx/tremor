@@ -35,6 +35,8 @@ MAX_DURATION_SECONDS = 3600
 MAX_PODS_CEILING = 10
 #: Hard ceiling on nodes touched in one experiment. The tool config can only lower it.
 MAX_NODES_CEILING = 3
+#: Hard ceiling on a control-plane fault's window. The tool config can only lower it.
+MAX_CONTROL_PLANE_DURATION_SECONDS = 600
 #: Namespaces Tremor refuses to target.
 PROTECTED_NAMESPACES = frozenset({"kube-system", "kube-public", "kube-node-lease"})
 
@@ -231,12 +233,47 @@ class HostStressFault(_Model):
         return self
 
 
+#: Control-plane components Tremor refuses to stop, and why.
+REFUSED_COMPONENTS = {
+    "kube-apiserver": (
+        "the runner depends on the API server to watch the blast radius and confirm restore"
+    ),
+    "etcd": "the runner depends on etcd through the API server, and stopping it risks data loss",
+}
+
+
+class ControlPlaneStopFault(_Model):
+    """Stop one control-plane component on a kind cluster, then start it again.
+
+    Only the scheduler and controller manager can be stopped. The API server and etcd
+    are refused because the runner needs them to watch the run and confirm restore.
+    """
+
+    type: Literal["control-plane-stop"]
+    component: Literal["kube-scheduler", "kube-controller-manager"]
+    #: The control-plane node to act on. Needed only when the cluster has more than one.
+    node: NodeName | None = None
+
+    @field_validator("component", mode="before")
+    @classmethod
+    def _explain_refusals(cls, value: object) -> object:
+        if isinstance(value, str) and value in REFUSED_COMPONENTS:
+            raise ValueError(f"{value} cannot be stopped: {REFUSED_COMPONENTS[value]}")
+        return value
+
+
 Fault = Annotated[
-    PodDeleteFault | NodeCordonFault | NodeDrainFault | NodeStopFault | HostStressFault,
+    PodDeleteFault
+    | NodeCordonFault
+    | NodeDrainFault
+    | NodeStopFault
+    | HostStressFault
+    | ControlPlaneStopFault,
     Field(discriminator="type"),
 ]
 
 NODE_FAULT_TYPES = frozenset({"node-cordon", "node-drain", "node-stop", "host-stress"})
+CONTROL_PLANE_FAULT_TYPES = frozenset({"control-plane-stop"})
 
 
 class NodeTarget(_Model):
@@ -324,6 +361,18 @@ class Experiment(_Model):
         return self
 
     @model_validator(mode="after")
+    def _control_plane_duration(self) -> Experiment:
+        if (
+            self.fault.type in CONTROL_PLANE_FAULT_TYPES
+            and self.duration_seconds > MAX_CONTROL_PLANE_DURATION_SECONDS
+        ):
+            raise ValueError(
+                "control-plane faults must not run longer than "
+                f"{MAX_CONTROL_PLANE_DURATION_SECONDS} seconds"
+            )
+        return self
+
+    @model_validator(mode="after")
     def _abort_conditions_reference_probes(self) -> Experiment:
         known = {p.name for p in self.steady_state.probes}
         for cond in self.abort_conditions:
@@ -334,6 +383,10 @@ class Experiment(_Model):
 
 def is_node_fault(experiment: Experiment) -> bool:
     return experiment.fault.type in NODE_FAULT_TYPES
+
+
+def is_control_plane_fault(experiment: Experiment) -> bool:
+    return experiment.fault.type in CONTROL_PLANE_FAULT_TYPES
 
 
 def parse_experiment(text: str) -> Experiment:

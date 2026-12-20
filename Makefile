@@ -6,7 +6,7 @@ CHAOS_MESH_VERSION ?= 2.8.10
 NODES_CLUSTER ?= tremor-nodes
 
 .PHONY: check kind-up demo-up chaos-mesh-up experiment experiment-chaos-mesh abort-demo e2e e2e-chaos-mesh kind-down \
-	kind-nodes-up nodes-demo-up e2e-nodes kind-nodes-down
+	kind-nodes-up nodes-demo-up e2e-nodes kind-nodes-down e2e-control-plane
 
 check:
 	uv run ruff check .
@@ -48,6 +48,11 @@ e2e: demo-up
 
 e2e-chaos-mesh: demo-up chaos-mesh-up
 	TREMOR_CHAOS_MESH=1 uv run pytest -m chaos_mesh -v
+
+# Control-plane faults stop kube-scheduler and kube-controller-manager on the kind
+# control plane and restore them with docker exec. Needs docker on this host.
+e2e-control-plane: demo-up
+	TREMOR_KIND_CONTROL_PLANE=1 uv run pytest -m kind_control_plane -v
 
 kind-down:
 	kind delete cluster --name $(CLUSTER)

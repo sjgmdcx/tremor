@@ -32,7 +32,14 @@ from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
 
 from tremor import __version__
-from tremor.engines.base import Engine, EngineError, Injection, RestoreResult, TargetSnapshot
+from tremor.engines.base import (
+    Engine,
+    EngineError,
+    Injection,
+    PlansRestore,
+    RestoreResult,
+    TargetSnapshot,
+)
 from tremor.platforms import PlatformDelivery
 from tremor.probes import ProbeEvaluator, ProbeOutcome, Prober
 from tremor.schema import Experiment, HttpProbe, PrometheusProbe
@@ -45,6 +52,9 @@ _TICK_SECONDS = 1.0
 
 
 class RunStatus(str, Enum):
+    #: Only in a record written before injection. A final record never has it, so a
+    #: record still in this state means Tremor stopped before it could finish.
+    IN_PROGRESS = "in-progress"
     COMPLETED = "completed"
     ABORTED = "aborted"
     FAILED = "failed"
@@ -304,11 +314,47 @@ def run_experiment(
     started_by: str | None = None,
     file_hash: str | None = None,
     approved_by: str | None = None,
+    checkpoint: Callable[[RunResult], None] | None = None,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> RunResult:
+    """Run the experiment and return its record.
+
+    ``checkpoint``, if given, is called with an ``in-progress`` record just before a
+    real injection, carrying the engine's manual undo steps when it offers them. If
+    the checkpoint raises, nothing is injected and the run fails.
+    """
     global _cleanup_active
     started = datetime.now(timezone.utc)
+
+    def _provisional(manual: list[str]) -> RunResult:
+        return RunResult(
+            tremor_version=__version__,
+            experiment=experiment,
+            engine=engine.name if engine is not None else EXTERNAL_ENGINE,
+            context=context,
+            expect=expect,
+            started_by=started_by,
+            file_hash=file_hash,
+            approved_by=approved_by,
+            status=RunStatus.IN_PROGRESS,
+            verdict=Verdict.INCONCLUSIVE,
+            dry_run=False,
+            started_at=started,
+            finished_at=datetime.now(timezone.utc),
+            before=before,
+            probe_results=list(session.results),
+            restore=RestoreResult(
+                ok=False,
+                detail=(
+                    "run in progress; if this record is still here, Tremor stopped before "
+                    "it could restore"
+                ),
+                waited_seconds=0.0,
+                manual_actions=manual,
+            ),
+        )
+
     if engine is None and not observe:
         raise ValueError("an engine is required unless observe is set")
     session = _Session(
@@ -348,6 +394,17 @@ def run_experiment(
         else:
             if engine is None:
                 raise RuntimeError("engine is required for a push run")
+            if checkpoint is not None and not dry_run:
+                manual = (
+                    engine.planned_restore(experiment) if isinstance(engine, PlansRestore) else []
+                )
+                try:
+                    checkpoint(_provisional(manual))
+                except Exception as exc:
+                    raise EngineError(
+                        f"could not write the report before injection, so nothing was "
+                        f"injected: {exc}"
+                    ) from exc
             injected = not dry_run
             injection = engine.inject(experiment, dry_run=dry_run)
             if not dry_run:

@@ -37,7 +37,7 @@ Whether this gap matters to enough teams is an open question we are testing, not
 
 ### What works today
 
-The experiment schema, two injection engines (a native one on the official Kubernetes Python client, and Chaos Mesh), HTTP and Prometheus probes, probe-driven abort, restore, and the report. Node faults (cordon and drain, plus VM stop and host stress that are not yet verified against real services) are described under [Node faults](#node-faults). See [How a run works](#how-a-run-works) and [Engines](#engines).
+The experiment schema, two injection engines (a native one on the official Kubernetes Python client, and Chaos Mesh), HTTP and Prometheus probes, probe-driven abort, restore, and the report. Node faults (cordon and drain, plus VM stop and host stress that are not yet verified against real services) are described under [Node faults](#node-faults). Stopping the scheduler or controller manager on a kind control plane is described under [Control-plane faults](#control-plane-faults). See [How a run works](#how-a-run-works) and [Engines](#engines).
 
 ### Where it is going
 
@@ -437,15 +437,76 @@ What this cannot guarantee:
 - `node-stop` follows the EC2 `DescribeInstances`, `StopInstances` and `StartInstances` APIs and the `aws:///<zone>/<instance-id>` providerID format. It has only been run against a fake EC2 client. GCP and Azure have no adapter yet.
 - `host-stress` follows the chaosd HTTP API as written in the chaosd source (`POST /api/attack/stress`, `DELETE /api/attack/{uid}`, a caller-supplied `uid`) and Chaos Mesh's documented HTTPS setup (port 31768, certificates issued for `chaosd.chaos-mesh.org`). The API paths and the `uid` field were read from the source, not from published API docs. It has only been run against a fake chaosd.
 
+## Control-plane faults
+
+Control-plane faults stop one control-plane component for the fault window and start it again. They answer questions such as "do running workloads keep serving while the controller manager is down?" They are off unless the operator turns them on, and they only run on kind for now.
+
+| Fault | What it does | Restore | Tested |
+| --- | --- | --- | --- |
+| `control-plane-stop` with `component: kube-scheduler` | Stops the scheduler. New pods stay Pending. | Start it again. | End to end on kind |
+| `control-plane-stop` with `component: kube-controller-manager` | Stops the controller manager. Deleted pods are not replaced, nodes are not marked unhealthy. | Start it again. | End to end on kind |
+
+```yaml
+fault:
+  type: control-plane-stop
+  component: kube-controller-manager   # or kube-scheduler
+  node: tremor-control-plane           # only needed with more than one control-plane node
+blastRadius:                           # the workload whose survival is judged
+  namespace: tremor-demo
+  labelSelector: app=demo
+duration: 30s                          # at most 600s, and at most the tool config's cap
+```
+
+The examples are in `examples/kind/control-plane/`. To try them on kind:
+
+```sh
+make kind-up && make demo-up
+mkdir -p ~/.config/tremor && cp examples/kind/control-plane/tool-config.yaml ~/.config/tremor/config.yaml
+chmod 600 ~/.config/tremor/config.yaml
+uv run tremor run examples/kind/control-plane/stop-controller-manager.tremor.yaml --context kind-tremor --yes
+```
+
+### How it works
+
+kind runs each control-plane component as a static pod. Its manifest sits in `/etc/kubernetes/manifests` inside the node's docker container, and the kubelet runs whatever is there. Tremor moves the manifest to `/etc/kubernetes/tremor-parked/` with `docker exec`, waits until the kubelet has removed the component, holds for `duration`, then moves the manifest back and waits until the component and the blast radius pods are Ready again.
+
+The undo goes through docker, not the Kubernetes API, so it does not depend on the control plane it has just disturbed. It is retried until `restore.timeoutSeconds`.
+
+### Guard rails
+
+Each one is checked before anything changes, on dry runs too. A refusal changes nothing.
+
+- **Opt-in.** The tool config must set `controlPlaneFaults.enabled: true`, and the context must be in the shared `allowedContexts`. The fault window is capped by `controlPlaneFaults.maxDurationSeconds` (default 120, at most 600).
+- **Not the API server or etcd.** Only `kube-scheduler` and `kube-controller-manager` can be stopped. The runner needs the API server to watch the run and confirm restore, and etcd sits behind it, so the schema refuses both.
+- **kind only.** Every node must carry a `kind://docker/<cluster>/<node>` providerID, and the docker container with the node's name must carry kind's `io.x-k8s.kind.cluster` and `io.x-k8s.kind.role=control-plane` labels for that cluster. A cluster with no visible control-plane node, which is how EKS, GKE, AKS and other managed control planes look, is refused. So is any other cluster that is not kind, and kind on podman.
+- **From outside the cluster.** The restore must come from the host that runs kind, so a run from inside a pod is refused.
+- **A healthy start.** The component must be Ready and its manifest present. If an earlier run left a parked manifest behind, the run is refused until it is moved back.
+
+### Restore when Tremor cannot
+
+- **Backstop.** Before moving the manifest, Tremor starts a timer inside the node container that moves it back after `duration + restore.timeoutSeconds + 30` seconds. It is a dead man's switch: if Tremor is killed outright, the component still comes back. CI checks this by killing Tremor with SIGKILL mid-fault. If the timer cannot be started, nothing is stopped.
+- **Report written first.** Before the fault starts, `tremor run` writes `report.json` and `report.md` with status `in-progress` and the manual undo command, such as `docker exec tremor-control-plane mv /etc/kubernetes/tremor-parked/kube-scheduler.<run>.yaml /etc/kubernetes/manifests/kube-scheduler.yaml`. The final record replaces it in the same directory. A record still `in-progress` means the run stopped before it could finish. If it cannot be written, nothing is injected. `tremor findings` ignores in-progress records.
+- **Failed restore.** If docker stays unreachable, restore is marked failed and the same command is printed and listed under `restore.manualActions`.
+
+What this cannot guarantee: if the host running kind restarts mid-fault, the backstop timer is lost with the container's processes. The parked manifest stays on the node and the next run refuses to start until it is moved back.
+
+### Verification status
+
+- Both components are stopped and restored end to end on kind 1.35, 1.36 and 1.37 in CI, along with the opt-in refusal and the SIGKILL backstop.
+- The refusals for managed control planes, non-kind clusters, podman, several control planes, a mismatched container and in-cluster runners are tested against fakes only. **Not verified against EKS, GKE or AKS.**
+
 ## Tool config
 
 Tremor's own config is separate from experiment files. It belongs to whoever operates Tremor, not to whoever writes experiments. It lives at `$TREMOR_CONFIG` or `~/.config/tremor/config.yaml`. A missing file means nothing is allowed.
 
 ```yaml
-allowedContexts: [kind-tremor-nodes]   # exact names; node faults and the MCP run tool
+allowedContexts: [kind-tremor-nodes]   # exact names; node faults, control-plane faults, MCP run tool
 protectedNamespaces: [monitoring]      # added to the built-in protected namespaces
 nodeFaults:
   maxNodes: 1                          # 1 to 3
+controlPlaneFaults:
+  enabled: false                       # control-plane faults are refused unless true
+  maxDurationSeconds: 120              # 10 to 600
 chaosd:                                # host-stress only
   port: 31768
   caFile: /etc/tremor/chaosd-ca.pem
@@ -502,6 +563,7 @@ make check                      # ruff, ruff format, mypy (strict), pytest
 make kind-up && make e2e        # opt-in end-to-end tests against kind, including the abort path
 make e2e-chaos-mesh             # installs Chaos Mesh with helm, then runs the Chaos Mesh tests
 make kind-nodes-up && make e2e-nodes   # node faults on a separate two-worker kind cluster
+make e2e-control-plane                 # control-plane faults on the "tremor" cluster; needs docker
 ```
 
 Unit tests use fake Kubernetes clients and need no cluster. CI runs unit tests on Python 3.10 to 3.13 and the end-to-end tests, native and Chaos Mesh, on kind with Kubernetes 1.35, 1.36 and 1.37.
@@ -513,6 +575,7 @@ Unit tests use fake Kubernetes clients and need no cluster. CI runs unit tests o
 - Probes run in sequence, so a slow probe delays the others in the same round.
 - Single cluster, no UI, no custom fault agents.
 - Node faults: only cordon and drain are tested against a real cluster. VM stop (AWS only) and chaosd host stress are tested against fakes. See [Node faults](#node-faults).
+- Control-plane faults run on kind only, and only stop the scheduler or controller manager. See [Control-plane faults](#control-plane-faults).
 
 ## Licence
 

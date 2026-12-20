@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from tremor.runner import ProbeResult, RunResult
+from tremor.runner import ProbeResult, RunResult, RunStatus
 
 #: Above this many probe results the Markdown timeline lists failures only.
 TIMELINE_FULL_LIMIT = 50
@@ -69,6 +69,7 @@ _VERBS = {
     "node-drain": ("Drained", "Would drain"),
     "node-stop": ("Stopped", "Would stop"),
     "host-stress": ("Stressed", "Would stress"),
+    "control-plane-stop": ("Stopped", "Would stop"),
 }
 
 
@@ -86,6 +87,16 @@ def render_markdown(result: RunResult) -> str:
                 "",
             ]
             if not result.blast_radius_enforced
+            else []
+        ),
+        *(
+            [
+                "> In progress: Tremor wrote this record before injecting the fault and "
+                "replaces it when the run ends. If you are reading it later, the run stopped "
+                "before it could restore. Run the steps under Manual restore needed.",
+                "",
+            ]
+            if result.status is RunStatus.IN_PROGRESS
             else []
         ),
         f"**Verdict:** {result.verdict.value}",
@@ -151,8 +162,16 @@ def render_markdown(result: RunResult) -> str:
     return "\n".join(lines)
 
 
-def write_report(result: RunResult, report_dir: Path | str) -> tuple[Path, Path]:
-    """Write ``<report_dir>/<experiment>/<UTC timestamp>/report.{json,md}``."""
+def write_report(
+    result: RunResult, report_dir: Path | str, *, out_dir: Path | None = None
+) -> tuple[Path, Path]:
+    """Write ``<report_dir>/<experiment>/<UTC timestamp>/report.{json,md}``.
+
+    With ``out_dir``, write there instead, replacing an earlier record of the same run.
+    """
+    if out_dir is not None:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        return _write_files(result, out_dir)
     stamp = result.started_at.strftime("%Y%m%dT%H%M%S.%fZ")
     base = Path(report_dir) / result.experiment.metadata.name
     out = base / stamp
@@ -161,8 +180,19 @@ def write_report(result: RunResult, report_dir: Path | str) -> tuple[Path, Path]
         out = base / f"{stamp}-{suffix}"
         suffix += 1
     out.mkdir(parents=True)
+    return _write_files(result, out)
+
+
+def _replace(path: Path, text: str) -> None:
+    """Write via a temporary file and rename, so a reader never sees half a record."""
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+
+
+def _write_files(result: RunResult, out: Path) -> tuple[Path, Path]:
     json_path = out / "report.json"
     md_path = out / "report.md"
-    json_path.write_text(result.model_dump_json(indent=2, by_alias=True) + "\n", encoding="utf-8")
-    md_path.write_text(render_markdown(result), encoding="utf-8")
+    _replace(json_path, result.model_dump_json(indent=2, by_alias=True) + "\n")
+    _replace(md_path, render_markdown(result))
     return json_path, md_path
