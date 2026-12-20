@@ -19,6 +19,11 @@ the experiment. It lives at ``$TREMOR_CONFIG`` or ``~/.config/tremor/config.yaml
       certFile: /etc/tremor/client.pem # optional, for chaosd's mTLS mode
       keyFile: /etc/tremor/client-key.pem
       serverName: chaosd.chaos-mesh.org  # the default
+    githubRuns:                        # only for GitHub-hosted runs from the MCP server
+      repo: acme/chaos                 # private repository holding the run workflow
+      workflow: tremor-run.yml
+      ref: main
+      project: {owner: acme, ownerType: org, number: 7}   # optional
 
 The allowlist is shared. Node faults and the MCP run tool both refuse a context
 that is not on it. A missing file means an empty allowlist, so nothing is allowed.
@@ -32,11 +37,13 @@ import os
 import stat
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from pydantic.alias_generators import to_camel
 
+from tremor.github_runs import GitHubRunConfig, ProjectConfig
 from tremor.schema import (
     MAX_CONTROL_PLANE_DURATION_SECONDS,
     MAX_NODES_CEILING,
@@ -90,12 +97,44 @@ class ChaosdConfig(_Model):
     timeout_seconds: float = Field(default=10.0, gt=0, le=60)
 
 
+class GitHubProjectSettings(_Model):
+    owner: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9][A-Za-z0-9-]*$")
+    number: int = Field(ge=1)
+    owner_type: Literal["org", "user"] = "org"
+    status_field: str = Field(default="Status", min_length=1, max_length=100)
+
+
+class GitHubRunSettings(_Model):
+    """Where GitHub-hosted runs are requested. Off unless this section is present."""
+
+    repo: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$")
+    workflow: str = Field(default="tremor-run.yml", pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    ref: str = Field(default="main", pattern=r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
+    project: GitHubProjectSettings | None = None
+
+    def to_run_config(self) -> GitHubRunConfig:
+        project = (
+            ProjectConfig(
+                owner=self.project.owner,
+                number=self.project.number,
+                owner_type=self.project.owner_type,
+                status_field=self.project.status_field,
+            )
+            if self.project is not None
+            else None
+        )
+        return GitHubRunConfig(
+            repo=self.repo, workflow=self.workflow, ref=self.ref, project=project
+        )
+
+
 class ToolConfig(_Model):
     allowed_contexts: list[str] = Field(default_factory=list)
     protected_namespaces: list[str] = Field(default_factory=list)
     node_faults: NodeFaultConfig = Field(default_factory=NodeFaultConfig)
     control_plane_faults: ControlPlaneFaultConfig = Field(default_factory=ControlPlaneFaultConfig)
     chaosd: ChaosdConfig | None = None
+    github_runs: GitHubRunSettings | None = None
 
     @field_validator("allowed_contexts")
     @classmethod
