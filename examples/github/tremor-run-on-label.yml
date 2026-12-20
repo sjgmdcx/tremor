@@ -1,0 +1,116 @@
+# Tremor GitHub-hosted run, label gate. Works on every GitHub plan. Copy to
+# .github/workflows/tremor-run-on-label.yml in a PRIVATE repository that holds your
+# experiment files and their tremor-approvals/ records.
+#
+# An agent asks for a run with Tremor's request_github_run MCP tool. Tremor opens a
+# request issue and, if configured, puts it on a GitHub Project as "Awaiting
+# approval". A person approves by adding the label tremor-run/approve. GitHub
+# records who added it. This workflow then checks that person against the approver
+# list, refuses the identity that opened the request, and checks the file's bytes
+# and the context before anything runs. Closing the issue rejects the request.
+#
+# Set up first (see the README):
+#   - label tremor-run/approve
+#   - repository variable TREMOR_APPROVERS: comma-separated logins who may approve
+#   - repository variable TREMOR_ALLOWED_CONTEXTS: comma-separated context names
+#   - secret KUBECONFIG_B64: a base64 kubeconfig holding only the contexts you allow.
+#     On Pro, Team or Enterprise, keep it in an environment limited to main.
+# Optional, for a GitHub Project view: repository variables TREMOR_PROJECT_OWNER,
+# TREMOR_PROJECT_NUMBER, TREMOR_PROJECT_OWNER_TYPE (org or user) and a secret
+# TREMOR_PROJECT_TOKEN with Projects write and Issues write.
+
+name: Tremor run (label gate)
+
+on:
+  issues:
+    types: [labeled]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  run:
+    if: github.event.label.name == 'tremor-run/approve' && contains(github.event.issue.labels.*.name, 'tremor-run')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency:
+      group: tremor-run-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+    env:
+      # Event values reach scripts only through the environment.
+      REQUEST: ${{ github.event.issue.number }}
+      APPROVER: ${{ github.event.sender.login }}
+      TREMOR_APPROVERS: ${{ vars.TREMOR_APPROVERS }}
+      TREMOR_ALLOWED_CONTEXTS: ${{ vars.TREMOR_ALLOWED_CONTEXTS }}
+      TREMOR_GITHUB_TOKEN: ${{ secrets.TREMOR_PROJECT_TOKEN || github.token }}
+      PROJECT_OWNER: ${{ vars.TREMOR_PROJECT_OWNER }}
+      PROJECT_NUMBER: ${{ vars.TREMOR_PROJECT_NUMBER }}
+      PROJECT_OWNER_TYPE: ${{ vars.TREMOR_PROJECT_OWNER_TYPE }}
+      # Pin Tremor to a reviewed commit.
+      TREMOR_SOURCE: git+https://github.com/sjgmdcx/tremor@main
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+
+      - name: Install Tremor
+        run: uv tool install "tremor @ ${TREMOR_SOURCE}"
+
+      - name: Check the approver and the request, mark it running
+        id: start
+        run: |
+          project=()
+          if [ -n "$PROJECT_OWNER" ]; then
+            project=(--project-owner "$PROJECT_OWNER" --project-number "$PROJECT_NUMBER"
+                     --project-owner-type "${PROJECT_OWNER_TYPE:-org}")
+          fi
+          tremor github-run start --gate label --repo "$GITHUB_REPOSITORY" \
+            --request "$REQUEST" --run-id "$GITHUB_RUN_ID" --approver "$APPROVER" \
+            --github-output "$GITHUB_OUTPUT" "${project[@]}"
+
+      - name: Write the kubeconfig
+        env:
+          KUBECONFIG_B64: ${{ secrets.KUBECONFIG_B64 }}
+        run: |
+          umask 077
+          printf '%s' "$KUBECONFIG_B64" | base64 -d > "$RUNNER_TEMP/kubeconfig"
+          echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
+
+      - name: Run the approved experiment
+        env:
+          FILE: ${{ steps.start.outputs.file }}
+          CONTEXT: ${{ steps.start.outputs.context }}
+        run: |
+          tremor run "$FILE" --context "$CONTEXT" --approved --yes --json \
+            --started-by "github-actions:${GITHUB_RUN_ID}" | tee "$RUNNER_TEMP/summary.json"
+
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tremor-report-${{ github.run_id }}
+          path: tremor-reports/
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Record the outcome
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/kubeconfig"
+          project=()
+          if [ -n "$PROJECT_OWNER" ]; then
+            project=(--project-owner "$PROJECT_OWNER" --project-number "$PROJECT_NUMBER"
+                     --project-owner-type "${PROJECT_OWNER_TYPE:-org}")
+          fi
+          tremor github-run finish --repo "$GITHUB_REPOSITORY" --request "$REQUEST" \
+            --run-id "$GITHUB_RUN_ID" --summary "$RUNNER_TEMP/summary.json" "${project[@]}"

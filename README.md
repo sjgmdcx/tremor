@@ -268,6 +268,7 @@ Built:
 - `tremor track --jira-project` does the same on Jira Cloud, deduplicated by a finding label, with required fields checked against the create metadata.
 - `tremor status` reads item status back, and `tremor verify` comments on done items when an approved run holds and reopens them when the finding recurs. Rejected findings are never proposed again.
 - `tremor mcp` exposes read tools, and a gated run tool that needs a single-use confirmation. `tremor mcp --http` serves the read tools over Streamable HTTP, with a bearer token.
+- `tremor mcp` can also ask for a GitHub-hosted run: a request issue, optionally on a GitHub Project, that a named person approves in GitHub before a workflow runs it. See [GitHub-hosted runs](#github-hosted-runs).
 - `tremor remediate` turns a finding into a proposed diff for the workload's repository, needs a sign-off from someone other than its author, and opens it as a draft pull request. It never merges. See [Remediation proposals and draft PRs](#remediation-proposals-and-draft-prs).
 
 The verification step matters most. A fix is only accepted when the same experiment is held again, not when someone closes the issue.
@@ -317,7 +318,7 @@ What this does not guarantee:
 
 ## MCP server (read tools)
 
-`tremor mcp` serves read-only tools to an agent over stdio, using the Model Context Protocol. It has no dependency beyond Tremor itself. The tools are `validate`, `plan`, `list_findings`, `get_report` and `list_experiments`, and each is annotated read-only. There is no run tool yet. Running is a separate feature that needs a confirmation a person gives outside the agent's session.
+`tremor mcp` serves read-only tools to an agent over stdio, using the Model Context Protocol. It has no dependency beyond Tremor itself. The tools are `validate`, `plan`, `list_findings`, `get_report` and `list_experiments`, and each is annotated read-only. Running always needs a person outside the agent's session, through the [gated run tool](#gated-run-tool) or a [GitHub-hosted run](#github-hosted-runs).
 
 Outputs leave out internal fields: abort and halt notes, errors, the kubeconfig context, probe URLs, queries, allowed hosts and probe detail. `get_report` accepts plain names only, so it cannot read outside the report directory.
 
@@ -333,6 +334,70 @@ Outputs leave out internal fields: abort and halt notes, errors, the kubeconfig 
 Tremor stores only the token's SHA-256 digest, and deletes the record on use. The run goes through the same CLI path as `tremor run --approved`, with `TREMOR_STARTED_BY=mcp`. If it overruns its timeout, Tremor sends SIGTERM so the runner restores the target. Abort is never exposed over MCP.
 
 This is a gate against an agent acting alone. It is not an identity check. Keep the confirmation directory (default `~/.tremor/confirmations`) outside any path the agent can write to.
+
+## GitHub-hosted runs
+
+For teams that want approval and tracking inside GitHub, `tremor mcp` can ask for a run instead of running. A workflow in a private repository runs the experiment once a named person approves it, and the request is visible as an issue and, optionally, as an item on a GitHub Project. The agent never holds the kubeconfig.
+
+The two tools appear only when `githubRuns` is set in the [tool config](#tool-config) and `TREMOR_GITHUB_TOKEN` is set:
+
+- `request_github_run(file, context)` checks the context allowlist and that the file has an approval matching its current bytes, as `run_approved` does. It then opens a request issue with the experiment, the repository-relative file path, the context and the file hash, labelled `tremor-run` and `tremor-run/awaiting-approval`. With a Project configured, the issue goes on the Project with Status `Awaiting approval`.
+- `get_github_run(request)` reads a request back: `awaiting-approval`, `running`, `held`, `refuted`, `aborted`, `failed`, `rejected` or `cancelled`, with who approved or rejected it.
+
+There is no tool to approve, cancel or abort.
+
+### Approval gates
+
+Choose one with `gate` in the tool config.
+
+**Label gate (default, any GitHub plan).** A person approves by adding the label `tremor-run/approve` to the request issue, which starts [tremor-run-on-label.yml](examples/github/tremor-run-on-label.yml). GitHub records who added the label. The workflow's first step, `tremor github-run start --gate label`, refuses unless:
+
+1. that person is on the `TREMOR_APPROVERS` repository variable;
+2. that person did not open the request, so the agent's identity cannot approve its own request;
+3. the label event GitHub recorded on the issue names the same person;
+4. the checked-out file still has the requested hash, and the context is on `TREMOR_ALLOWED_CONTEXTS`;
+5. the request has not started before.
+
+A label from anyone else is removed and the request keeps waiting. A changed file or a context off the list fails the request. Closing the issue rejects it.
+
+**Environment gate (Enterprise, or public repositories).** `request_github_run` dispatches [tremor-run.yml](examples/github/tremor-run.yml) straight away. Its job uses the `tremor-chaos` environment, so GitHub holds the job, and withholds the environment's secrets, until a required reviewer approves the deployment. `tremor github-run start` then checks that the run is the one the request dispatched, the inputs and file hash match the request, the context is allowed, and there is an approving review and no rejection. GitHub only offers required reviewers in private repositories on GitHub Enterprise. On Free, Pro and Team they work in public repositories only, and Tremor refuses public request repositories because requests name contexts. So most teams want the label gate.
+
+In both, `tremor run --approved` still checks the committed approval record, the last step records the outcome on the issue and Project with `if: always()`, and the report is kept as a workflow artifact for 30 days. The run summary posted on the issue holds only status, verdict and whether restore succeeded.
+
+### Setting it up
+
+1. Create a private repository with the experiment files and their `tremor-approvals/` records. Protect `main` so changes need review.
+2. Copy one example workflow into `.github/workflows/`. Pin `TREMOR_SOURCE` to a reviewed commit.
+3. Add the secret `KUBECONFIG_B64`, holding only the contexts you allow, and the variables `TREMOR_ALLOWED_CONTEXTS` and, for the label gate, `TREMOR_APPROVERS`. Create the label `tremor-run/approve`. For the environment gate, create the `tremor-chaos` environment with required reviewers, **Prevent self-review**, and deployments from `main` only, and keep the secret there.
+4. For a Project view, give the Project's Status field the options `Awaiting approval`, `Running`, `Held`, `Refuted`, `Aborted`, `Failed`, `Rejected` and `Cancelled`, set `TREMOR_PROJECT_OWNER`, `TREMOR_PROJECT_NUMBER` and `TREMOR_PROJECT_OWNER_TYPE`, and add a `TREMOR_PROJECT_TOKEN` secret with Projects write and Issues write. The workflow's own token cannot write to Projects.
+5. On the agent's machine, add `githubRuns` to the tool config and set `TREMOR_GITHUB_TOKEN`. Use a separate identity for the agent, such as a GitHub App or a machine account, that is not an approver and not an admin. It needs Issues write on the request repository, Actions write for the environment gate, and Projects write if you use a Project.
+
+```yaml
+githubRuns:
+  repo: acme/chaos
+  gate: label                      # or environment
+  workflow: tremor-run.yml         # environment gate only
+  ref: main
+  project: {owner: acme, ownerType: org, number: 7}   # optional
+```
+
+### Using GitHub's own MCP server alongside
+
+GitHub's [MCP server](https://github.com/github/github-mcp-server) gives the agent issues, Projects and workflow runs, so it can follow a request, read the run and track findings in the same place. Tremor's tools make the requests. Suggested settings for the GitHub server:
+
+```sh
+github-mcp-server stdio --toolsets issues,projects,actions --exclude-tools actions_run_trigger --lockdown-mode
+```
+
+`actions_run_trigger` is excluded because it can dispatch, re-run and cancel workflow runs. Dispatching around Tremor skips its approval check, and cancelling a running experiment can stop Tremor before it restores the target. Give that server a token for the agent's identity too, never an approver's. The agent can still move a Project item or close a request issue with it. Closing rejects the request, and Tremor rewrites the Status on its next change.
+
+### What this does not guarantee
+
+- It is a gate against an agent acting alone through its tools. An agent with a shell and the operator's own credentials can do anything those credentials allow.
+- Anyone with admin on the request repository can change the approver list, the workflow or the secrets. Keep admins to the people who own the fault.
+- Cancelling a running workflow stops Tremor within seconds. The request becomes `cancelled` with a note to check the target, because restore may not have finished.
+- `get_github_run` settles requests whose run ended without recording a result as `failed`, so check the run log.
+- Requests and Project placement are tested against an in-memory fake of the GitHub API only. They have not run against GitHub. The workflow examples are linted, not run.
 
 ## MCP over Streamable HTTP
 
@@ -350,7 +415,7 @@ The guard rails are enforced by Tremor, not left to deployment:
 - There is no unauthenticated mode. Without `TREMOR_MCP_TOKEN`, or with a token under 32 characters, Tremor refuses to start. A wrong or missing token gets 401.
 - The default bind is `127.0.0.1`. Any other address needs `--allow-remote`, and also `--tls-cert` and `--tls-key`, so the token never crosses a network in clear text. To use a TLS-terminating proxy instead, keep Tremor on loopback behind it.
 - The Host header must name the bind address, a loopback name, or a name given with `--allowed-host`. Requests with an Origin header are refused unless the origin is listed with `--allowed-origin`, so a web page cannot reach the server through DNS rebinding. Both checks run before the token check, and fail with 403.
-- `run_approved` is not offered over HTTP. It is left out of `tools/list` and refused if called, and `--allow-context` is a usage error with `--http`. The gated run tool works over stdio exactly as before. Its confirmation design assumes a person and an agent on the same machine, which HTTP does not guarantee.
+- `run_approved` is not offered over HTTP. It is left out of `tools/list` and refused if called, and `--allow-context` is a usage error with `--http`. `request_github_run` is not offered over HTTP either. The gated run tool works over stdio exactly as before. Its confirmation design assumes a person and an agent on the same machine, which HTTP does not guarantee.
 
 Protocol behaviour, following the [2025-11-25 transport spec](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports):
 
@@ -546,6 +611,9 @@ chaosd:                                # host-stress only
   certFile: /etc/tremor/client.pem     # optional, for chaosd's mTLS mode
   keyFile: /etc/tremor/client-key.pem
   serverName: chaosd.chaos-mesh.org    # the default
+githubRuns:                            # GitHub-hosted runs from tremor mcp, off unless set
+  repo: acme/chaos
+  gate: label
 ```
 
 Unknown keys and wildcards are rejected. Tremor refuses a config file that other users can write to, because anyone who can edit it can widen the allowlist. Keep it outside any path an agent can write to.
@@ -623,6 +691,7 @@ Each test uses finding ids unique to that run, so earlier runs' issues do not in
 - Single cluster, no UI, no custom fault agents.
 - Node faults: only cordon and drain are tested against a real cluster. VM stop (AWS only) and chaosd host stress are tested against fakes. See [Node faults](#node-faults).
 - Control-plane faults run on kind only, and only stop the scheduler or controller manager. See [Control-plane faults](#control-plane-faults).
+- GitHub-hosted runs are tested against a fake GitHub API only. See [GitHub-hosted runs](#github-hosted-runs).
 
 ## Licence
 

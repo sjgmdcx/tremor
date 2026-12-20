@@ -13,7 +13,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from tremor import __version__, mcp_http, mcp_server, remediation_cli
+from tremor import __version__, github_runs_cli, mcp_http, mcp_server, remediation_cli
 from tremor.approval import (
     ApprovalError,
     approval_path,
@@ -800,6 +800,22 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
     except ToolConfigError as exc:
         print(f"tool config: {exc}", file=sys.stderr)
         return EXIT_USAGE
+    github = None
+    if config.github_runs is not None:
+        from tremor.github_runs import TOKEN_ENV, GitHubRunError, GitHubRuns
+
+        token = os.environ.get(TOKEN_ENV, "")
+        if not token:
+            print(
+                f"githubRuns is set in Tremor's tool config, so set {TOKEN_ENV} too",
+                file=sys.stderr,
+            )
+            return EXIT_USAGE
+        try:
+            github = GitHubRuns(config.github_runs.to_run_config(), token)
+        except GitHubRunError as exc:
+            print(f"githubRuns: {exc}", file=sys.stderr)
+            return EXIT_USAGE
     server = mcp_server.MCPServer(
         report_dir=args.report_dir,
         findings_dir=args.findings_dir,
@@ -807,6 +823,7 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
         experiments_dir=args.experiments_dir,
         confirm_dir=args.confirm_dir,
         allowed_contexts=effective_allowlist(config, args.allow_context),
+        github_runs=github,
     )
     mcp_server.serve(server, sys.stdin, sys.stdout)
     return EXIT_OK
@@ -993,6 +1010,7 @@ def _parser() -> argparse.ArgumentParser:
     verify.set_defaults(func=_cmd_verify)
 
     remediation_cli.add_parser(sub, DEFAULT_FINDINGS_DIR)
+    github_runs_cli.add_parser(sub)
 
     fis = sub.add_parser(
         "fis", help="handle an AWS FIS state-change event by observing the matching experiment"
