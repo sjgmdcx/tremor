@@ -1,0 +1,18 @@
+{
+  "url": "https://api.github.com/repos/o/r/issues/7",
+  "html_url": "https://github.com/o/r/issues/7",
+  "number": 7,
+  "state": "closed",
+  "state_reason": "completed",
+  "title": "[Tremor] refuted in demo",
+  "body": "Tremor observed `refuted` in `demo`.\n\n<!-- tremor-finding: f-demo-refuted -->",
+  "labels": [
+    {
+      "id": 1,
+      "name": "tremor",
+      "color": "ededed",
+      "default": false
+    }
+  ],
+  "closed_at": "2026-12-20T09:00:00Z"
+}
