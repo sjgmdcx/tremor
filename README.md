@@ -206,7 +206,7 @@ Issues are created as `--jira-issue-type` (default `Task`), with the summary fro
 
 Before the first create, Tremor reads the create metadata for the project and issue type. It stops with the field names if the create screen has no labels or description field, or if a required field has no default and Tremor does not fill it. Give such fields in a JSON file with `--jira-fields FILE`, as Jira expects them, for example `{"customfield_10050": {"value": "Platform"}}`. Fields not on the create screen, and Tremor's own fields, are refused.
 
-The status reads `closed` when the Jira status is in the done category and `open` otherwise. Reopening picks the first transition out of done into a to-do status, then into an in-progress one, and fails if the workflow offers neither. Requests do not follow redirects, so credentials are never sent to another host.
+Status is read back in the same words as GitHub. A to-do issue still labelled `proposed` is `proposed`. A to-do issue without that label, or any issue in progress, is `accepted`. A done issue resolved as won't do, won't fix, duplicate, declined or cannot reproduce is `rejected`, and any other done issue is `done`. Resolution names can be changed per site, so other declining names count as done. `tremor status` and `tremor verify` still take `--repo` only, so this mapping is available to code using the tracker, not yet from the command line. Reopening picks the first transition out of done into a to-do status, then into an in-progress one, and fails if the workflow offers neither. Requests do not follow redirects, so credentials are never sent to another host.
 
 Not supported yet: scoped API tokens, which go through `api.atlassian.com` with a cloud id, OAuth apps, and Jira Data Center.
 

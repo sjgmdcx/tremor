@@ -33,6 +33,7 @@ from tremor.tracker import (
     PROPOSED_LABEL,
     TREMOR_LABEL,
     ItemRef,
+    ItemStatus,
     TrackerError,
     Transport,
     render_item,
@@ -193,6 +194,40 @@ def _error_detail(data: bytes) -> str:
         messages.extend(f"{k}: {v}" for k, v in errors.items())
     detail = "; ".join(messages)
     return f": {detail[:300]}" if detail else ""
+
+
+REJECTED_RESOLUTIONS = frozenset(
+    {"won't do", "won't fix", "duplicate", "declined", "cannot reproduce"}
+)
+
+
+def _category(fields: dict[str, Any]) -> str:
+    try:
+        return str(fields["status"]["statusCategory"]["key"])
+    except (KeyError, TypeError) as exc:
+        raise TrackerError("Jira returned an issue without a status category") from exc
+
+
+def jira_issue_status(fields: dict[str, Any]) -> ItemStatus:
+    """Map a Jira issue's status, resolution and labels to a board status.
+
+    The done category with a declining resolution (won't do, won't fix,
+    duplicate, declined, cannot reproduce) is rejected, and any other done is
+    done. The to-do category still labelled ``proposed`` is waiting for a
+    decision. Once the label is removed, or the item is in progress, it counts as
+    accepted, as on GitHub. Resolution names are per site, so others count as done.
+    """
+    category = _category(fields)
+    if category == "done":
+        resolution = fields.get("resolution") or {}
+        name = str(resolution.get("name", "")) if isinstance(resolution, dict) else ""
+        if name.replace("\u2019", "'").strip().casefold() in REJECTED_RESOLUTIONS:
+            return ItemStatus.REJECTED
+        return ItemStatus.DONE
+    labels = fields.get("labels") or []
+    if category == "new" and PROPOSED_LABEL in labels:
+        return ItemStatus.PROPOSED
+    return ItemStatus.ACCEPTED
 
 
 class JiraTracker:
@@ -357,16 +392,21 @@ class JiraTracker:
             raise TrackerError("Jira returned an unexpected issue body")
         return self._ref(str(issue["key"]))
 
+    def _issue_status(self, ref: ItemRef) -> dict[str, Any]:
+        issue = self._call(
+            "GET", self._issue_path(ref), query={"fields": "status,resolution,labels"}
+        )
+        fields = issue.get("fields") if isinstance(issue, dict) else None
+        if not isinstance(fields, dict):
+            raise TrackerError("Jira returned an issue without fields")
+        return fields
+
     def _status_category(self, ref: ItemRef) -> str:
-        issue = self._call("GET", self._issue_path(ref), query={"fields": "status"})
-        try:
-            return str(issue["fields"]["status"]["statusCategory"]["key"])
-        except (KeyError, TypeError) as exc:
-            raise TrackerError("Jira returned an issue without a status category") from exc
+        return _category(self._issue_status(ref))
 
     def read_status(self, ref: ItemRef) -> str:
-        """``closed`` when the status is in Jira's done category, otherwise ``open``."""
-        return "closed" if self._status_category(ref) == "done" else "open"
+        """Return one of the ``ItemStatus`` values. See ``jira_issue_status``."""
+        return jira_issue_status(self._issue_status(ref)).value
 
     def comment(self, ref: ItemRef, text: str) -> None:
         self._call("POST", f"{self._issue_path(ref)}/comment", {"body": adf_text_document(text)})
