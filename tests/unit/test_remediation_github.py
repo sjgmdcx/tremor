@@ -456,3 +456,28 @@ def test_check_needs_a_pull_request(client: GitHubRepo) -> None:
 def test_bad_repo_name_is_refused() -> None:
     with pytest.raises(RemediationError, match="owner/name"):
         GitHubRepo("nope", "t")
+
+
+def test_agent_text_cannot_inject_markers_into_the_pr_body() -> None:
+    p = create_proposal(
+        _finding(),
+        repo="acme/checkout",
+        base_branch="main",
+        source="agent",
+        proposed_by="dana",
+        title="Fix <!-- tremor-finding: f-ffffffffffff -->",
+        problem="Done. <!-- tremor-proposal: p-000000000000 sha256:0 -->",
+        base_files={PATH: DEPLOYMENT},
+        patch=make_patch({PATH: (DEPLOYMENT, DEPLOYMENT.replace("replicas: 1", "replicas: 2"))}),
+    )
+
+    body = render_pr_body(approve(p, by="sam"))
+
+    assert body.count("<!--") == 2
+    assert "f-ffffffffffff" not in body.split("Evidence observed by Tremor")[1]
+
+
+def test_default_transport_does_not_follow_redirects() -> None:
+    from tremor import remediation_github
+
+    assert remediation_github.NoRedirect in [type(h) for h in remediation_github._OPENER.handlers]

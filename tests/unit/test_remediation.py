@@ -484,3 +484,26 @@ def test_secrets_are_never_sent_to_the_agent() -> None:
 def test_fix_draft_limits() -> None:
     with pytest.raises(ValueError, match="at most"):
         FixDraft.model_validate({"title": "t", "problem": "p", "patch": "x" * 70_000})
+
+
+def test_hand_edited_authors_clear_the_approval() -> None:
+    approved = approve(_proposal(by="dana"), by="sam")
+
+    changed = approved.model_copy(update={"authors": ["someone-else"]})
+
+    assert changed.status is ProposalStatus.PROPOSED
+
+
+def test_approval_by_an_author_never_counts_even_if_written_by_hand() -> None:
+    p = _proposal(by="dana")
+    forged = p.model_copy(
+        update={
+            "approval": approve(_proposal(by="dana"), by="sam").approval.model_copy(  # type: ignore[union-attr]
+                update={"by": "Dana"}
+            )
+        }
+    )
+
+    with pytest.raises(RemediationError, match="author"):
+        require_approved(forged)
+    assert forged.status is ProposalStatus.PROPOSED
