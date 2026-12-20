@@ -153,7 +153,7 @@ def _client(conn: FakeConnection, seen: list[tuple[str, int]]) -> HttpsChaosdCli
 
 
 def test_chaosd_create_posts_to_the_stress_endpoint() -> None:
-    conn, seen = FakeConnection(), []
+    conn, seen = FakeConnection(), list[tuple[str, int]]()
     uid = _client(conn, seen).create_stress("10.0.0.11", {"uid": "u-1", "action": "cpu"})
     assert uid == "u-1"
     assert seen == [("10.0.0.11", 31768)]

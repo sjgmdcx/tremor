@@ -452,9 +452,7 @@ def test_host_stress_creates_an_attack_with_our_uid_and_recovers_it(valid_yaml: 
 def test_host_stress_memory_body(valid_yaml: str) -> None:
     chaosd = FakeChaosd()
     fault = {"type": "host-stress", "stressor": "memory", "workers": 2, "size": "256MiB"}
-    _engine(_cluster(), config=CHAOSD_CONFIG, chaosd=chaosd).inject(
-        _experiment(valid_yaml, fault)
-    )
+    _engine(_cluster(), config=CHAOSD_CONFIG, chaosd=chaosd).inject(_experiment(valid_yaml, fault))
     body = chaosd.created[0][1]
     assert body["action"] == "mem"
     assert body["size"] == "256MiB"

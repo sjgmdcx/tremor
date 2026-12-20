@@ -71,9 +71,7 @@ def make_node_pod(
     pod.metadata.annotations = {"kubernetes.io/config.mirror": "x"} if mirror else {}
     pod.spec = SimpleNamespace(
         node_name=node,
-        volumes=[SimpleNamespace(name="scratch", empty_dir=SimpleNamespace())]
-        if empty_dir
-        else [],
+        volumes=[SimpleNamespace(name="scratch", empty_dir=SimpleNamespace())] if empty_dir else [],
     )
     return pod
 
