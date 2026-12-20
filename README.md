@@ -194,9 +194,31 @@ The event has the experiment name, engine, verdict, status, symptoms, dry-run fl
 
 `tremor track --repo owner/name` creates one GitHub issue for each finding in `tremor-findings/findings.json`. Each issue is labelled `tremor` and `proposed` and says what Tremor observed, with no guess at the cause. Set `GITHUB_TOKEN` to a token with issues write access. Use `--dry-run` to see what would be created without sending anything, and no token is needed for that.
 
-Each item carries a hidden marker with the finding id. Before creating an item, `track` searches for that marker and skips the finding if an item already exists. GitHub search lags by a few seconds to minutes, so two runs close together can still create a duplicate. Items are not closed or changed by Tremor.
+Each item carries a hidden marker with the finding id. Before creating an item, `track` searches for that marker and skips the finding if an item already exists. GitHub search lags by a few seconds to minutes, so two runs close together can still create a duplicate. Closed items are found too, so a finding the team rejected is never proposed again. Tremor never closes an item. The only changes it makes are the verification comments and reopens described below.
 
 Drafting is optional. `tremor track --draft-command CMD` runs your own command once per finding: finding JSON goes in on stdin and a draft comes out on stdout, as `{"title", "problem", "approaches"}`. Tremor runs it without a shell and does not name any provider. Drafts are checked against a strict schema. If the command fails, times out or returns something invalid, the item is created from Tremor's template and the reason is printed. The evidence block (counts, dates, report path) is always written by Tremor, never by the draft.
+
+### Status read-back and verification
+
+`tremor status --repo owner/name` reads the board status of each finding's item and writes `tremor-findings/tracker-status.json` (`schemaVersion` 1, camelCase), or prints it with `--json`. It makes no changes. Statuses use the console's words:
+
+| Status | GitHub issue |
+| --- | --- |
+| `proposed` | Open and still labelled `proposed` |
+| `accepted` | Open with the `proposed` label removed. A board decision, not a console approval |
+| `rejected` | Closed as not planned or as a duplicate |
+| `done` | Closed as completed, or closed with no reason, which GitHub records as completed |
+
+`tremor verify RUN_DIR --repo owner/name` takes a finished run and reports it on the done items of the same experiment and context. Only an approved run counts (`tremor run --approved`), and only a `held` or `refuted` verdict. Dry runs and inconclusive runs are refused. Tremor does not start the run itself.
+
+- A finding recurs when the run is refuted (for `refuted` and `repeated_refutation` findings) or when the run shows that finding's symptom tag (for `abort_tripped`, `restore_slow`, `restore_failed` and `single_replica`). A recurring finding on a done item reopens it, with a comment giving the new evidence.
+- A held run in which the finding does not recur adds a verified comment to the done item, which stays closed.
+- A refuted run in which a symptom-based finding's own tag was not seen says nothing about it, so its item is left alone.
+- Items that are proposed, accepted or rejected are never changed. A rejected item stays closed whatever later runs show.
+
+Comments carry only the verdict, start time, approver, file hash, symptom tags and report path, never probe detail, abort reasons or URLs. Each outcome is recorded in `tremor-findings/verifications.json`, so the same run is never reported twice and an already verified finding is not verified again until a later run reopens it. `--dry-run` reads status and prints what would change, without commenting, reopening or recording. Both commands need `GITHUB_TOKEN`; `verify` needs issues write access.
+
+Not built: a finding whose severity rises is not re-proposed after a rejection, because findings have no severity yet. Unit tests use recorded GitHub responses only and make no live calls.
 
 Not in this version: placing items on a GitHub Project in a "Proposed" column, and any other tracker such as Jira.
 
@@ -214,12 +236,12 @@ Built:
 - `tremor findings` derives findings from reports, with stable ids.
 - `tremor run --sink` posts a signed event to a webhook, in JSON or CloudEvents.
 - `tremor track --repo` creates one GitHub issue per finding, deduplicated by a hidden marker. Drafting from an optional command is supported, and the evidence block is always written by Tremor.
+- `tremor status` reads item status back, and `tremor verify` comments on done items when an approved run holds and reopens them when the finding recurs. Rejected findings are never proposed again.
 - `tremor mcp` exposes read tools, and a gated run tool that needs a single-use confirmation.
 
 Planned, not built:
 
 - Jira as a tracker, using the same contract as GitHub.
-- Status read-back, so a closed item reopens its finding when the verification run is refuted.
 - Platform sinks for incident.io, PagerDuty change events, and Komodor.
 - Remediation proposals as draft pull requests in the workload repository, which never merge. Two approvals are required: one in the console, and one in code review.
 
