@@ -167,6 +167,16 @@ class Proposal(_Model):
         return data
 
 
+def proposal_schema() -> dict[str, Any]:
+    """JSON Schema of a proposal as ``--json`` prints it: the record plus derived fields."""
+    schema = Proposal.model_json_schema(by_alias=True, mode="serialization")
+    props = schema["properties"]
+    props["status"] = {"enum": [s.value for s in ProposalStatus], "title": "Status"}
+    props["contentHash"] = {"type": "string", "title": "Contenthash"}
+    props["approvalValid"] = {"type": "boolean", "title": "Approvalvalid"}
+    return {"$schema": "https://json-schema.org/draft/2020-12/schema", **schema}
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 

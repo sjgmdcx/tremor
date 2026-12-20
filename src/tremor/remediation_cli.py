@@ -1,8 +1,8 @@
 """``tremor remediate``: proposals, sign-off and draft PRs from the command line.
 
-Remediation is off unless ``TREMOR_REMEDIATION=1`` is set. ``list`` and ``show``
-read records and work either way. This is what the console's remediation mode
-calls, so every subcommand has ``--json``.
+Remediation is off unless ``TREMOR_REMEDIATION=1`` is set. ``list``, ``show`` and
+``schema`` only read, and work either way. This is what the console's remediation
+mode calls, so the commands that return a record have ``--json``.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from tremor.remediation import (
     edit_patch,
     list_proposals,
     load_proposal,
+    proposal_schema,
     propose_from_agent,
     propose_from_template,
     read_base_files,
@@ -239,7 +240,13 @@ def _show(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _schema(_: argparse.Namespace) -> int:
+    print(json.dumps(proposal_schema(), indent=2))
+    return EXIT_OK
+
+
 _HANDLERS = {
+    "schema": _schema,
     "propose": _propose,
     "approve": _approve,
     "reject": _reject,
@@ -249,7 +256,7 @@ _HANDLERS = {
     "list": _list,
     "show": _show,
 }
-_READ_ONLY = {"list", "show"}
+_READ_ONLY = {"list", "show", "schema"}
 
 
 def run(args: argparse.Namespace) -> int:
@@ -335,6 +342,9 @@ def add_parser(sub: Any, findings_dir: str) -> None:
 
     list_p = actions.add_parser("list", help="list proposals")
     common(list_p)
+
+    schema = actions.add_parser("schema", help="print the JSON Schema of a proposal")
+    schema.set_defaults(json=False)
 
     show = actions.add_parser("show", help="show a proposal with its diff")
     show.add_argument("id")
