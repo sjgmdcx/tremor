@@ -198,7 +198,19 @@ Each item carries a hidden marker with the finding id. Before creating an item, 
 
 Drafting is optional. `tremor track --draft-command CMD` runs your own command once per finding: finding JSON goes in on stdin and a draft comes out on stdout, as `{"title", "problem", "approaches"}`. Tremor runs it without a shell and does not name any provider. Drafts are checked against a strict schema. If the command fails, times out or returns something invalid, the item is created from Tremor's template and the reason is printed. The evidence block (counts, dates, report path) is always written by Tremor, never by the draft.
 
-Not in this version: placing items on a GitHub Project in a "Proposed" column, and any other tracker such as Jira.
+### Jira Cloud
+
+`tremor track --jira-site https://example.atlassian.net --jira-project OPS` creates Jira Cloud issues instead, through the REST API v3. Set `JIRA_EMAIL` and `JIRA_API_TOKEN` to an Atlassian account email and a classic API token. They are sent as Basic auth and read only from the environment. `--dry-run` needs neither. `--repo` and `--jira-project` cannot be used together.
+
+Issues are created as `--jira-issue-type` (default `Task`), with the summary from the same template as GitHub and the description in Atlassian Document Format. They carry the labels `tremor`, `proposed` and `tremor-<finding id>`. Jira rich text has no hidden comments, so the finding label is the dedupe key: `track` runs a JQL search for it in the project before creating anything. The finding id is also written at the end of the description. Jira search can lag behind a create, so as with GitHub, two runs close together can still make a duplicate.
+
+Before the first create, Tremor reads the create metadata for the project and issue type. It stops with the field names if the create screen has no labels or description field, or if a required field has no default and Tremor does not fill it. Give such fields in a JSON file with `--jira-fields FILE`, as Jira expects them, for example `{"customfield_10050": {"value": "Platform"}}`. Fields not on the create screen, and Tremor's own fields, are refused.
+
+The status reads `closed` when the Jira status is in the done category and `open` otherwise. Reopening picks the first transition out of done into a to-do status, then into an in-progress one, and fails if the workflow offers neither. Requests do not follow redirects, so credentials are never sent to another host.
+
+Not supported yet: scoped API tokens, which go through `api.atlassian.com` with a cloud id, OAuth apps, and Jira Data Center.
+
+Not in this version: placing items on a GitHub Project in a "Proposed" column.
 
 ## The findings loop
 
@@ -214,11 +226,11 @@ Built:
 - `tremor findings` derives findings from reports, with stable ids.
 - `tremor run --sink` posts a signed event to a webhook, in JSON or CloudEvents.
 - `tremor track --repo` creates one GitHub issue per finding, deduplicated by a hidden marker. Drafting from an optional command is supported, and the evidence block is always written by Tremor.
+- `tremor track --jira-project` does the same on Jira Cloud, deduplicated by a finding label, with required fields checked against the create metadata.
 - `tremor mcp` exposes read tools, and a gated run tool that needs a single-use confirmation.
 
 Planned, not built:
 
-- Jira as a tracker, using the same contract as GitHub.
 - Status read-back, so a closed item reopens its finding when the verification run is refuted.
 - Platform sinks for incident.io, PagerDuty change events, and Komodor.
 - Remediation proposals as draft pull requests in the workload repository, which never merge. Two approvals are required: one in the console, and one in code review.
