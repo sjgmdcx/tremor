@@ -246,7 +246,7 @@ Not supported yet: scoped API tokens, which go through `api.atlassian.com` with 
 
 Comments carry only the verdict, start time, approver, file hash, symptom tags and report path, never probe detail, abort reasons or URLs. Each outcome is recorded in `tremor-findings/verifications.json`, so the same run is never reported twice and an already verified finding is not verified again until a later run reopens it. `--dry-run` reads status and prints what would change, without commenting, reopening or recording. Both commands need `GITHUB_TOKEN`; `verify` needs issues write access.
 
-Not built: a finding whose severity rises is not re-proposed after a rejection, because findings have no severity yet. Unit tests use recorded GitHub responses only and make no live calls.
+Not built: a finding whose severity rises is not re-proposed after a rejection, because findings have no severity yet. Unit tests use recorded GitHub responses and make no live calls. The same contract tests can also run against a real private repository, opt-in only, as described under [Live GitHub tests](#live-github-tests).
 
 Not in this version: placing items on a GitHub Project in a "Proposed" column.
 
@@ -568,6 +568,20 @@ make e2e-control-plane                 # control-plane faults on the "tremor" cl
 ```
 
 Unit tests use fake Kubernetes clients and need no cluster. CI runs unit tests on Python 3.10 to 3.13 and the end-to-end tests, native and Chaos Mesh, on kind with Kubernetes 1.35, 1.36 and 1.37.
+
+### Live GitHub tests
+
+The tracker contract tests run against an in-memory GitHub fake by default. The same tests can run against the real GitHub API, to check what the fake cannot: that search finds the hidden finding marker, that labels stick, and that read-back and reopen behave as the fake assumes. They cover create, dedupe by marker, read-back, comments, reopen and a refused token.
+
+They run only when both `TREMOR_LIVE_GITHUB_TOKEN` and `TREMOR_LIVE_GITHUB_REPO` are set. They never run in GitHub Actions, even with both set, and they refuse a repository that is public or that the token cannot read. Use a private repository made for this and nothing else, and a fine-grained token limited to that repository with Issues read and write. Without both variables the tests show as skipped, which is what CI shows.
+
+```sh
+read -rs TREMOR_LIVE_GITHUB_TOKEN && export TREMOR_LIVE_GITHUB_TOKEN   # keeps the token out of shell history
+export TREMOR_LIVE_GITHUB_REPO=you/tremor-live-scratch
+uv run pytest -m live_github
+```
+
+Each test uses finding ids unique to that run, so earlier runs' issues do not interfere. Duplicate detection waits up to two minutes for GitHub search to index a new issue, so a full run takes a few minutes. Issues cannot be deleted through the REST API, so each test closes the issues it created as not planned; delete the repository when you are done with it. GitHub drops labels silently when a token may not set them, so a read-back failure showing `accepted` where `proposed` was expected points at the token's permissions. Nothing about the live run, the token or the repository is written to disk.
 
 ## Limitations
 
