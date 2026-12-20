@@ -140,3 +140,18 @@ def test_needs_a_token(
 
     assert code == cli.EXIT_USAGE
     assert "TREMOR_GITHUB_TOKEN" in capsys.readouterr().err
+
+
+def test_mcp_refuses_github_runs_without_a_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text(f"githubRuns: {{repo: {REPO}}}\n", encoding="utf-8")
+    config.chmod(0o600)
+    monkeypatch.setenv("TREMOR_CONFIG", str(config))
+    monkeypatch.delenv("TREMOR_GITHUB_TOKEN", raising=False)
+
+    code = cli.main(["mcp"])
+
+    assert code == cli.EXIT_USAGE
+    assert "TREMOR_GITHUB_TOKEN" in capsys.readouterr().err
