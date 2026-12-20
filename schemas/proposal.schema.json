@@ -1,0 +1,331 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "FileChange": {
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "baseBlob": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Baseblob"
+        },
+        "resultBlob": {
+          "title": "Resultblob",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "baseBlob",
+        "resultBlob"
+      ],
+      "title": "FileChange",
+      "type": "object"
+    },
+    "Finding": {
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/FindingKind"
+        },
+        "experiment": {
+          "title": "Experiment",
+          "type": "string"
+        },
+        "context": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Context"
+        },
+        "occurrences": {
+          "title": "Occurrences",
+          "type": "integer"
+        },
+        "firstSeen": {
+          "title": "Firstseen",
+          "type": "string"
+        },
+        "lastSeen": {
+          "title": "Lastseen",
+          "type": "string"
+        },
+        "latestReport": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Latestreport"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "experiment",
+        "context",
+        "occurrences",
+        "firstSeen",
+        "lastSeen"
+      ],
+      "title": "Finding",
+      "type": "object"
+    },
+    "FindingKind": {
+      "enum": [
+        "refuted",
+        "repeated_refutation",
+        "abort_tripped",
+        "restore_slow",
+        "restore_failed",
+        "single_replica"
+      ],
+      "title": "FindingKind",
+      "type": "string"
+    },
+    "PullRequestRef": {
+      "properties": {
+        "number": {
+          "title": "Number",
+          "type": "integer"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        },
+        "branch": {
+          "title": "Branch",
+          "type": "string"
+        },
+        "openedAt": {
+          "format": "date-time",
+          "title": "Openedat",
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "url",
+        "branch",
+        "openedAt"
+      ],
+      "title": "PullRequestRef",
+      "type": "object"
+    },
+    "Rejection": {
+      "properties": {
+        "by": {
+          "title": "By",
+          "type": "string"
+        },
+        "at": {
+          "format": "date-time",
+          "title": "At",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "by",
+        "at",
+        "reason"
+      ],
+      "title": "Rejection",
+      "type": "object"
+    },
+    "SignOff": {
+      "properties": {
+        "by": {
+          "title": "By",
+          "type": "string"
+        },
+        "at": {
+          "format": "date-time",
+          "title": "At",
+          "type": "string"
+        },
+        "contentHash": {
+          "title": "Contenthash",
+          "type": "string"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        }
+      },
+      "required": [
+        "by",
+        "at",
+        "contentHash"
+      ],
+      "title": "SignOff",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "schemaVersion": {
+      "default": 1,
+      "title": "Schemaversion",
+      "type": "integer"
+    },
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "finding": {
+      "$ref": "#/$defs/Finding"
+    },
+    "repo": {
+      "title": "Repo",
+      "type": "string"
+    },
+    "baseBranch": {
+      "title": "Basebranch",
+      "type": "string"
+    },
+    "source": {
+      "title": "Source",
+      "type": "string"
+    },
+    "authors": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Authors",
+      "type": "array"
+    },
+    "title": {
+      "title": "Title",
+      "type": "string"
+    },
+    "problem": {
+      "title": "Problem",
+      "type": "string"
+    },
+    "patch": {
+      "title": "Patch",
+      "type": "string"
+    },
+    "files": {
+      "items": {
+        "$ref": "#/$defs/FileChange"
+      },
+      "title": "Files",
+      "type": "array"
+    },
+    "createdAt": {
+      "format": "date-time",
+      "title": "Createdat",
+      "type": "string"
+    },
+    "approval": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SignOff"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "rejection": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Rejection"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "pullRequest": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "lastError": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Lasterror"
+    },
+    "status": {
+      "enum": [
+        "proposed",
+        "approved",
+        "rejected",
+        "pr_open"
+      ],
+      "title": "Status"
+    },
+    "contentHash": {
+      "type": "string",
+      "title": "Contenthash"
+    },
+    "approvalValid": {
+      "type": "boolean",
+      "title": "Approvalvalid"
+    }
+  },
+  "required": [
+    "id",
+    "finding",
+    "repo",
+    "baseBranch",
+    "source",
+    "authors",
+    "title",
+    "problem",
+    "patch",
+    "files",
+    "createdAt"
+  ],
+  "title": "Proposal",
+  "type": "object"
+}
