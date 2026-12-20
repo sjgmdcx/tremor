@@ -114,3 +114,17 @@ def test_restore_returns_a_result_without_raising(factory: Factory, experiment: 
 
     assert isinstance(result, RestoreResult)
     assert result.ok
+
+
+@pytest.mark.parametrize("factory", ENGINES)
+def test_pod_engines_refuse_node_faults(factory: Factory, valid_yaml: str) -> None:
+    import yaml
+
+    data = yaml.safe_load(valid_yaml)
+    data["fault"] = {"type": "node-cordon"}
+    data["nodes"] = {"names": ["worker-1"]}
+    node_experiment = parse_experiment(yaml.safe_dump(data))
+    api = _api()
+    with pytest.raises(EngineError, match="node-cordon"):
+        factory(api).inject(node_experiment)
+    assert len(api.pods) == 3
