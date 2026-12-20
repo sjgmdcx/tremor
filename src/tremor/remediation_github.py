@@ -86,7 +86,7 @@ def render_pr_body(proposal: Proposal) -> str:
         + ".",
         "",
         f"Acceptance: after this is merged and deployed, run `{f.experiment}` again. "
-        "A held verdict verifies the fix. A refuted verdict reopens the finding.",
+        "A held verdict verifies the fix. A refuted verdict means the finding still stands.",
         "",
         "Tremor never merges this pull request. Review and CI in this repository decide.",
         "",
