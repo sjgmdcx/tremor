@@ -200,3 +200,14 @@ def test_wait_until_found_gives_up_after_the_timeout() -> None:
         wait_until_found(
             lambda _id: None, "f-x", timeout=20, interval=5, sleep=clock.sleep, clock=clock
         )
+
+
+def test_contract_suite_has_a_live_github_case_behind_the_marker() -> None:
+    from tests.unit import test_tracker_contract as contract
+
+    live = [p for p in contract.HARNESSES if p.id == "github-live"]
+
+    assert len(live) == 1
+    names = {mark.name for mark in live[0].marks}
+    assert "live_github" in names
+    assert "skipif" in names
