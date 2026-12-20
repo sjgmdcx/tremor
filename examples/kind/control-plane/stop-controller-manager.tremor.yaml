@@ -1,0 +1,32 @@
+apiVersion: tremor/v1alpha1
+kind: Experiment
+metadata:
+  name: demo-survives-controller-manager-loss
+  description: Stop kube-controller-manager on the kind control plane and check the demo keeps answering.
+hypothesis: >-
+  With kube-controller-manager stopped for 30 seconds, running demo pods keep
+  serving, and the component and all three demo pods are Ready again within
+  120 seconds of restore.
+steadyState:
+  allowedHosts:
+    - 127.0.0.1
+  intervalSeconds: 2
+  probes:
+    - name: demo-responds
+      type: http
+      url: http://127.0.0.1:30080/
+      expectStatus: 200
+      timeoutSeconds: 2
+fault:
+  type: control-plane-stop
+  component: kube-controller-manager
+blastRadius:
+  namespace: tremor-demo
+  labelSelector: app=demo
+  maxPods: 1
+abortConditions:
+  - probe: demo-responds
+    consecutiveFailures: 3
+duration: 30s
+restore:
+  timeoutSeconds: 120
