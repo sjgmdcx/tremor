@@ -168,8 +168,7 @@ def test_a_missing_project_option_stops_before_dispatch(gh: FakeGitHubRuns) -> N
         _request(_runs(gh))
 
     assert gh.dispatches == []
-    (issue,) = gh.issues.values()
-    assert issue["state"] == "closed"
+    assert gh.issues == {}
 
 
 def test_project_is_optional(gh: FakeGitHubRuns) -> None:
