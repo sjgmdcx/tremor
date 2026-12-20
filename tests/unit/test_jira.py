@@ -222,6 +222,17 @@ def test_unsafe_finding_ids_are_refused(bad: str) -> None:
 # Status, comments and reopen
 
 
+def test_status_reads_open_until_the_done_category() -> None:
+    fake = FakeJira()
+    tracker = _tracker(fake)
+    (result,) = track_findings([_finding()], tracker)
+    assert result.ref is not None
+
+    assert tracker.read_status(result.ref) == "open"
+    fake.close(result.ref.id)
+    assert tracker.read_status(result.ref) == "closed"
+
+
 def test_status_category_in_progress_reads_as_open() -> None:
     fake = FakeJira()
     tracker = _tracker(fake)

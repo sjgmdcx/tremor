@@ -96,13 +96,19 @@ def test_dry_run_makes_no_requests(harness: Harness) -> None:
     assert results[0].created is False
 
 
-def test_read_status_reports_open_then_closed(harness: Harness) -> None:
+# The status words are each adapter's own until the contract fixes them, so the
+# suite checks only that closing changes the status and reopening restores it.
+
+
+def test_read_status_changes_when_the_item_is_closed(harness: Harness) -> None:
     (result,) = track_findings([_finding()], harness.tracker)
     assert result.ref is not None
 
-    assert harness.tracker.read_status(result.ref) == "open"
+    before = harness.tracker.read_status(result.ref)
     harness.close(result.ref)
-    assert harness.tracker.read_status(result.ref) == "closed"
+
+    assert isinstance(before, str)
+    assert harness.tracker.read_status(result.ref) != before
 
 
 def test_comment_is_recorded(harness: Harness) -> None:
@@ -117,11 +123,12 @@ def test_comment_is_recorded(harness: Harness) -> None:
 def test_reopen_returns_a_closed_item_to_open(harness: Harness) -> None:
     (result,) = track_findings([_finding()], harness.tracker)
     assert result.ref is not None
+    before = harness.tracker.read_status(result.ref)
     harness.close(result.ref)
 
     harness.tracker.reopen(result.ref)
 
-    assert harness.tracker.read_status(result.ref) == "open"
+    assert harness.tracker.read_status(result.ref) == before
 
 
 def test_refusals_raise_tracker_error(harness: Harness) -> None:
