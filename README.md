@@ -207,7 +207,7 @@ Drafting is optional. `tremor track --draft-command CMD` runs your own command o
 | `proposed` | Open and still labelled `proposed` |
 | `accepted` | Open with the `proposed` label removed. A board decision, not a console approval |
 | `rejected` | Closed as not planned or as a duplicate |
-| `done` | Closed as completed, or closed with no reason, which GitHub records as completed |
+| `done` | Closed as completed, or closed with no reason recorded (older issues) |
 
 `tremor verify RUN_DIR --repo owner/name` takes a finished run and reports it on the done items of the same experiment and context. Only an approved run counts (`tremor run --approved`), and only a `held` or `refuted` verdict. Dry runs and inconclusive runs are refused. Tremor does not start the run itself.
 
