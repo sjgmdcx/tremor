@@ -20,7 +20,7 @@ from tremor.jira import (
     finding_label,
     load_extra_fields,
 )
-from tremor.tracker import TrackerError, track_findings
+from tremor.tracker import ItemRef, TrackerError, track_findings
 
 
 def _tracker(fake: FakeJira, **kwargs: Any) -> JiraTracker:
@@ -222,28 +222,74 @@ def test_unsafe_finding_ids_are_refused(bad: str) -> None:
 # Status, comments and reopen
 
 
-def test_status_reads_open_until_the_done_category() -> None:
-    fake = FakeJira()
-    tracker = _tracker(fake)
+def _created_ref(fake: FakeJira, tracker: JiraTracker) -> ItemRef:
     (result,) = track_findings([_finding()], tracker)
     assert result.ref is not None
-
-    assert tracker.read_status(result.ref) == "open"
-    fake.close(result.ref.id)
-    assert tracker.read_status(result.ref) == "closed"
+    return result.ref
 
 
-def test_status_category_in_progress_reads_as_open() -> None:
+def test_new_item_with_the_proposed_label_is_proposed() -> None:
     fake = FakeJira()
     tracker = _tracker(fake)
-    (result,) = track_findings([_finding()], tracker)
-    assert result.ref is not None
-    fake.issues[result.ref.id]["status"] = {
+    ref = _created_ref(fake, tracker)
+
+    assert tracker.read_status(ref) == "proposed"
+
+
+def test_to_do_item_without_the_proposed_label_is_accepted() -> None:
+    fake = FakeJira()
+    tracker = _tracker(fake)
+    ref = _created_ref(fake, tracker)
+    fake.issues[ref.id]["fields"]["labels"].remove("proposed")
+
+    assert tracker.read_status(ref) == "accepted"
+
+
+def test_in_progress_item_is_accepted_even_with_the_label() -> None:
+    fake = FakeJira()
+    tracker = _tracker(fake)
+    ref = _created_ref(fake, tracker)
+    fake.issues[ref.id]["status"] = {
         "name": "In Progress",
         "statusCategory": {"key": "indeterminate"},
     }
 
-    assert tracker.read_status(result.ref) == "open"
+    assert tracker.read_status(ref) == "accepted"
+
+
+@pytest.mark.parametrize("resolution", ["Done", "Fixed", None])
+def test_done_category_is_done(resolution: str | None) -> None:
+    fake = FakeJira()
+    tracker = _tracker(fake)
+    ref = _created_ref(fake, tracker)
+    fake.close(ref.id)
+    fake.issues[ref.id]["resolution"] = {"name": resolution} if resolution else None
+
+    assert tracker.read_status(ref) == "done"
+
+
+@pytest.mark.parametrize(
+    "resolution",
+    ["Won't Do", "Won't Fix", "Duplicate", "Declined", "Cannot Reproduce", "won\u2019t do"],
+)
+def test_done_with_a_declining_resolution_is_rejected(resolution: str) -> None:
+    fake = FakeJira()
+    tracker = _tracker(fake)
+    ref = _created_ref(fake, tracker)
+    fake.close(ref.id, resolution=resolution)
+
+    assert tracker.read_status(ref) == "rejected"
+
+
+def test_status_read_asks_only_for_the_fields_it_needs() -> None:
+    fake = FakeJira()
+    tracker = _tracker(fake)
+    ref = _created_ref(fake, tracker)
+
+    tracker.read_status(ref)
+
+    (url,) = [u for m, u in fake.requests if m == "GET" and u.split("?")[0].endswith(ref.id)]
+    assert "fields=status%2Cresolution%2Clabels" in url
 
 
 def test_comment_is_sent_as_adf() -> None:

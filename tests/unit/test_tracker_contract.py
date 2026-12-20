@@ -10,7 +10,14 @@ import pytest
 from tests.unit.fake_jira import SITE, FakeJira, adf_text
 from tests.unit.test_tracker import FakeGitHub, _finding
 from tremor.jira import JiraTracker
-from tremor.tracker import GitHubTracker, ItemRef, Tracker, TrackerError, track_findings
+from tremor.tracker import (
+    GitHubTracker,
+    ItemRef,
+    ItemStatus,
+    Tracker,
+    TrackerError,
+    track_findings,
+)
 
 
 @dataclass
@@ -96,19 +103,13 @@ def test_dry_run_makes_no_requests(harness: Harness) -> None:
     assert results[0].created is False
 
 
-# The status words are each adapter's own until the contract fixes them, so the
-# suite checks only that closing changes the status and reopening restores it.
-
-
-def test_read_status_changes_when_the_item_is_closed(harness: Harness) -> None:
+def test_read_status_is_proposed_then_done(harness: Harness) -> None:
     (result,) = track_findings([_finding()], harness.tracker)
     assert result.ref is not None
 
-    before = harness.tracker.read_status(result.ref)
+    assert harness.tracker.read_status(result.ref) == ItemStatus.PROPOSED.value
     harness.close(result.ref)
-
-    assert isinstance(before, str)
-    assert harness.tracker.read_status(result.ref) != before
+    assert harness.tracker.read_status(result.ref) == ItemStatus.DONE.value
 
 
 def test_comment_is_recorded(harness: Harness) -> None:

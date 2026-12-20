@@ -76,8 +76,9 @@ class FakeJira:
         self.reopen_transitions = True
         self._next = 1
 
-    def close(self, key: str) -> None:
+    def close(self, key: str, resolution: str = "Done") -> None:
         self.issues[key]["status"] = STATUSES["Done"]
+        self.issues[key]["resolution"] = {"name": resolution}
 
     def _page(self, items: list[dict[str, Any]], query: dict[str, list[str]], name: str) -> bytes:
         start = int(query.get("startAt", ["0"])[0])
@@ -143,7 +144,15 @@ class FakeJira:
             record = self.issues[key]
             if method == "GET" and tail is None:
                 return 200, json.dumps(
-                    {"id": record["id"], "key": key, "fields": {"status": record["status"]}}
+                    {
+                        "id": record["id"],
+                        "key": key,
+                        "fields": {
+                            "status": record["status"],
+                            "resolution": record.get("resolution"),
+                            "labels": record["fields"]["labels"],
+                        },
+                    }
                 ).encode()
             if method == "POST" and tail == "comment":
                 self.comments.setdefault(key, []).append(payload["body"])
@@ -160,6 +169,8 @@ class FakeJira:
                 if target is None:
                     return 400, b'{"errorMessages":["Transition not valid"],"errors":{}}'
                 record["status"] = STATUSES[target]
+                if target != "Done":
+                    record["resolution"] = None
                 return 204, b""
         return 404, b"{}"
 
