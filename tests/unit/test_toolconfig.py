@@ -112,3 +112,37 @@ def test_chaosd_section_needs_a_ca_file(tmp_path: Path) -> None:
     path = _write(tmp_path / "config.yaml", "chaosd:\n  port: 31768\n")
     with pytest.raises(ToolConfigError):
         load_tool_config(path)
+
+
+def test_github_runs_are_off_by_default() -> None:
+    assert ToolConfig().github_runs is None
+
+
+def test_github_runs_config_builds_a_run_config(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path / "config.yaml",
+        "githubRuns:\n"
+        "  repo: acme/chaos\n"
+        "  workflow: tremor-run.yml\n"
+        "  project: {owner: acme, number: 7, ownerType: org}\n",
+    )
+
+    run_config = load_tool_config(path).github_runs.to_run_config()  # type: ignore[union-attr]
+
+    assert run_config.repo == "acme/chaos"
+    assert run_config.ref == "main"
+    assert run_config.project is not None
+    assert run_config.project.number == 7
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "githubRuns: {repo: not-a-repo}\n",
+        "githubRuns: {repo: a/b, workflow: ../x.yml}\n",
+        "githubRuns: {repo: a/b, project: {owner: a, number: 1, ownerType: team}}\n",
+    ],
+)
+def test_github_runs_config_is_checked(tmp_path: Path, body: str) -> None:
+    with pytest.raises(ToolConfigError):
+        load_tool_config(_write(tmp_path / "config.yaml", body))
