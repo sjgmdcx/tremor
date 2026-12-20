@@ -246,7 +246,7 @@ Not supported yet: scoped API tokens, which go through `api.atlassian.com` with 
 
 Comments carry only the verdict, start time, approver, file hash, symptom tags and report path, never probe detail, abort reasons or URLs. Each outcome is recorded in `tremor-findings/verifications.json`, so the same run is never reported twice and an already verified finding is not verified again until a later run reopens it. `--dry-run` reads status and prints what would change, without commenting, reopening or recording. Both commands need `GITHUB_TOKEN`; `verify` needs issues write access.
 
-Not built: a finding whose severity rises is not re-proposed after a rejection, because findings have no severity yet. Unit tests use recorded GitHub responses only and make no live calls.
+Not built: a finding whose severity rises is not re-proposed after a rejection, because findings have no severity yet. Unit tests use recorded GitHub responses and make no live calls. The same contract tests can also run against a real private repository, opt-in only, as described under [Live GitHub tests](#live-github-tests).
 
 Not in this version: placing items on a GitHub Project in a "Proposed" column.
 
@@ -267,7 +267,7 @@ Built:
 - `tremor track --repo` creates one GitHub issue per finding, deduplicated by a hidden marker. Drafting from an optional command is supported, and the evidence block is always written by Tremor.
 - `tremor track --jira-project` does the same on Jira Cloud, deduplicated by a finding label, with required fields checked against the create metadata.
 - `tremor status` reads item status back, and `tremor verify` comments on done items when an approved run holds and reopens them when the finding recurs. Rejected findings are never proposed again.
-- `tremor mcp` exposes read tools, and a gated run tool that needs a single-use confirmation.
+- `tremor mcp` exposes read tools, and a gated run tool that needs a single-use confirmation. `tremor mcp --http` serves the read tools over Streamable HTTP, with a bearer token.
 - `tremor mcp` can also ask for a GitHub-hosted run: a request issue, optionally on a GitHub Project, that a named person approves in GitHub before a workflow runs it. See [GitHub-hosted runs](#github-hosted-runs).
 - `tremor remediate` turns a finding into a proposed diff for the workload's repository, needs a sign-off from someone other than its author, and opens it as a draft pull request. It never merges. See [Remediation proposals and draft PRs](#remediation-proposals-and-draft-prs).
 
@@ -398,6 +398,38 @@ github-mcp-server stdio --toolsets issues,projects,actions --exclude-tools actio
 - Cancelling a running workflow stops Tremor within seconds. The request becomes `cancelled` with a note to check the target, because restore may not have finished.
 - `get_github_run` settles requests whose run ended without recording a result as `failed`, so check the run log.
 - Requests and Project placement are tested against an in-memory fake of the GitHub API only. They have not run against GitHub. The workflow examples are linted, not run.
+
+## MCP over Streamable HTTP
+
+`tremor mcp --http` serves the read tools over MCP's Streamable HTTP transport, for agents that cannot start a local process. The endpoint is `/mcp`. It needs nothing beyond the standard library.
+
+```bash
+export TREMOR_MCP_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+tremor mcp --http                 # http://127.0.0.1:8765/mcp
+```
+
+The client sends `Authorization: Bearer <token>` on every request. Most MCP clients take this as a configured header.
+
+The guard rails are enforced by Tremor, not left to deployment:
+
+- There is no unauthenticated mode. Without `TREMOR_MCP_TOKEN`, or with a token under 32 characters, Tremor refuses to start. A wrong or missing token gets 401.
+- The default bind is `127.0.0.1`. Any other address needs `--allow-remote`, and also `--tls-cert` and `--tls-key`, so the token never crosses a network in clear text. To use a TLS-terminating proxy instead, keep Tremor on loopback behind it.
+- The Host header must name the bind address, a loopback name, or a name given with `--allowed-host`. Requests with an Origin header are refused unless the origin is listed with `--allowed-origin`, so a web page cannot reach the server through DNS rebinding. Both checks run before the token check, and fail with 403.
+- `run_approved` is not offered over HTTP. It is left out of `tools/list` and refused if called, and `--allow-context` is a usage error with `--http`. `request_github_run` is not offered over HTTP either. The gated run tool works over stdio exactly as before. Its confirmation design assumes a person and an agent on the same machine, which HTTP does not guarantee.
+
+Protocol behaviour, following the [2025-11-25 transport spec](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports):
+
+- POST carries one JSON-RPC message. Requests get one `application/json` reply. Notifications and client responses get 202 with no body. Batches are refused.
+- `initialize` returns an `Mcp-Session-Id`. Later requests without it get 400, and with an unknown or expired one 404. DELETE ends a session. Sessions expire after an hour idle, and at most 64 are open at once.
+- GET returns 405, because the server has nothing to push. There is no SSE stream and no resumption.
+- The protocol version is negotiated at `initialize` (2025-11-25, 2025-06-18, 2025-03-26 or 2024-11-05). An unsupported `MCP-Protocol-Version` header gets 400. Stdio negotiates the same way.
+
+Limits:
+
+- The token is a shared secret, not an identity, and is not MCP's OAuth authorization flow. Clients that insist on OAuth discovery after a 401 will not connect.
+- One token per server. Rotating it means restarting Tremor.
+- There is no rate limit on failed tokens. The token's length is the defence.
+- Checked by hand against the official Python SDK (2.4.0) and TypeScript SDK (1.32.3) clients. Not yet tried with desktop or IDE agents.
 
 ## Observe mode
 
@@ -636,6 +668,20 @@ make e2e-control-plane                 # control-plane faults on the "tremor" cl
 ```
 
 Unit tests use fake Kubernetes clients and need no cluster. CI runs unit tests on Python 3.10 to 3.13 and the end-to-end tests, native and Chaos Mesh, on kind with Kubernetes 1.35, 1.36 and 1.37.
+
+### Live GitHub tests
+
+The tracker contract tests run against an in-memory GitHub fake by default. The same tests can run against the real GitHub API, to check what the fake cannot: that search finds the hidden finding marker, that labels stick, and that read-back and reopen behave as the fake assumes. They cover create, dedupe by marker, read-back, comments, reopen and a refused token.
+
+They run only when both `TREMOR_LIVE_GITHUB_TOKEN` and `TREMOR_LIVE_GITHUB_REPO` are set. They never run in GitHub Actions, even with both set, and they refuse a repository that is public or that the token cannot read. Use a private repository made for this and nothing else, and a fine-grained token limited to that repository with Issues read and write. Without both variables the tests show as skipped, which is what CI shows.
+
+```sh
+read -rs TREMOR_LIVE_GITHUB_TOKEN && export TREMOR_LIVE_GITHUB_TOKEN   # keeps the token out of shell history
+export TREMOR_LIVE_GITHUB_REPO=you/tremor-live-scratch
+uv run pytest -m live_github
+```
+
+Each test uses finding ids unique to that run, so earlier runs' issues do not interfere. Duplicate detection waits up to two minutes for GitHub search to index a new issue, so a full run takes a few minutes. Issues cannot be deleted through the REST API, so each test closes the issues it created as not planned; delete the repository when you are done with it. GitHub drops labels silently when a token may not set them, so a read-back failure showing `accepted` where `proposed` was expected points at the token's permissions. Nothing about the live run, the token or the repository is written to disk.
 
 ## Limitations
 

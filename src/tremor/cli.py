@@ -13,7 +13,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from tremor import __version__, github_runs_cli, mcp_server, remediation_cli
+from tremor import __version__, github_runs_cli, mcp_http, mcp_server, remediation_cli
 from tremor.approval import (
     ApprovalError,
     approval_path,
@@ -776,6 +776,25 @@ def _cmd_observe(args: argparse.Namespace) -> int:
 
 
 def _cmd_mcp(args: argparse.Namespace) -> int:
+    if not args.http:
+        used = [
+            flag
+            for flag, value in (
+                ("--host", args.host),
+                ("--port", args.port),
+                ("--allow-remote", args.allow_remote),
+                ("--allowed-host", args.allowed_host),
+                ("--allowed-origin", args.allowed_origin),
+                ("--tls-cert", args.tls_cert),
+                ("--tls-key", args.tls_key),
+            )
+            if value
+        ]
+        if used:
+            print(f"{', '.join(used)} need --http", file=sys.stderr)
+            return EXIT_USAGE
+    else:
+        return _cmd_mcp_http(args)
     try:
         config = load_tool_config()
     except ToolConfigError as exc:
@@ -807,6 +826,54 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
         github_runs=github,
     )
     mcp_server.serve(server, sys.stdin, sys.stdout)
+    return EXIT_OK
+
+
+def _cmd_mcp_http(args: argparse.Namespace) -> int:
+    if args.allow_context:
+        print(
+            "the run tool is not offered over HTTP, so --allow-context has no effect; "
+            "use stdio (tremor mcp without --http) for run_approved",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    server = mcp_server.MCPServer(
+        report_dir=args.report_dir,
+        findings_dir=args.findings_dir,
+        approvals_dir=args.approvals_dir,
+        experiments_dir=args.experiments_dir,
+        confirm_dir=args.confirm_dir,
+        allowed_contexts=[],
+        read_only=True,
+    )
+    settings = mcp_http.HTTPSettings(
+        host=args.host or mcp_http.DEFAULT_HOST,
+        port=mcp_http.DEFAULT_PORT if args.port is None else args.port,
+        token=os.environ.get(mcp_http.TOKEN_ENV),
+        allow_remote=args.allow_remote,
+        allowed_hosts=tuple(args.allowed_host),
+        allowed_origins=tuple(args.allowed_origin),
+        tls_cert=args.tls_cert,
+        tls_key=args.tls_key,
+    )
+    try:
+        httpd = mcp_http.make_http_server(server, settings)
+    except mcp_http.HTTPConfigError as exc:
+        print(f"mcp --http: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    except OSError as exc:
+        print(f"mcp --http: cannot bind {settings.host}:{settings.port}: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    scheme = "https" if settings.tls_cert else "http"
+    host, port = str(httpd.server_address[0]), int(httpd.server_address[1])
+    shown = f"[{host}]" if ":" in host else host
+    print(f"serving read tools on {scheme}://{shown}:{port}{mcp_http.ENDPOINT}", file=sys.stderr)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()
     return EXIT_OK
 
 
@@ -976,7 +1043,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     observe.set_defaults(func=_cmd_observe)
 
-    mcp = sub.add_parser("mcp", help="serve read-only tools to an agent over stdio (MCP)")
+    mcp = sub.add_parser(
+        "mcp", help="serve tools to an agent over MCP: stdio, or read tools over --http"
+    )
     mcp.add_argument("--report-dir", default=DEFAULT_REPORT_DIR, help="default: %(default)s")
     mcp.add_argument("--findings-dir", default=DEFAULT_FINDINGS_DIR, help="default: %(default)s")
     mcp.add_argument("--approvals-dir", default=DEFAULT_APPROVALS_DIR, help="default: %(default)s")
@@ -989,8 +1058,43 @@ def _parser() -> argparse.ArgumentParser:
         metavar="CONTEXT",
         help="a kubeconfig context the run tool may target, added to allowedContexts in "
         "Tremor's tool config. Repeat for several. Default: only the tool config's list, "
-        "which is empty unless you fill it, so the run tool refuses everything",
+        "which is empty unless you fill it, so the run tool refuses everything. stdio only",
     )
+    http_group = mcp.add_argument_group(
+        "Streamable HTTP", f"read tools only. Needs a bearer token in ${mcp_http.TOKEN_ENV}"
+    )
+    http_group.add_argument(
+        "--http", action="store_true", help="serve over Streamable HTTP instead of stdio"
+    )
+    http_group.add_argument(
+        "--host",
+        help=f"address to bind. Default: {mcp_http.DEFAULT_HOST}. Others need --allow-remote",
+    )
+    http_group.add_argument(
+        "--port", type=int, help=f"port to bind. Default: {mcp_http.DEFAULT_PORT}"
+    )
+    http_group.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="allow a non-loopback --host. Needs --tls-cert and --tls-key",
+    )
+    http_group.add_argument(
+        "--allowed-host",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="an extra name accepted in the Host header, such as a DNS name. Repeat for several",
+    )
+    http_group.add_argument(
+        "--allowed-origin",
+        action="append",
+        default=[],
+        metavar="ORIGIN",
+        help="a browser Origin to accept, such as https://console.example. Default: none, "
+        "so any request carrying an Origin header is refused",
+    )
+    http_group.add_argument("--tls-cert", metavar="PEM", help="certificate chain for HTTPS")
+    http_group.add_argument("--tls-key", metavar="PEM", help="private key for HTTPS")
     mcp.set_defaults(func=_cmd_mcp)
 
     confirm = sub.add_parser(
