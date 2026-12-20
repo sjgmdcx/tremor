@@ -286,3 +286,25 @@ def test_propose_with_fix_command(
     pid = _propose(capsys, "--fix-command", "my-agent")
     record = json.loads((workspace / "tremor-proposals" / f"{pid}.json").read_text())
     assert record["source"] == "agent"
+
+
+SCHEMA_FILE = Path(__file__).resolve().parents[2] / "schemas" / "proposal.schema.json"
+
+
+def test_schema_command_works_while_disabled(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("TREMOR_REMEDIATION", raising=False)
+
+    assert cli.main(["remediate", "schema"]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["title"] == "Proposal"
+    assert "contentHash" in printed["properties"]
+    assert "status" in printed["properties"]
+
+
+def test_committed_proposal_schema_is_current(capsys: pytest.CaptureFixture[str]) -> None:
+    assert SCHEMA_FILE.exists(), "run: tremor remediate schema > schemas/proposal.schema.json"
+    cli.main(["remediate", "schema"])
+    printed = json.loads(capsys.readouterr().out)
+    assert json.loads(SCHEMA_FILE.read_text(encoding="utf-8")) == printed
