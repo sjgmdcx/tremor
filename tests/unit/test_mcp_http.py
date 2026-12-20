@@ -53,7 +53,9 @@ def mcp(tmp_path: Path) -> MCPServer:
 @pytest.fixture
 def port(mcp: MCPServer) -> Iterator[int]:
     server = make_http_server(mcp, _settings())
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+    )
     thread.start()
     try:
         yield int(server.server_address[1])
@@ -221,7 +223,9 @@ def test_browser_origin_is_refused_by_default(port: int) -> None:
 
 def test_allowed_origin_is_accepted(mcp: MCPServer) -> None:
     server = make_http_server(mcp, _settings(allowed_origins=("https://console.example",)))
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+    )
     thread.start()
     try:
         p = int(server.server_address[1])
@@ -375,6 +379,7 @@ def test_session_store_expires_idle_sessions() -> None:
     now = [0.0]
     store = SessionStore(idle_seconds=60, max_sessions=4, clock=lambda: now[0])
     sid = store.create(LATEST)
+    assert sid is not None
     now[0] = 59.0
     assert store.get(sid) == LATEST
     now[0] = 59.0 + 61.0
@@ -464,7 +469,9 @@ def test_tls_serves_https(mcp: MCPServer, tmp_path: Path) -> None:
         capture_output=True,
     )
     server = make_http_server(mcp, _settings(tls_cert=str(cert), tls_key=str(key)))
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+    )
     thread.start()
     try:
         p = int(server.server_address[1])
