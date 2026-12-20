@@ -466,7 +466,7 @@ def test_agent_may_add_a_file_only_beside_the_files_it_was_given() -> None:
 
 
 def test_secrets_are_never_sent_to_the_agent() -> None:
-    secret = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\ndata:\n  pw: aGk=\n"
+    manifest = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\ndata:\n  pw: aGk=\n"
     run = _Recorder(0, _agent_fix())
 
     with pytest.raises(RemediationError, match="Secret"):
@@ -476,7 +476,7 @@ def test_secrets_are_never_sent_to_the_agent() -> None:
             repo="acme/checkout",
             base_branch="main",
             proposed_by="dana",
-            base_files={"deploy/checkout.yaml": DEPLOYMENT, "deploy/db.yaml": secret},
+            base_files={"deploy/checkout.yaml": DEPLOYMENT, "deploy/db.yaml": manifest},
         )
     assert run.calls == []
 
