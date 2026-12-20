@@ -199,11 +199,12 @@ A run needs attention when it is refuted, aborted, or its restore failed.
 | Option | Credential | What is sent |
 | --- | --- | --- |
 | `--incident-io URL` | `TREMOR_INCIDENT_IO_TOKEN` (sent as a Bearer token) | An alert event to your HTTP alert source: `firing` when the run needs attention, `resolved` with the same key when the experiment next holds, nothing for other runs. Whether it pages anyone is set by your alert routes. |
+| `--incident-io-page` | as above | Adds `metadata.paging=true` to the event (`false` otherwise), so an incident.io route can match paging runs. Tremor cannot make incident.io page: set the route to page only on `paging=true`, or the flag does nothing. |
 | `--pagerduty` | `TREMOR_PAGERDUTY_ROUTING_KEY` (Events API v2 integration key) | A change event for every run. Change events never page. |
 | `--pagerduty-trigger` | as above | Also triggers an alert when the run needs attention: `critical` if the restore failed, otherwise `error`. Off by default, because a planned experiment should not page anyone. |
 | `--komodor URL` | `TREMOR_KOMODOR_API_KEY` (sent as `x-api-key`) | A custom event scoped to the blast-radius namespace, severity `info`, `warning` (refuted) or `error` (aborted or restore failed). |
 
-Put the credential in its variable, not in the URL: a URL with a `token` or key query parameter is refused. The incident.io URL is the one shown on your alert source's setup page. Komodor's documentation does not publish the custom events endpoint URL, so pass the one Komodor gives your account. Komodor custom events need a paid or trial plan. PagerDuty's EU region and incident.io alert attributes beyond `metadata` are not handled yet.
+Without `--incident-io-page`, every incident.io event carries `paging=false`, and your routes should not page on it. Put the credential in its variable, not in the URL: a URL with a `token` or key query parameter is refused. The incident.io URL is the one shown on your alert source's setup page. Komodor's documentation does not publish the custom events endpoint URL, so pass the one Komodor gives your account. Komodor custom events need a paid or trial plan. PagerDuty's EU region and incident.io alert attributes beyond `metadata` are not handled yet.
 
 ## Trackers
 

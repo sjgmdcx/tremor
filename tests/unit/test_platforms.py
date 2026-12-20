@@ -402,3 +402,63 @@ def test_platforms_are_off_by_default(
 
     assert code == 0
     assert replies.calls == []
+
+
+# incident.io paging hint
+
+
+def test_incident_io_marks_firing_alerts_as_paging_only_when_asked(valid_yaml: str) -> None:
+    off = incident_io_request(_refuted(valid_yaml), INCIDENT_URL, TOKEN, page=False)
+    on = incident_io_request(_refuted(valid_yaml), INCIDENT_URL, TOKEN, page=True)
+
+    assert off is not None
+    assert on is not None
+    assert _body(off)["metadata"]["paging"] == "false"
+    assert _body(on)["metadata"]["paging"] == "true"
+
+
+def test_incident_io_resolve_carries_the_paging_hint_too(valid_yaml: str) -> None:
+    request = incident_io_request(_held(valid_yaml), INCIDENT_URL, TOKEN, page=False)
+
+    assert request is not None
+    assert _body(request)["metadata"]["paging"] == "false"
+
+
+@pytest.mark.usefixtures("no_platform_env")
+def test_cli_page_flag_needs_incident_io(
+    experiment_file: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(cli, "build_engine", _no_engine)
+
+    code = cli.main(["run", str(experiment_file), "--yes", "--incident-io-page"])
+
+    assert code == 2
+    assert "--incident-io" in capsys.readouterr().err
+
+
+@pytest.mark.usefixtures("no_platform_env")
+def test_cli_passes_the_page_flag_to_incident_io(
+    experiment_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(INCIDENT_IO_TOKEN_ENV, TOKEN)
+    monkeypatch.setattr(cli, "build_engine", lambda context, name="kubernetes": FakeEngine())
+    monkeypatch.setattr(cli, "build_prober", lambda: FakeProber())
+    replies = Replies(202)
+    monkeypatch.setattr(sink, "_default_post", replies)
+
+    code = cli.main(
+        [
+            "run",
+            str(experiment_file),
+            "--report-dir",
+            str(tmp_path / "r"),
+            "--yes",
+            "--incident-io",
+            INCIDENT_URL,
+            "--incident-io-page",
+        ]
+    )
+
+    assert code == 0
+    body = json.loads(replies.calls[0]["body"])
+    assert body["metadata"]["paging"] == "true"
