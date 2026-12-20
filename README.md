@@ -37,7 +37,7 @@ Whether this gap matters to enough teams is an open question we are testing, not
 
 ### What works today
 
-The experiment schema, two injection engines (a native one on the official Kubernetes Python client, and Chaos Mesh), HTTP and Prometheus probes, probe-driven abort, restore, and the report. See [How a run works](#how-a-run-works) and [Engines](#engines).
+The experiment schema, two injection engines (a native one on the official Kubernetes Python client, and Chaos Mesh), HTTP and Prometheus probes, probe-driven abort, restore, and the report. Node faults (cordon and drain, plus VM stop and host stress that are not yet verified against real services) are described under [Node faults](#node-faults). See [How a run works](#how-a-run-works) and [Engines](#engines).
 
 ### Where it is going
 
@@ -235,7 +235,7 @@ Outputs leave out internal fields: abort and halt notes, errors, the kubeconfig 
 
 `tremor mcp` also offers `run_approved`, which runs an approved experiment on behalf of an agent. It refuses unless all four checks pass:
 
-1. The context is on the allowlist. Pass `--allow-context NAME` once per context. The default is none, so the tool refuses everything.
+1. The context is on the allowlist. The allowlist is `allowedContexts` in Tremor's [tool config](#tool-config), shared with node faults. `--allow-context NAME` adds a context for this server only. The default is none, so the tool refuses everything.
 2. The file has an approval whose hash matches its current bytes, as `run --approved` requires.
 3. The caller presents a single-use token. A person creates it outside the agent's session with `tremor confirm FILE --context NAME`, which prints the token once and lasts ten minutes by default.
 4. The token matches this file and context, has not expired, and has not been used.
@@ -289,6 +289,95 @@ Two gaps to know about. The queue consumer is not built. Tremor reads an event t
 
 Verification status: the fake FIS and GitHub clients in the unit tests check Tremor's own logic. They do not check the AWS event fields or the `StopExperiment` response against a live account.
 
+## Node faults
+
+Node faults act on whole nodes rather than pods. They are the riskiest thing Tremor does, so they only run when every guard rail below passes. What CI proves is stated per fault.
+
+| Fault | What it does | Restore | Tested |
+| --- | --- | --- | --- |
+| `node-cordon` | Marks the nodes unschedulable. Running pods stay. | Uncordon. | End to end on kind |
+| `node-drain` | Cordons, then evicts pods through the Eviction API, so PodDisruptionBudgets are respected. | Uncordon. Evicted pods are not moved back; their controllers have already rescheduled them. | End to end on kind |
+| `node-stop` | Stops the cloud VM behind each node (`provider: aws`, EC2 only). | Start the VM, wait for the node to be Ready. | Unit tests against a fake EC2 client. **Not verified against a real AWS account.** |
+| `host-stress` | CPU or memory stress on the host through chaosd's HTTPS API. | Recover the chaosd attack. | Unit tests against a fake chaosd. **Not verified against a running chaosd.** |
+
+```yaml
+fault:
+  type: node-drain
+  gracePeriodSeconds: 5
+  evictionTimeoutSeconds: 90   # give up if a PodDisruptionBudget still blocks eviction
+  maxEvictions: 10             # refuse a drain that would evict more pods than this
+  deleteEmptyDirData: false    # refuse pods with emptyDir data unless true
+nodes:
+  names: [tremor-nodes-worker] # explicit names only, no selectors or wildcards
+blastRadius:                   # the workload whose recovery is judged
+  namespace: tremor-nodes
+  labelSelector: app=web
+```
+
+`host-stress` takes `stressor: cpu` with `workers` and `load` (percent), or `stressor: memory` with `workers` and `size` (such as `256MiB`). `node-stop` takes `provider: aws`. The full examples are in `examples/kind/nodes/`.
+
+### Guard rails
+
+Each one is checked before anything changes, on dry runs too. A refusal changes nothing.
+
+- **Context allowlist.** The kube context must be listed in `allowedContexts` in the tool config. It is empty by default, so node faults are refused until an operator lists a context. With no `--context`, Tremor reads the kubeconfig's current context and checks that. If it cannot tell, it refuses. Nothing on the command line can widen the list for `tremor run`.
+- **Explicit nodes and hard caps.** `nodes.names` lists each node by exact name, at most 3. The tool config's `nodeFaults.maxNodes` (default 1) caps it further. Drains are also capped by `maxEvictions`.
+- **No control-plane nodes.** Nodes labelled `node-role.kubernetes.io/control-plane` or `master` are refused.
+- **Not the runner's own node.** Inside a pod, Tremor needs `TREMOR_NODE_NAME` (set it from the downward API, `spec.nodeName`) or must be able to read its own pod. If it cannot tell its node, it refuses. Outside the cluster, it refuses a node whose name or addresses match this host's names or addresses. That outside check is best effort.
+- **Not the last ready node.** Each target must be Ready and schedulable, and at least one other Ready, schedulable node without a `NoSchedule` or `NoExecute` taint must remain.
+- **Protected namespaces.** A drain never evicts pods in `kube-system`, `kube-public`, `kube-node-lease` or the tool config's `protectedNamespaces`. It also skips DaemonSet pods, mirror pods and finished pods, and refuses to start if a pod has no controller (it would be lost).
+- **Instances something else would replace.** `node-stop` refuses EC2 instances tagged by an Auto Scaling group, an EKS node group or Karpenter, because they would be replaced rather than started again.
+- **chaosd over HTTPS only.** chaosd's plain HTTP mode has no authentication, so Tremor only talks to its HTTPS listener and checks the certificate.
+
+### Restore and what happens when it fails
+
+Tremor records how to undo each change before making it, so a change whose API response was lost is still undone. Restore retries each undo until `restore.timeoutSeconds`, then waits for the nodes to be Ready and schedulable and the blast radius pods to be back at their baseline. Restore also runs after an abort, an interrupt, SIGTERM or a failed injection.
+
+If an undo still fails, for example because the API server, the cloud API or chaosd cannot be reached, restore is marked failed (a completed or aborted run is then `refuted`), `report.json` lists the steps under `restore.manualActions`, `report.md` has a "Manual restore needed" section, and `tremor run` prints them. The steps are concrete commands such as `kubectl --context kind-tremor-nodes uncordon tremor-nodes-worker`, `aws ec2 start-instances --region eu-west-1 --instance-ids i-…` or a `curl` call that recovers the chaosd attack.
+
+What this cannot guarantee:
+
+- **SIGKILL or a lost machine.** If the Tremor process is killed outright, nothing undoes the fault. Cordoned nodes carry a `tremor/cordoned-by` annotation so you can find them with `kubectl get nodes -o yaml`. Stopped VMs and chaosd attacks carry no such marker outside the run record. chaosd's own `duration` only applies to scheduled attacks, so it is not a backstop.
+- **Pods evicted by a drain** are only rescheduled if a controller owns them and there is room elsewhere.
+- **Stopping an EC2 instance** loses anything on instance store volumes. EBS volumes are kept.
+- **Out-of-cluster runner detection** compares names and addresses. A runner behind NAT on a node, or with an unusual hostname, may not be recognised.
+
+### Verification status
+
+- Cordon and drain run end to end on a two-worker kind cluster in CI, including the allowlist refusal, the last-ready-node refusal and the control-plane refusal.
+- `node-stop` follows the EC2 `DescribeInstances`, `StopInstances` and `StartInstances` APIs and the `aws:///<zone>/<instance-id>` providerID format. It has only been run against a fake EC2 client. GCP and Azure have no adapter yet.
+- `host-stress` follows the chaosd HTTP API as written in the chaosd source (`POST /api/attack/stress`, `DELETE /api/attack/{uid}`, a caller-supplied `uid`) and Chaos Mesh's documented HTTPS setup (port 31768, certificates issued for `chaosd.chaos-mesh.org`). The API paths and the `uid` field were read from the source, not from published API docs. It has only been run against a fake chaosd.
+
+## Tool config
+
+Tremor's own config is separate from experiment files. It belongs to whoever operates Tremor, not to whoever writes experiments. It lives at `$TREMOR_CONFIG` or `~/.config/tremor/config.yaml`. A missing file means nothing is allowed.
+
+```yaml
+allowedContexts: [kind-tremor-nodes]   # exact names; node faults and the MCP run tool
+protectedNamespaces: [monitoring]      # added to the built-in protected namespaces
+nodeFaults:
+  maxNodes: 1                          # 1 to 3
+chaosd:                                # host-stress only
+  port: 31768
+  caFile: /etc/tremor/chaosd-ca.pem
+  certFile: /etc/tremor/client.pem     # optional, for chaosd's mTLS mode
+  keyFile: /etc/tremor/client-key.pem
+  serverName: chaosd.chaos-mesh.org    # the default
+```
+
+Unknown keys and wildcards are rejected. Tremor refuses a config file that other users can write to, because anyone who can edit it can widen the allowlist. Keep it outside any path an agent can write to.
+
+To try node faults on kind:
+
+```sh
+make kind-nodes-up                       # kind cluster "tremor-nodes": one control plane, two workers
+mkdir -p ~/.config/tremor && cp examples/kind/nodes/tool-config.yaml ~/.config/tremor/config.yaml
+chmod 600 ~/.config/tremor/config.yaml
+make nodes-demo-up
+uv run tremor run examples/kind/nodes/drain-worker.tremor.yaml --context kind-tremor-nodes --yes
+make e2e-nodes                           # the end-to-end tests
+```
+
 ## Engines
 
 An engine is whatever injects the fault. Pick one per run with `--engine`; the experiment file stays the same.
@@ -323,6 +412,7 @@ Implement the `Engine` protocol in `src/tremor/engines/base.py`, register it in 
 make check                      # ruff, ruff format, mypy (strict), pytest
 make kind-up && make e2e        # opt-in end-to-end tests against kind, including the abort path
 make e2e-chaos-mesh             # installs Chaos Mesh with helm, then runs the Chaos Mesh tests
+make kind-nodes-up && make e2e-nodes   # node faults on a separate two-worker kind cluster
 ```
 
 Unit tests use fake Kubernetes clients and need no cluster. CI runs unit tests on Python 3.10 to 3.13 and the end-to-end tests, native and Chaos Mesh, on kind with Kubernetes 1.35, 1.36 and 1.37.
@@ -333,6 +423,7 @@ Unit tests use fake Kubernetes clients and need no cluster. CI runs unit tests o
 - Prometheus probes use instant queries that must return one series or a scalar.
 - Probes run in sequence, so a slow probe delays the others in the same round.
 - Single cluster, no UI, no custom fault agents.
+- Node faults: only cordon and drain are tested against a real cluster. VM stop (AWS only) and chaosd host stress are tested against fakes. See [Node faults](#node-faults).
 
 ## Licence
 
