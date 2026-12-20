@@ -8,12 +8,12 @@ import os
 import sys
 import time
 from collections.abc import Sequence
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from pydantic import ValidationError
 
-from tremor import __version__, mcp_server
+from tremor import __version__, mcp_server, remediation_cli
 from tremor.approval import (
     ApprovalError,
     approval_path,
@@ -32,7 +32,26 @@ from tremor.findings import (
     load_records,
     write_findings,
 )
+from tremor.platforms import (
+    INCIDENT_IO_TOKEN_ENV,
+    KOMODOR_API_KEY_ENV,
+    PAGERDUTY_ROUTING_KEY_ENV,
+    PlatformRequest,
+    incident_io_request,
+    komodor_request,
+    pagerduty_requests,
+    send,
+    validate_platform_url,
+)
 from tremor.probes import ProbeEvaluator, Prober
+from tremor.readback import (
+    VerificationError,
+    last_outcomes,
+    read_back,
+    status_document,
+    verify_run,
+    write_status,
+)
 from tremor.report import write_report
 from tremor.runner import RunResult, RunStatus, Verdict, handle_sigterm, run_experiment
 from tremor.schema import (
@@ -54,7 +73,7 @@ from tremor.toolconfig import (
     effective_allowlist,
     load_tool_config,
 )
-from tremor.tracker import GitHubTracker, TrackerError, track_findings
+from tremor.tracker import GitHubTracker, Tracker, TrackerError, Transport, track_findings
 
 EXIT_OK = 0
 EXIT_RUN_FAILED = 1
@@ -212,6 +231,59 @@ def _confirm(exp: Experiment, context: str | None, engine_name: str) -> bool:
     return input("Proceed? [y/N] ").strip().lower() in {"y", "yes"}
 
 
+def _check_platforms(args: argparse.Namespace) -> str | None:
+    """Return why the platform sink options cannot be used, or None if they can."""
+    if args.pagerduty_trigger and not args.pagerduty:
+        return "--pagerduty-trigger needs --pagerduty"
+    wanted = [
+        ("--incident-io", args.incident_io, INCIDENT_IO_TOKEN_ENV),
+        ("--pagerduty", args.pagerduty, PAGERDUTY_ROUTING_KEY_ENV),
+        ("--komodor", args.komodor, KOMODOR_API_KEY_ENV),
+    ]
+    for flag, value, env in wanted:
+        if not value:
+            continue
+        if isinstance(value, str):
+            try:
+                validate_platform_url(value)
+            except SinkError as exc:
+                return f"{flag}: {exc}"
+        if not os.environ.get(env):
+            return f"{flag} needs {env} to be set"
+    return None
+
+
+def _send_to_platforms(args: argparse.Namespace, result: RunResult, json_path: Path) -> None:
+    if not (args.incident_io or args.pagerduty or args.komodor):
+        return
+    if result.dry_run:
+        print("platform sinks: dry run, nothing sent", file=sys.stderr)
+        return
+    requests: list[PlatformRequest] = []
+    if args.incident_io:
+        request = incident_io_request(result, args.incident_io, os.environ[INCIDENT_IO_TOKEN_ENV])
+        if request is not None:
+            requests.append(request)
+    if args.pagerduty:
+        requests.extend(
+            pagerduty_requests(
+                result, os.environ[PAGERDUTY_ROUTING_KEY_ENV], trigger=args.pagerduty_trigger
+            )
+        )
+    if args.komodor:
+        requests.append(komodor_request(result, args.komodor, os.environ[KOMODOR_API_KEY_ENV]))
+    for request in requests:
+        delivery = send(request)
+        result.platform_sinks.append(delivery)
+        if not delivery.delivered:
+            print(
+                f"{request.platform} {request.kind}: not delivered after "
+                f"{delivery.attempts} attempt(s)",
+                file=sys.stderr,
+            )
+    json_path.write_text(result.model_dump_json(indent=2, by_alias=True) + "\n", encoding="utf-8")
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     exp = _load(args.file)
     if exp is None:
@@ -226,6 +298,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
         if not secret:
             print(f"--sink needs {SINK_SECRET_ENV} to be set; nothing was run", file=sys.stderr)
             return EXIT_USAGE
+    platform_problem = _check_platforms(args)
+    if platform_problem:
+        print(f"{platform_problem}; nothing was run", file=sys.stderr)
+        return EXIT_USAGE
     approved_by: str | None = None
     if args.approved:
         try:
@@ -295,6 +371,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         )
         if not delivery.delivered:
             print(f"sink: not delivered after {delivery.attempts} attempt(s)", file=sys.stderr)
+    _send_to_platforms(args, result, json_path)
     code = EXIT_OK if _succeeded(result, args.expect) else EXIT_RUN_FAILED
     if result.restore is not None and result.restore.manual_actions:
         print("MANUAL RESTORE NEEDED: Tremor could not undo the fault. Run:", file=sys.stderr)
@@ -435,6 +512,43 @@ def _cmd_findings(args: argparse.Namespace) -> int:
 TRACKER_TOKEN_ENV = "GITHUB_TOKEN"  # noqa: S105 (env var name, not a secret)
 
 
+def _item_label(item_id: str) -> str:
+    return f"#{item_id}" if item_id.isdigit() else item_id
+
+
+def _build_tracker(args: argparse.Namespace) -> Tracker | None:
+    """The tracker named on the command line, or None after printing why not."""
+    if args.jira_project:
+        from tremor.jira import JIRA_EMAIL_ENV, JIRA_TOKEN_ENV, JiraTracker, load_extra_fields
+
+        if not args.jira_site:
+            print("--jira-project needs --jira-site", file=sys.stderr)
+            return None
+        email = os.environ.get(JIRA_EMAIL_ENV, "")
+        jira_token = os.environ.get(JIRA_TOKEN_ENV, "")
+        if not args.dry_run and not (email and jira_token):
+            print(
+                f"creating Jira items needs {JIRA_EMAIL_ENV} and {JIRA_TOKEN_ENV}; "
+                "nothing was sent",
+                file=sys.stderr,
+            )
+            return None
+        extra = load_extra_fields(Path(args.jira_fields)) if args.jira_fields else None
+        return JiraTracker(
+            args.jira_site,
+            args.jira_project,
+            email,
+            jira_token,
+            issue_type=args.jira_issue_type,
+            extra_fields=extra,
+        )
+    token = os.environ.get(TRACKER_TOKEN_ENV, "")
+    if not args.dry_run and not token:
+        print(f"creating items needs {TRACKER_TOKEN_ENV}; nothing was sent", file=sys.stderr)
+        return None
+    return GitHubTracker(args.repo, token)
+
+
 def _cmd_track(args: argparse.Namespace) -> int:
     path = Path(args.findings_dir) / FINDINGS_FILE
     try:
@@ -452,12 +566,10 @@ def _cmd_track(args: argparse.Namespace) -> int:
         except DraftError as exc:
             print(f"draft: {exc}", file=sys.stderr)
             return EXIT_USAGE
-    token = os.environ.get(TRACKER_TOKEN_ENV, "")
-    if not args.dry_run and not token:
-        print(f"creating items needs {TRACKER_TOKEN_ENV}; nothing was sent", file=sys.stderr)
-        return EXIT_USAGE
     try:
-        tracker = GitHubTracker(args.repo, token)
+        tracker = _build_tracker(args)
+        if tracker is None:
+            return EXIT_USAGE
         results = track_findings(findings, tracker, dry_run=args.dry_run, drafter=drafter)
     except TrackerError as exc:
         print(f"tracker: {exc}", file=sys.stderr)
@@ -468,9 +580,122 @@ def _cmd_track(args: argparse.Namespace) -> int:
         if r.dry_run:
             print(f"would create: {r.title} ({r.finding_id})")
         elif r.created and r.ref is not None:
-            print(f"created #{r.ref.id}: {r.title} ({r.finding_id})")
+            print(f"created {_item_label(r.ref.id)}: {r.title} ({r.finding_id})")
         elif r.ref is not None:
-            print(f"already tracked #{r.ref.id}: {r.title} ({r.finding_id})")
+            print(f"already tracked {_item_label(r.ref.id)}: {r.title} ({r.finding_id})")
+    return EXIT_OK
+
+
+#: Tests swap in recorded responses here. None means real HTTPS calls to GitHub.
+_tracker_transport: Transport | None = None
+
+
+def _load_findings(findings_dir: str) -> list[Finding] | None:
+    path = Path(findings_dir) / FINDINGS_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return [Finding.model_validate(f) for f in data["findings"]]
+    except (OSError, ValueError, KeyError) as exc:
+        print(
+            f"cannot read findings from {path}: {exc}; run tremor findings first", file=sys.stderr
+        )
+        return None
+
+
+def _reading_tracker(repo: str) -> GitHubTracker | None:
+    token = os.environ.get(TRACKER_TOKEN_ENV, "")
+    if not token:
+        print(f"reading item status needs {TRACKER_TOKEN_ENV}; nothing was sent", file=sys.stderr)
+        return None
+    try:
+        return GitHubTracker(repo, token, transport=_tracker_transport)
+    except TrackerError as exc:
+        print(f"tracker: {exc}", file=sys.stderr)
+        return None
+
+
+def _cmd_status(args: argparse.Namespace) -> int:
+    findings = _load_findings(args.findings_dir)
+    if findings is None:
+        return EXIT_USAGE
+    tracker = _reading_tracker(args.repo)
+    if tracker is None:
+        return EXIT_USAGE
+    try:
+        states = read_back(findings, tracker)
+        outcomes = last_outcomes(args.findings_dir)
+    except (TrackerError, VerificationError, ValueError) as exc:
+        print(f"tracker: {exc}", file=sys.stderr)
+        return EXIT_RUN_FAILED
+    checked_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    doc = status_document(states, checked_at, outcomes)
+    path = write_status(doc, args.findings_dir)
+    if args.json:
+        print(json.dumps(doc, indent=2))
+        return EXIT_OK
+    for item in doc["items"]:
+        where = f"#{item['itemId']}" if item["itemId"] else "not tracked"
+        status = item["status"] or "-"
+        verified = f"  ({item['verification']})" if item["verification"] else ""
+        print(f"{item['findingId']}  {where}  {status}{verified}")
+    print(f"{len(doc['items'])} findings checked: {path}")
+    return EXIT_OK
+
+
+def _load_run_record(target: str) -> dict[str, object] | None:
+    path = Path(target)
+    if path.is_dir():
+        path = path / "report.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"cannot read run record {path}: {exc}", file=sys.stderr)
+        return None
+    if not isinstance(data, dict):
+        print(f"{path} is not a run record", file=sys.stderr)
+        return None
+    data["_path"] = str(path.parent)
+    return data
+
+
+def _cmd_verify(args: argparse.Namespace) -> int:
+    record = _load_run_record(args.report)
+    findings = _load_findings(args.findings_dir)
+    if record is None or findings is None:
+        return EXIT_USAGE
+    tracker = _reading_tracker(args.repo)
+    if tracker is None:
+        return EXIT_USAGE
+    try:
+        results = verify_run(
+            record, findings, tracker, ledger_dir=args.findings_dir, dry_run=args.dry_run
+        )
+    except VerificationError as exc:
+        print(f"verify: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    except TrackerError as exc:
+        print(f"tracker: {exc}", file=sys.stderr)
+        return EXIT_RUN_FAILED
+    if args.json:
+        doc = [
+            {
+                "findingId": r.finding_id,
+                "itemId": r.ref.id if r.ref else None,
+                "itemUrl": r.ref.url if r.ref else None,
+                "outcome": r.outcome.value,
+                "reason": r.reason,
+                "dryRun": r.dry_run,
+            }
+            for r in results
+        ]
+        print(json.dumps({"results": doc}, indent=2))
+        return EXIT_OK
+    for r in results:
+        item = f" #{r.ref.id}" if r.ref else ""
+        prefix = "would have " if r.dry_run and r.outcome.value != "skipped" else ""
+        print(f"{prefix}{r.outcome.value}{item}: {r.finding_id} ({r.reason})")
+    if not results:
+        print("no findings for this experiment and context")
     return EXIT_OK
 
 
@@ -644,9 +869,24 @@ def _parser() -> argparse.ArgumentParser:
     findings.add_argument("--json", action="store_true", help="print the findings as JSON")
     findings.set_defaults(func=_cmd_findings)
 
-    track = sub.add_parser("track", help="create proposed items for findings on a GitHub repo")
+    track = sub.add_parser(
+        "track", help="create proposed items for findings on GitHub or Jira Cloud"
+    )
     track.add_argument("--findings-dir", default=DEFAULT_FINDINGS_DIR, help="default: %(default)s")
-    track.add_argument("--repo", required=True, help="owner/name of the repository for items")
+    target = track.add_mutually_exclusive_group(required=True)
+    target.add_argument("--repo", help="owner/name of the GitHub repository for items")
+    target.add_argument("--jira-project", metavar="KEY", help="Jira Cloud project key for items")
+    track.add_argument(
+        "--jira-site", metavar="URL", help="Jira Cloud site, such as https://example.atlassian.net"
+    )
+    track.add_argument(
+        "--jira-issue-type", default="Task", metavar="NAME", help="default: %(default)s"
+    )
+    track.add_argument(
+        "--jira-fields",
+        metavar="FILE",
+        help="JSON object of extra create fields, for required fields Tremor cannot fill",
+    )
     track.add_argument(
         "--dry-run", action="store_true", help="print what would be created; send nothing"
     )
@@ -657,6 +897,28 @@ def _parser() -> argparse.ArgumentParser:
         "draft JSON on stdout. Off unless given",
     )
     track.set_defaults(func=_cmd_track)
+
+    status = sub.add_parser("status", help="read back the board status of each finding's item")
+    status.add_argument("--findings-dir", default=DEFAULT_FINDINGS_DIR, help="default: %(default)s")
+    status.add_argument("--repo", required=True, help="owner/name of the repository for items")
+    status.add_argument("--json", action="store_true", help="print the status record as JSON")
+    status.set_defaults(func=_cmd_status)
+
+    verify = sub.add_parser(
+        "verify", help="report an approved run on the done items of the same experiment"
+    )
+    verify.add_argument("report", help="run directory, or its report.json")
+    verify.add_argument("--findings-dir", default=DEFAULT_FINDINGS_DIR, help="default: %(default)s")
+    verify.add_argument("--repo", required=True, help="owner/name of the repository for items")
+    verify.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="read status and say what would change; write nothing",
+    )
+    verify.add_argument("--json", action="store_true", help="print the results as JSON")
+    verify.set_defaults(func=_cmd_verify)
+
+    remediation_cli.add_parser(sub, DEFAULT_FINDINGS_DIR)
 
     fis = sub.add_parser(
         "fis", help="handle an AWS FIS state-change event by observing the matching experiment"
@@ -761,6 +1023,28 @@ def _parser() -> argparse.ArgumentParser:
         choices=["json", "cloudevents"],
         default="json",
         help="event format for --sink (default: %(default)s)",
+    )
+    run.add_argument(
+        "--incident-io",
+        metavar="URL",
+        help="send an alert event to this incident.io HTTP alert source: firing when the run "
+        f"is refuted or aborted, resolved when it holds. Needs {INCIDENT_IO_TOKEN_ENV}",
+    )
+    run.add_argument(
+        "--pagerduty",
+        action="store_true",
+        help=f"send a PagerDuty change event (never pages). Needs {PAGERDUTY_ROUTING_KEY_ENV}",
+    )
+    run.add_argument(
+        "--pagerduty-trigger",
+        action="store_true",
+        help="with --pagerduty, also trigger a PagerDuty alert when the run is refuted, "
+        "aborted or fails to restore. Off by default: planned experiments should not page",
+    )
+    run.add_argument(
+        "--komodor",
+        metavar="URL",
+        help=f"send a Komodor custom event to this endpoint. Needs {KOMODOR_API_KEY_ENV}",
     )
     run.set_defaults(func=_cmd_run)
     return parser

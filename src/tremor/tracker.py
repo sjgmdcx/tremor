@@ -16,7 +16,8 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Protocol
+from enum import Enum
+from typing import Any, Protocol
 from urllib.parse import quote
 
 from tremor.drafting import Draft, Drafter, DraftError
@@ -27,6 +28,19 @@ TREMOR_LABEL = "tremor"
 PROPOSED_LABEL = "proposed"
 
 Transport = Callable[[str, str, dict[str, str], bytes | None], tuple[int, bytes]]
+
+
+class ItemStatus(str, Enum):
+    """Where an item stands on its board, in the console's words.
+
+    ``accepted`` is a product decision on the board. It is not ``approved``, which
+    means a remediation diff approved in the console.
+    """
+
+    PROPOSED = "proposed"
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
+    DONE = "done"
 
 
 class TrackerError(RuntimeError):
@@ -54,7 +68,9 @@ class Tracker(Protocol):
 
     def create_item(self, finding: Finding, draft: Draft | None = None) -> ItemRef: ...
 
-    def read_status(self, ref: ItemRef) -> str: ...
+    def read_status(self, ref: ItemRef) -> str:
+        """Return one of the ``ItemStatus`` values."""
+        ...
 
     def comment(self, ref: ItemRef, text: str) -> None: ...
 
@@ -160,6 +176,35 @@ def _default_transport(
         raise TrackerError(f"could not reach GitHub: {exc}") from exc
 
 
+_REJECTED_REASONS = frozenset({"not_planned", "duplicate"})
+
+
+def _label_names(issue: dict[str, Any]) -> set[str]:
+    names: set[str] = set()
+    for label in issue.get("labels") or []:
+        name = label.get("name") if isinstance(label, dict) else label
+        if isinstance(name, str):
+            names.add(name)
+    return names
+
+
+def github_issue_status(issue: dict[str, Any]) -> ItemStatus:
+    """Map a GitHub issue to a board status.
+
+    Closed as not planned or duplicate is rejected. Any other close is done, since
+    GitHub records a close with no reason as completed. An open issue still labelled
+    ``proposed`` is waiting for a decision; once that label is removed it counts as
+    accepted. Reopened issues follow the same rule.
+    """
+    if issue.get("state") == "closed":
+        if issue.get("state_reason") in _REJECTED_REASONS:
+            return ItemStatus.REJECTED
+        return ItemStatus.DONE
+    if PROPOSED_LABEL in _label_names(issue):
+        return ItemStatus.PROPOSED
+    return ItemStatus.ACCEPTED
+
+
 class GitHubTracker:
     """Creates GitHub issues in one repository. Needs a token with issues write access."""
 
@@ -213,7 +258,7 @@ class GitHubTracker:
         issue = self._call("GET", self._issue_path(ref))
         if not isinstance(issue, dict):
             raise TrackerError("GitHub returned an unexpected issue body")
-        return str(issue["state"])
+        return github_issue_status(issue).value
 
     def comment(self, ref: ItemRef, text: str) -> None:
         self._call("POST", f"{self._issue_path(ref)}/comments", {"body": text})
