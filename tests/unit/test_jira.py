@@ -55,7 +55,10 @@ def test_description_is_an_adf_document() -> None:
 
 
 def test_adf_has_no_empty_text_nodes_and_only_known_node_types() -> None:
-    doc = adf_description(_finding(context="prod"), Draft("T", "Problem.", ["Try A", "Try B"]))
+    doc = adf_description(
+        _finding(context="prod"),
+        Draft(title="T", problem="Problem.", approaches=["Try A", "Try B"]),
+    )
     allowed = {"doc", "paragraph", "text", "bulletList", "listItem", "heading"}
 
     for node in _walk(doc):
@@ -74,7 +77,11 @@ def test_adf_carries_the_evidence_and_the_finding_id() -> None:
 
 
 def test_adf_draft_cannot_replace_the_evidence() -> None:
-    draft = Draft("Pods restart slowly", "Restore took longer than expected.", ["Add a replica"])
+    draft = Draft(
+        title="Pods restart slowly",
+        problem="Restore took longer than expected.",
+        approaches=["Add a replica"],
+    )
     text = adf_text(adf_description(_finding(), draft))
 
     assert "Restore took longer than expected." in text

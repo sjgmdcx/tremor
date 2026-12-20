@@ -37,7 +37,7 @@ from tremor.report import write_report
 from tremor.runner import RunResult, RunStatus, Verdict, handle_sigterm, run_experiment
 from tremor.schema import Experiment, ExperimentLoadError, load_experiment
 from tremor.sink import SINK_SECRET_ENV, SinkError, build_event, deliver, validate_sink_url
-from tremor.tracker import GitHubTracker, TrackerError, track_findings
+from tremor.tracker import GitHubTracker, Tracker, TrackerError, track_findings
 
 EXIT_OK = 0
 EXIT_RUN_FAILED = 1
@@ -301,6 +301,43 @@ def _cmd_findings(args: argparse.Namespace) -> int:
 TRACKER_TOKEN_ENV = "GITHUB_TOKEN"  # noqa: S105 (env var name, not a secret)
 
 
+def _item_label(item_id: str) -> str:
+    return f"#{item_id}" if item_id.isdigit() else item_id
+
+
+def _build_tracker(args: argparse.Namespace) -> Tracker | None:
+    """The tracker named on the command line, or None after printing why not."""
+    if args.jira_project:
+        from tremor.jira import JIRA_EMAIL_ENV, JIRA_TOKEN_ENV, JiraTracker, load_extra_fields
+
+        if not args.jira_site:
+            print("--jira-project needs --jira-site", file=sys.stderr)
+            return None
+        email = os.environ.get(JIRA_EMAIL_ENV, "")
+        jira_token = os.environ.get(JIRA_TOKEN_ENV, "")
+        if not args.dry_run and not (email and jira_token):
+            print(
+                f"creating Jira items needs {JIRA_EMAIL_ENV} and {JIRA_TOKEN_ENV}; "
+                "nothing was sent",
+                file=sys.stderr,
+            )
+            return None
+        extra = load_extra_fields(Path(args.jira_fields)) if args.jira_fields else None
+        return JiraTracker(
+            args.jira_site,
+            args.jira_project,
+            email,
+            jira_token,
+            issue_type=args.jira_issue_type,
+            extra_fields=extra,
+        )
+    token = os.environ.get(TRACKER_TOKEN_ENV, "")
+    if not args.dry_run and not token:
+        print(f"creating items needs {TRACKER_TOKEN_ENV}; nothing was sent", file=sys.stderr)
+        return None
+    return GitHubTracker(args.repo, token)
+
+
 def _cmd_track(args: argparse.Namespace) -> int:
     path = Path(args.findings_dir) / FINDINGS_FILE
     try:
@@ -318,12 +355,10 @@ def _cmd_track(args: argparse.Namespace) -> int:
         except DraftError as exc:
             print(f"draft: {exc}", file=sys.stderr)
             return EXIT_USAGE
-    token = os.environ.get(TRACKER_TOKEN_ENV, "")
-    if not args.dry_run and not token:
-        print(f"creating items needs {TRACKER_TOKEN_ENV}; nothing was sent", file=sys.stderr)
-        return EXIT_USAGE
     try:
-        tracker = GitHubTracker(args.repo, token)
+        tracker = _build_tracker(args)
+        if tracker is None:
+            return EXIT_USAGE
         results = track_findings(findings, tracker, dry_run=args.dry_run, drafter=drafter)
     except TrackerError as exc:
         print(f"tracker: {exc}", file=sys.stderr)
@@ -334,9 +369,9 @@ def _cmd_track(args: argparse.Namespace) -> int:
         if r.dry_run:
             print(f"would create: {r.title} ({r.finding_id})")
         elif r.created and r.ref is not None:
-            print(f"created #{r.ref.id}: {r.title} ({r.finding_id})")
+            print(f"created {_item_label(r.ref.id)}: {r.title} ({r.finding_id})")
         elif r.ref is not None:
-            print(f"already tracked #{r.ref.id}: {r.title} ({r.finding_id})")
+            print(f"already tracked {_item_label(r.ref.id)}: {r.title} ({r.finding_id})")
     return EXIT_OK
 
 
@@ -505,9 +540,24 @@ def _parser() -> argparse.ArgumentParser:
     findings.add_argument("--json", action="store_true", help="print the findings as JSON")
     findings.set_defaults(func=_cmd_findings)
 
-    track = sub.add_parser("track", help="create proposed items for findings on a GitHub repo")
+    track = sub.add_parser(
+        "track", help="create proposed items for findings on GitHub or Jira Cloud"
+    )
     track.add_argument("--findings-dir", default=DEFAULT_FINDINGS_DIR, help="default: %(default)s")
-    track.add_argument("--repo", required=True, help="owner/name of the repository for items")
+    target = track.add_mutually_exclusive_group(required=True)
+    target.add_argument("--repo", help="owner/name of the GitHub repository for items")
+    target.add_argument("--jira-project", metavar="KEY", help="Jira Cloud project key for items")
+    track.add_argument(
+        "--jira-site", metavar="URL", help="Jira Cloud site, such as https://example.atlassian.net"
+    )
+    track.add_argument(
+        "--jira-issue-type", default="Task", metavar="NAME", help="default: %(default)s"
+    )
+    track.add_argument(
+        "--jira-fields",
+        metavar="FILE",
+        help="JSON object of extra create fields, for required fields Tremor cannot fill",
+    )
     track.add_argument(
         "--dry-run", action="store_true", help="print what would be created; send nothing"
     )
