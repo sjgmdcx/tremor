@@ -15,6 +15,7 @@ from pydantic import ValidationError
 
 from tremor import __version__, github_runs_cli, mcp_http, mcp_server, remediation_cli
 from tremor.approval import (
+    Approval,
     ApprovalError,
     approval_path,
     file_hash,
@@ -32,6 +33,7 @@ from tremor.findings import (
     load_records,
     write_findings,
 )
+from tremor.lifecycle import LifecycleState, current_state, state_after_run
 from tremor.platforms import (
     INCIDENT_IO_TOKEN_ENV,
     KOMODOR_API_KEY_ENV,
@@ -316,6 +318,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         except ApprovalError as exc:
             print(f"not approved: {exc}", file=sys.stderr)
             return EXIT_USAGE
+    lifecycle_before = lifecycle_of(args.file, exp, args.approvals_dir, args.report_dir)
     context: str | None = args.context
     node_config: ToolConfig | None = None
     control_plane = is_control_plane_fault(exp)
@@ -344,9 +347,18 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
     report_out: list[Path] = []
 
+    def lifecycle_after(result: RunResult) -> LifecycleState:
+        return state_after_run(
+            lifecycle_before,
+            approved=approved_by is not None,
+            dry_run=result.dry_run,
+            verdict=result.verdict.value,
+        )
+
     def checkpoint(provisional: RunResult) -> None:
         # Control-plane faults: the record and its manual undo are on disk before the
         # fault starts, so a run killed outright still leaves evidence and steps.
+        provisional.lifecycle_state = lifecycle_after(provisional)
         json_path, _ = write_report(provisional, args.report_dir)
         report_out.append(json_path.parent)
 
@@ -365,6 +377,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             sleep=_sleep,
             clock=_clock,
         )
+    result.lifecycle_state = lifecycle_after(result)
     json_path, md_path = write_report(
         result, args.report_dir, out_dir=report_out[0] if report_out else None
     )
@@ -392,6 +405,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
                     "status": result.status.value,
                     "verdict": result.verdict.value,
                     "restoreOk": None if result.restore is None else result.restore.ok,
+                    "lifecycleState": result.lifecycle_state.value,
                     "abortReason": result.abort_reason,
                     "error": result.error,
                     "reportJson": str(json_path),
@@ -401,7 +415,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
             )
         )
         return code
-    print(f"{exp.metadata.name}: {result.status.value}, verdict {result.verdict.value}")
+    print(
+        f"{exp.metadata.name}: {result.status.value}, verdict {result.verdict.value}, "
+        f"lifecycle {result.lifecycle_state.value}"
+    )
     if result.abort_reason:
         print(f"  abort:   {result.abort_reason}")
     if result.error:
@@ -412,7 +429,30 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return code
 
 
-def build_plan(file: str, exp: Experiment, approvals_dir: str) -> dict[str, object]:
+def _read_approval_or_none(approvals_dir: str, name: str) -> Approval | None:
+    path = approval_path(approvals_dir, name)
+    if not path.exists():
+        return None
+    try:
+        return read_approval(path)
+    except ApprovalError:
+        return None
+
+
+def lifecycle_of(file: str, exp: Experiment, approvals_dir: str, report_dir: str) -> LifecycleState:
+    """The file's contract state from its hash, approval record and past run records."""
+    records, _ = load_records(report_dir)
+    return current_state(
+        exp.metadata.name,
+        file_hash(file),
+        _read_approval_or_none(approvals_dir, exp.metadata.name),
+        records,
+    )
+
+
+def build_plan(
+    file: str, exp: Experiment, approvals_dir: str, report_dir: str = DEFAULT_REPORT_DIR
+) -> dict[str, object]:
     br = exp.blast_radius
     hosts = sorted(exp.steady_state.allowed_hosts)
     plan: dict[str, object] = {
@@ -442,16 +482,12 @@ def build_plan(file: str, exp: Experiment, approvals_dir: str) -> dict[str, obje
         ],
         "approved": False,
         "approvedBy": None,
+        "lifecycleState": lifecycle_of(file, exp, approvals_dir, report_dir).value,
     }
-    path = approval_path(approvals_dir, exp.metadata.name)
-    if path.exists():
-        try:
-            record = read_approval(path)
-        except ApprovalError:
-            return plan
-        if record.file_hash == plan["fileHash"]:
-            plan["approved"] = True
-            plan["approvedBy"] = record.approved_by
+    record = _read_approval_or_none(approvals_dir, exp.metadata.name)
+    if record is not None and record.file_hash == plan["fileHash"]:
+        plan["approved"] = True
+        plan["approvedBy"] = record.approved_by
     return plan
 
 
@@ -459,7 +495,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     exp = _load(args.file)
     if exp is None:
         return EXIT_USAGE
-    plan = build_plan(args.file, exp, args.approvals_dir)
+    plan = build_plan(args.file, exp, args.approvals_dir, args.report_dir)
     if args.json:
         print(json.dumps(plan))
         return EXIT_OK
@@ -467,7 +503,8 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     print(
         f"{exp.metadata.name}: {_target_text(exp)} for {exp.duration_seconds}s\n"
         f"  probe hosts: {', '.join(sorted(exp.steady_state.allowed_hosts)) or 'none'}\n"
-        f"  file hash:   {plan['fileHash']}\n  status:      {state}"
+        f"  file hash:   {plan['fileHash']}\n  status:      {state}\n"
+        f"  lifecycle:   {plan['lifecycleState']}"
     )
     return EXIT_OK
 
@@ -491,6 +528,7 @@ def _cmd_approve(args: argparse.Namespace) -> int:
                     "experiment": record.experiment,
                     "fileHash": record.file_hash,
                     "approvedBy": record.approved_by,
+                    "lifecycleState": LifecycleState.REVIEW.value,
                     "path": str(path),
                 }
             )
@@ -937,6 +975,11 @@ def _parser() -> argparse.ArgumentParser:
     plan.add_argument("file")
     plan.add_argument("--json", action="store_true", help="print the plan as JSON")
     plan.add_argument("--approvals-dir", default=DEFAULT_APPROVALS_DIR, help="default: %(default)s")
+    plan.add_argument(
+        "--report-dir",
+        default=DEFAULT_REPORT_DIR,
+        help="where past run records are read to find the lifecycle state (default: %(default)s)",
+    )
     plan.set_defaults(func=_cmd_plan)
 
     schema = sub.add_parser("schema", help="print the JSON Schema of report.json")

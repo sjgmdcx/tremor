@@ -123,6 +123,11 @@ def render_markdown(result: RunResult) -> str:
         f"| Started | {result.started_at.isoformat()} |",
         f"| Finished | {result.finished_at.isoformat()} |",
         f"| Tremor | {result.tremor_version} |",
+        *(
+            [f"| Lifecycle | {result.lifecycle_state.value} |"]
+            if result.lifecycle_state is not None
+            else []
+        ),
         "",
         "## Fault",
         "",

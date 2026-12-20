@@ -40,6 +40,7 @@ from tremor.engines.base import (
     RestoreResult,
     TargetSnapshot,
 )
+from tremor.lifecycle import LifecycleState
 from tremor.platforms import PlatformDelivery
 from tremor.probes import ProbeEvaluator, ProbeOutcome, Prober
 from tremor.schema import Experiment, HttpProbe, PrometheusProbe
@@ -113,6 +114,8 @@ class RunResult(BaseModel):
     sink: SinkDelivery | None = level(PUBLIC, default=None)
     platform_sinks: list[PlatformDelivery] = level(PUBLIC, default_factory=list)
     blast_radius_enforced: bool = level(PUBLIC, default=True)
+    #: The experiment file's contract state after this run; see :mod:`tremor.lifecycle`.
+    lifecycle_state: LifecycleState | None = level(PUBLIC, default=None)
 
 
 class _Aborted(Exception):

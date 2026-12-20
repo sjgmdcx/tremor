@@ -182,9 +182,7 @@ def _fake_time(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli, "build_prober", lambda: FakeProber())
 
 
-def _plan_state(
-    file: Path, ap: Path, reports: Path, capsys: pytest.CaptureFixture[str]
-) -> str:
+def _plan_state(file: Path, ap: Path, reports: Path, capsys: pytest.CaptureFixture[str]) -> str:
     cli.main(["plan", str(file), "--json", "--approvals-dir", str(ap),
               "--report-dir", str(reports)])  # fmt: skip
     state: str = json.loads(capsys.readouterr().out)["lifecycleState"]
@@ -245,4 +243,3 @@ def test_cli_plan_text_shows_the_state(
     cli.main(["plan", str(experiment_file), "--approvals-dir", str(tmp_path / "ap"),
               "--report-dir", str(tmp_path / "r")])  # fmt: skip
     assert "lifecycle:   draft" in capsys.readouterr().out
-
