@@ -68,20 +68,7 @@ def build_event(result: RunResult, fmt: str = "json") -> bytes:
     """Return the sanitised event as bytes, in the requested format."""
     if fmt not in FORMATS:
         raise SinkError(f"unknown sink format: {fmt}")
-    event: dict[str, Any] = {
-        "schemaVersion": result.schema_version,
-        "experiment": result.experiment.metadata.name,
-        "engine": result.engine,
-        "expect": result.expect,
-        "status": result.status.value,
-        "verdict": result.verdict.value,
-        "symptoms": [s.value for s in result.symptoms],
-        "dryRun": result.dry_run,
-        "startedAt": _iso(result.started_at),
-        "finishedAt": _iso(result.finished_at),
-        "fileHash": result.file_hash,
-        "approvedBy": result.approved_by,
-    }
+    event = event_fields(result)
     if fmt == "cloudevents":
         envelope = {
             "specversion": "1.0",
@@ -95,6 +82,24 @@ def build_event(result: RunResult, fmt: str = "json") -> bytes:
         }
         return json.dumps(envelope, sort_keys=True).encode("utf-8")
     return json.dumps(event, sort_keys=True).encode("utf-8")
+
+
+def event_fields(result: RunResult) -> dict[str, Any]:
+    """The sanitised fields every sink may send. Only public fields of the run record."""
+    return {
+        "schemaVersion": result.schema_version,
+        "experiment": result.experiment.metadata.name,
+        "engine": result.engine,
+        "expect": result.expect,
+        "status": result.status.value,
+        "verdict": result.verdict.value,
+        "symptoms": [s.value for s in result.symptoms],
+        "dryRun": result.dry_run,
+        "startedAt": _iso(result.started_at),
+        "finishedAt": _iso(result.finished_at),
+        "fileHash": result.file_hash,
+        "approvedBy": result.approved_by,
+    }
 
 
 def _iso(value: datetime) -> str:
@@ -143,22 +148,33 @@ def deliver(
         SINK_SIGNATURE_HEADER: sign(body, secret),
         "User-Agent": "tremor",
     }
+    attempts, delivered, status = post_with_retries(url, body, headers, post=send, sleep=sleep)
+    return SinkDelivery(format=fmt, attempts=attempts, delivered=delivered, http_status=status)
+
+
+def post_with_retries(
+    url: str,
+    body: bytes,
+    headers: dict[str, str],
+    *,
+    post: PostFn,
+    sleep: Callable[[float], None] = time.sleep,
+) -> tuple[int, bool, int | None]:
+    """POST with the sink retry policy. Returns attempts, delivered and the last status."""
     attempts = 0
     status: int | None = None
     for attempt in range(1, MAX_ATTEMPTS + 1):
         attempts = attempt
         try:
-            status = send(url, body, headers, TIMEOUT_SECONDS)
+            status = post(url, body, headers, TIMEOUT_SECONDS)
         except OSError:
             status = None
             retryable = True
         else:
             if 200 <= status < 300:
-                return SinkDelivery(
-                    format=fmt, attempts=attempts, delivered=True, http_status=status
-                )
+                return attempts, True, status
             retryable = status == 429 or status >= 500
         if not retryable or attempt == MAX_ATTEMPTS:
             break
         sleep(BACKOFF_SECONDS[attempt - 1])
-    return SinkDelivery(format=fmt, attempts=attempts, delivered=False, http_status=status)
+    return attempts, False, status

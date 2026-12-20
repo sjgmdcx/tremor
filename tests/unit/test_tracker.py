@@ -142,16 +142,14 @@ def test_dry_run_makes_no_requests(github: FakeGitHub) -> None:
     assert results[0].dry_run is True
 
 
-def test_read_status_reports_open_then_closed(
-    gh_tracker: GitHubTracker, github: FakeGitHub
-) -> None:
+def test_read_status_reports_board_words(gh_tracker: GitHubTracker, github: FakeGitHub) -> None:
     (result,) = track_findings([_finding()], gh_tracker)
     ref = result.ref
     assert ref is not None
 
-    assert gh_tracker.read_status(ref) == "open"
+    assert gh_tracker.read_status(ref) == "proposed"
     github.issues[int(ref.id)]["state"] = "closed"
-    assert gh_tracker.read_status(ref) == "closed"
+    assert gh_tracker.read_status(ref) == "done"
 
 
 def test_comment_and_reopen(gh_tracker: GitHubTracker, github: FakeGitHub) -> None:
