@@ -190,15 +190,64 @@ Each finding has an id built from the experiment, the context and the kind, so t
 
 The event has the experiment name, engine, verdict, status, symptoms, dry-run flag, times, file hash and approver. It leaves out the kubeconfig context, probe URLs and details, abort and halt notes, and error text. Delivery retries connection errors, 429 and 5xx up to three attempts in total, with a one-second and then two-second wait. It does not follow redirects. The outcome is written to the report as `sink`. A failed delivery prints a warning and does not change the run's exit code.
 
+## Platform sinks
+
+`tremor run` can also tell incident.io, PagerDuty and Komodor how a run went. Each one is off unless you pass its option, takes its credential from an environment variable only, and refuses to start the run if that variable is missing. They send the same sanitised fields as the webhook sink plus the blast-radius namespace, never the whole `report.json`. The kubeconfig context is used only inside a hashed deduplication key. Dry runs send nothing. Each send is recorded in the report under `platformSinks`, without URLs or credentials, and a failed send prints a warning without changing the exit code. Retries follow the webhook sink.
+
+A run needs attention when it is refuted, aborted, or its restore failed.
+
+| Option | Credential | What is sent |
+| --- | --- | --- |
+| `--incident-io URL` | `TREMOR_INCIDENT_IO_TOKEN` (sent as a Bearer token) | An alert event to your HTTP alert source: `firing` when the run needs attention, `resolved` with the same key when the experiment next holds, nothing for other runs. Whether it pages anyone is set by your alert routes. |
+| `--pagerduty` | `TREMOR_PAGERDUTY_ROUTING_KEY` (Events API v2 integration key) | A change event for every run. Change events never page. |
+| `--pagerduty-trigger` | as above | Also triggers an alert when the run needs attention: `critical` if the restore failed, otherwise `error`. Off by default, because a planned experiment should not page anyone. |
+| `--komodor URL` | `TREMOR_KOMODOR_API_KEY` (sent as `x-api-key`) | A custom event scoped to the blast-radius namespace, severity `info`, `warning` (refuted) or `error` (aborted or restore failed). |
+
+Put the credential in its variable, not in the URL: a URL with a `token` or key query parameter is refused. The incident.io URL is the one shown on your alert source's setup page. Komodor's documentation does not publish the custom events endpoint URL, so pass the one Komodor gives your account. Komodor custom events need a paid or trial plan. PagerDuty's EU region and incident.io alert attributes beyond `metadata` are not handled yet.
+
 ## Trackers
 
 `tremor track --repo owner/name` creates one GitHub issue for each finding in `tremor-findings/findings.json`. Each issue is labelled `tremor` and `proposed` and says what Tremor observed, with no guess at the cause. Set `GITHUB_TOKEN` to a token with issues write access. Use `--dry-run` to see what would be created without sending anything, and no token is needed for that.
 
-Each item carries a hidden marker with the finding id. Before creating an item, `track` searches for that marker and skips the finding if an item already exists. GitHub search lags by a few seconds to minutes, so two runs close together can still create a duplicate. Items are not closed or changed by Tremor.
+Each item carries a hidden marker with the finding id. Before creating an item, `track` searches for that marker and skips the finding if an item already exists. GitHub search lags by a few seconds to minutes, so two runs close together can still create a duplicate. Closed items are found too, so a finding the team rejected is never proposed again. Tremor never closes an item. The only changes it makes are the verification comments and reopens described below.
 
 Drafting is optional. `tremor track --draft-command CMD` runs your own command once per finding: finding JSON goes in on stdin and a draft comes out on stdout, as `{"title", "problem", "approaches"}`. Tremor runs it without a shell and does not name any provider. Drafts are checked against a strict schema. If the command fails, times out or returns something invalid, the item is created from Tremor's template and the reason is printed. The evidence block (counts, dates, report path) is always written by Tremor, never by the draft.
 
-Not in this version: placing items on a GitHub Project in a "Proposed" column, and any other tracker such as Jira.
+### Jira Cloud
+
+`tremor track --jira-site https://example.atlassian.net --jira-project OPS` creates Jira Cloud issues instead, through the REST API v3. Set `JIRA_EMAIL` and `JIRA_API_TOKEN` to an Atlassian account email and a classic API token. They are sent as Basic auth and read only from the environment. `--dry-run` needs neither. `--repo` and `--jira-project` cannot be used together.
+
+Issues are created as `--jira-issue-type` (default `Task`), with the summary from the same template as GitHub and the description in Atlassian Document Format. They carry the labels `tremor`, `proposed` and `tremor-<finding id>`. Jira rich text has no hidden comments, so the finding label is the dedupe key: `track` runs a JQL search for it in the project before creating anything. The finding id is also written at the end of the description. Jira search can lag behind a create, so as with GitHub, two runs close together can still make a duplicate.
+
+Before the first create, Tremor reads the create metadata for the project and issue type. It stops with the field names if the create screen has no labels or description field, or if a required field has no default and Tremor does not fill it. Give such fields in a JSON file with `--jira-fields FILE`, as Jira expects them, for example `{"customfield_10050": {"value": "Platform"}}`. Fields not on the create screen, and Tremor's own fields, are refused.
+
+Status is read back in the same words as GitHub. A to-do issue still labelled `proposed` is `proposed`. A to-do issue without that label, or any issue in progress, is `accepted`. A done issue resolved as won't do, won't fix, duplicate, declined or cannot reproduce is `rejected`, and any other done issue is `done`. Resolution names can be changed per site, so other declining names count as done. `tremor status` and `tremor verify` still take `--repo` only, so this mapping is available to code using the tracker, not yet from the command line. Reopening picks the first transition out of done into a to-do status, then into an in-progress one, and fails if the workflow offers neither. Requests do not follow redirects, so credentials are never sent to another host.
+
+Not supported yet: scoped API tokens, which go through `api.atlassian.com` with a cloud id, OAuth apps, and Jira Data Center.
+
+### Status read-back and verification
+
+`tremor status --repo owner/name` reads the board status of each finding's item and writes `tremor-findings/tracker-status.json` (`schemaVersion` 1, camelCase), or prints it with `--json`. It makes no changes. Statuses use the console's words:
+
+| Status | GitHub issue |
+| --- | --- |
+| `proposed` | Open and still labelled `proposed` |
+| `accepted` | Open with the `proposed` label removed. A board decision, not a console approval |
+| `rejected` | Closed as not planned or as a duplicate |
+| `done` | Closed as completed, or closed with no reason recorded (older issues) |
+
+`tremor verify RUN_DIR --repo owner/name` takes a finished run and reports it on the done items of the same experiment and context. Only an approved run counts (`tremor run --approved`), and only a `held` or `refuted` verdict. Dry runs and inconclusive runs are refused. Tremor does not start the run itself.
+
+- A finding recurs when the run is refuted (for `refuted` and `repeated_refutation` findings) or when the run shows that finding's symptom tag (for `abort_tripped`, `restore_slow`, `restore_failed` and `single_replica`). A recurring finding on a done item reopens it, with a comment giving the new evidence.
+- A held run in which the finding does not recur adds a verified comment to the done item, which stays closed.
+- A refuted run in which a symptom-based finding's own tag was not seen says nothing about it, so its item is left alone.
+- Items that are proposed, accepted or rejected are never changed. A rejected item stays closed whatever later runs show.
+
+Comments carry only the verdict, start time, approver, file hash, symptom tags and report path, never probe detail, abort reasons or URLs. Each outcome is recorded in `tremor-findings/verifications.json`, so the same run is never reported twice and an already verified finding is not verified again until a later run reopens it. `--dry-run` reads status and prints what would change, without commenting, reopening or recording. Both commands need `GITHUB_TOKEN`; `verify` needs issues write access.
+
+Not built: a finding whose severity rises is not re-proposed after a rejection, because findings have no severity yet. Unit tests use recorded GitHub responses only and make no live calls.
+
+Not in this version: placing items on a GitHub Project in a "Proposed" column.
 
 ## The findings loop
 
@@ -213,17 +262,57 @@ Built:
 - Experiment runs write `report.json` and `report.md`, with no internal fields exposed to later steps.
 - `tremor findings` derives findings from reports, with stable ids.
 - `tremor run --sink` posts a signed event to a webhook, in JSON or CloudEvents.
+- `tremor run --incident-io`, `--pagerduty` and `--komodor` send sanitised events to those platforms. PagerDuty gets change events, and alerts only with `--pagerduty-trigger`.
 - `tremor track --repo` creates one GitHub issue per finding, deduplicated by a hidden marker. Drafting from an optional command is supported, and the evidence block is always written by Tremor.
+- `tremor track --jira-project` does the same on Jira Cloud, deduplicated by a finding label, with required fields checked against the create metadata.
+- `tremor status` reads item status back, and `tremor verify` comments on done items when an approved run holds and reopens them when the finding recurs. Rejected findings are never proposed again.
 - `tremor mcp` exposes read tools, and a gated run tool that needs a single-use confirmation.
-
-Planned, not built:
-
-- Jira as a tracker, using the same contract as GitHub.
-- Status read-back, so a closed item reopens its finding when the verification run is refuted.
-- Platform sinks for incident.io, PagerDuty change events, and Komodor.
-- Remediation proposals as draft pull requests in the workload repository, which never merge. Two approvals are required: one in the console, and one in code review.
+- `tremor remediate` turns a finding into a proposed diff for the workload's repository, needs a sign-off from someone other than its author, and opens it as a draft pull request. It never merges. See [Remediation proposals and draft PRs](#remediation-proposals-and-draft-prs).
 
 The verification step matters most. A fix is only accepted when the same experiment is held again, not when someone closes the issue.
+
+## Remediation proposals and draft PRs
+
+`tremor remediate` turns a finding into a proposed change in the workload's own repository and, once a second person signs it off, opens it there as a draft pull request. It is off unless `TREMOR_REMEDIATION=1` is set. `list`, `show` and `schema` only read records and work either way. This is what the console's remediation mode calls, and every command that returns a record takes `--json`.
+
+A run shows symptoms, not causes. Tremor saw a single replica or a slow restore. It cannot see why. So a proposal is a suggestion for the team that owns the workload, and the fix lives in that team's repository, not in Tremor's.
+
+```sh
+export TREMOR_REMEDIATION=1
+tremor remediate propose --finding f-1a2b3c4d5e6f --repo acme/checkout \
+  --file deploy/checkout.yaml --source-dir ../checkout --by dana
+tremor remediate show p-0123456789ab          # the diff, the finding, who wrote it
+tremor remediate approve p-0123456789ab --by sam
+TREMOR_REMEDIATION_TOKEN=... tremor remediate open-pr p-0123456789ab
+tremor remediate status p-0123456789ab        # PR state, and whether it still matches
+```
+
+A proposal is a record in `tremor-proposals/<id>.json`, with a published [JSON Schema](schemas/proposal.schema.json). It holds the finding, the target repository and base branch, a unified diff, the Git blob id of each file before and after, the authors, and the title and problem text. Its content hash covers all of these.
+
+Where the diff comes from:
+
+- **Templates** for known, mechanical patterns. `replicas` changes an explicit `replicas: 1` to 2 (or `--replicas N`, up to 10) in a file holding exactly one Deployment or StatefulSet, and is the default for a `single_replica` finding. `pdb` adds a PodDisruptionBudget beside the manifest. A PDB covers drains and evictions, not a direct pod delete, so it will not change the result of a pod-delete experiment by itself. Other finding kinds have no default template.
+- **Your own agent**, through the same contract as `--draft-command`: `--fix-command CMD` gets the finding (without report paths), the repository name and the files you named as JSON on stdin, and returns `{"title", "problem", "patch"}` on stdout. Tremor runs it without a shell and names no provider. The patch may change only the files it was given and add files only in the same directories. A file holding a Kubernetes `Secret` is never sent. If the command fails or returns something invalid, `propose` fails with the reason. It does not fall back to a template.
+
+The two gates:
+
+1. **Sign-off in Tremor.** `approve --by NAME` records a named approver against the content hash. The approver must not be an author. Authors are whoever proposed the change and anyone who edited the diff with `edit`. Editing clears the approval. Approval is checked by recomputing the hash, so a record changed by hand stops counting as approved. `reject --by NAME --reason TEXT` is final for that proposal.
+2. **Review in the workload's repository.** The pull request is always a draft. Its review and CI happen there. Tremor has no merge call.
+
+What `open-pr` checks, in order. It refuses before any request if the approval does not match, the proposal was rejected, or it already has a pull request. It refuses if an open pull request already carries the same finding. It reads each file on the base branch and blocks if any blob id differs from what the approver saw. It applies the approved diff, commits it to `tremor/remediate-<id>`, then reads the branch diff back from GitHub. If the changed files or their blob ids differ from the approved result in any way, it deletes the branch and opens nothing. If the repository will not accept a draft pull request, it deletes the branch and opens nothing. A blocked attempt is written to the proposal as `lastError`.
+
+The pull request body keeps the proposed text separate from the evidence, which Tremor writes from the finding. It names the approver, the content hash and the experiment to run again to verify the fix. Hidden comment markers in proposed text are made inert, so they cannot fake a finding or proposal marker. `status` reports whether the pull request is open, draft or merged, and warns if its files no longer match the approved diff, for example after someone pushed to the branch.
+
+Credentials come only from `TREMOR_REMEDIATION_TOKEN`. Use a fine-grained token for the one workload repository, with contents and pull requests write access. Requests go only to `api.github.com` and redirects are refused, so the token is not sent anywhere else.
+
+What this does not guarantee:
+
+- Names are records of a claim, not authentication, as for experiment approvals. Anyone who can write to `tremor-proposals/` can write a new approval. Keep proposals in a repository where changes need review, such as a protected branch.
+- The diff check compares file paths and contents. It does not check file modes, so a change to an executable file would also make it non-executable. Workload manifests are normally not executable.
+- The duplicate check uses GitHub search, which can lag by a few seconds to minutes.
+- The secret check only recognises Kubernetes `Secret` manifests. Only name files you would show a reviewer.
+- Changes under `.git/` and `.github/` are refused, as are deletes, renames, binary changes and any path that leaves the repository.
+- Only GitHub is supported. Running the verification experiment after merge is a separate, existing step: `tremor run --approved`.
 
 ## MCP server (read tools)
 

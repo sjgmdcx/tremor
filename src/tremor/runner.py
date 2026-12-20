@@ -40,6 +40,7 @@ from tremor.engines.base import (
     RestoreResult,
     TargetSnapshot,
 )
+from tremor.platforms import PlatformDelivery
 from tremor.probes import ProbeEvaluator, ProbeOutcome, Prober
 from tremor.schema import Experiment, HttpProbe, PrometheusProbe
 from tremor.sensitivity import CONDITIONAL, INTERNAL, PUBLIC, level
@@ -110,6 +111,7 @@ class RunResult(BaseModel):
     restore: RestoreResult | None = level(PUBLIC, default=None)
     error: str | None = level(INTERNAL, default=None)
     sink: SinkDelivery | None = level(PUBLIC, default=None)
+    platform_sinks: list[PlatformDelivery] = level(PUBLIC, default_factory=list)
     blast_radius_enforced: bool = level(PUBLIC, default=True)
 
 
