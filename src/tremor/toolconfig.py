@@ -10,6 +10,9 @@ the experiment. It lives at ``$TREMOR_CONFIG`` or ``~/.config/tremor/config.yaml
     protectedNamespaces: [monitoring]  # added to kube-system, kube-public, kube-node-lease
     nodeFaults:
       maxNodes: 1                      # operator cap on nodes per run, 1 to 3
+    controlPlaneFaults:                # off unless enabled here
+      enabled: false
+      maxDurationSeconds: 120          # 10 to 600
     chaosd:                            # only needed for host-stress faults
       port: 31768
       caFile: /etc/tremor/chaosd-ca.pem
@@ -34,7 +37,12 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from pydantic.alias_generators import to_camel
 
-from tremor.schema import MAX_NODES_CEILING, PROTECTED_NAMESPACES
+from tremor.schema import (
+    MAX_CONTROL_PLANE_DURATION_SECONDS,
+    MAX_NODES_CEILING,
+    PROTECTED_NAMESPACES,
+    Experiment,
+)
 
 CONFIG_ENV = "TREMOR_CONFIG"
 __all__ = ["CONFIG_ENV", "MAX_NODES_CEILING"]
@@ -52,6 +60,17 @@ class _Model(BaseModel):
     model_config = ConfigDict(
         alias_generator=to_camel, populate_by_name=True, extra="forbid", frozen=True
     )
+
+
+class ControlPlaneNotAllowedError(Exception):
+    """The tool config does not allow this control-plane fault."""
+
+
+class ControlPlaneFaultConfig(_Model):
+    """Control-plane faults are refused unless an operator turns them on here."""
+
+    enabled: bool = False
+    max_duration_seconds: int = Field(default=120, ge=10, le=MAX_CONTROL_PLANE_DURATION_SECONDS)
 
 
 class NodeFaultConfig(_Model):
@@ -75,6 +94,7 @@ class ToolConfig(_Model):
     allowed_contexts: list[str] = Field(default_factory=list)
     protected_namespaces: list[str] = Field(default_factory=list)
     node_faults: NodeFaultConfig = Field(default_factory=NodeFaultConfig)
+    control_plane_faults: ControlPlaneFaultConfig = Field(default_factory=ControlPlaneFaultConfig)
     chaosd: ChaosdConfig | None = None
 
     @field_validator("allowed_contexts")
@@ -132,6 +152,21 @@ def check_context_allowed(context: str | None, config: ToolConfig) -> None:
         raise ContextNotAllowedError(
             f"context {context!r} is not on the allowlist in Tremor's tool config "
             f"({default_config_path()}); add it to allowedContexts to allow it"
+        )
+
+
+def check_control_plane_allowed(experiment: Experiment, config: ToolConfig) -> None:
+    """Raise :class:`ControlPlaneNotAllowedError` unless the tool config opts in."""
+    cp = config.control_plane_faults
+    if not cp.enabled:
+        raise ControlPlaneNotAllowedError(
+            "control-plane faults are off; set controlPlaneFaults.enabled: true in Tremor's "
+            f"tool config ({default_config_path()}) to allow them"
+        )
+    if experiment.duration_seconds > cp.max_duration_seconds:
+        raise ControlPlaneNotAllowedError(
+            f"duration {experiment.duration_seconds}s is over the tool config's "
+            f"controlPlaneFaults.maxDurationSeconds={cp.max_duration_seconds}"
         )
 
 
