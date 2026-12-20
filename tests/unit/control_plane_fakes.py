@@ -42,6 +42,8 @@ class FakeNodeShell:
     #: Number of move calls that fail before moves succeed. -1 fails forever.
     move_failures: int = 0
     fail_backstop: bool = False
+    #: Every change, in order, as "move" or "backstop".
+    log: list[str] = field(default_factory=list)
 
     @classmethod
     def kind(cls, node: str = "tremor-control-plane", cluster: str = "tremor") -> FakeNodeShell:
@@ -80,6 +82,7 @@ class FakeNodeShell:
         fs.discard(src)
         fs.add(dst)
         self.moves.append((container, src, dst))
+        self.log.append("move")
         return True
 
     def start_backstop(self, container: str, delay_seconds: int, src: str, dst: str) -> None:
@@ -87,6 +90,7 @@ class FakeNodeShell:
             raise EngineError("docker exec -d failed")
         self._fs(container)
         self.backstops.append((container, delay_seconds, src, dst))
+        self.log.append("backstop")
 
     def fire_backstops(self) -> None:
         """What the detached timers do once their delay passes, even if Tremor is dead."""
