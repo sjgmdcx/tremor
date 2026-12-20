@@ -1,0 +1,14 @@
+{
+  "url": "https://api.github.com/repos/o/r/issues/7",
+  "html_url": "https://github.com/o/r/issues/7",
+  "number": 7,
+  "state": "open",
+  "state_reason": null,
+  "title": "[Tremor] refuted in demo",
+  "body": "Tremor observed `refuted` in `demo`.\n\n<!-- tremor-finding: f-demo-refuted -->",
+  "labels": [
+    {"id": 1, "name": "tremor", "color": "ededed", "default": false},
+    {"id": 2, "name": "proposed", "color": "ededed", "default": false}
+  ],
+  "closed_at": null
+}
