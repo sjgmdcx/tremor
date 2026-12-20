@@ -35,13 +35,22 @@ from tremor.findings import (
 from tremor.probes import ProbeEvaluator, Prober
 from tremor.report import write_report
 from tremor.runner import RunResult, RunStatus, Verdict, handle_sigterm, run_experiment
-from tremor.schema import Experiment, ExperimentLoadError, is_node_fault, load_experiment
+from tremor.schema import (
+    ControlPlaneStopFault,
+    Experiment,
+    ExperimentLoadError,
+    is_control_plane_fault,
+    is_node_fault,
+    load_experiment,
+)
 from tremor.sink import SINK_SECRET_ENV, SinkError, build_event, deliver, validate_sink_url
 from tremor.toolconfig import (
     ContextNotAllowedError,
+    ControlPlaneNotAllowedError,
     ToolConfig,
     ToolConfigError,
     check_context_allowed,
+    check_control_plane_allowed,
     effective_allowlist,
     load_tool_config,
 )
@@ -86,6 +95,13 @@ def build_node_engine(context: str | None, exp: Experiment, config: ToolConfig) 
     return NodeEngine.from_kubeconfig(context, tool_config=config, vm_adapter=vm, chaosd=chaosd)
 
 
+def build_control_plane_engine(context: str | None, exp: Experiment, config: ToolConfig) -> Engine:
+    """The engine for control-plane faults on kind, restoring through docker exec."""
+    from tremor.engines.control_plane import ControlPlaneEngine
+
+    return ControlPlaneEngine.from_kubeconfig(context, tool_config=config)
+
+
 def current_context() -> str | None:
     """The kubeconfig's current context name, or None if it cannot be read."""
     try:
@@ -98,11 +114,18 @@ def current_context() -> str | None:
     return str(name) if name else None
 
 
-def _node_preflight(args: argparse.Namespace) -> tuple[ToolConfig, str] | None:
-    """Check the shared allowlist for a node fault. Print why and return None on refusal."""
+def _node_preflight(
+    args: argparse.Namespace, exp: Experiment | None = None
+) -> tuple[ToolConfig, str] | None:
+    """Check the shared allowlist for a node or control-plane fault.
+
+    Control-plane faults must also be switched on in the tool config and fit its
+    duration cap. Print why and return None on refusal.
+    """
+    kind = "control-plane faults" if exp is not None else "node faults"
     if args.engine != "kubernetes":
         print(
-            f"node faults run on the kubernetes engine only, not {args.engine!r}; nothing was run",
+            f"{kind} run on the kubernetes engine only, not {args.engine!r}; nothing was run",
             file=sys.stderr,
         )
         return None
@@ -111,6 +134,12 @@ def _node_preflight(args: argparse.Namespace) -> tuple[ToolConfig, str] | None:
     except ToolConfigError as exc:
         print(f"tool config: {exc}", file=sys.stderr)
         return None
+    if exp is not None:
+        try:
+            check_control_plane_allowed(exp, config)
+        except ControlPlaneNotAllowedError as exc:
+            print(f"refused: {exc}; nothing was run", file=sys.stderr)
+            return None
     context = args.context or current_context()
     try:
         check_context_allowed(context, config)
@@ -157,6 +186,12 @@ def _cmd_validate(args: argparse.Namespace) -> int:
 
 def _target_text(exp: Experiment) -> str:
     br = exp.blast_radius
+    if isinstance(exp.fault, ControlPlaneStopFault):
+        return (
+            f"{exp.fault.type} of {exp.fault.component} on "
+            f"{exp.fault.node or 'the kind control-plane node'}, watching pods matching "
+            f"{br.label_selector!r} in namespace {br.namespace!r}"
+        )
     if exp.nodes is not None:
         return (
             f"{exp.fault.type} on node(s) {', '.join(exp.nodes.names)}, watching pods matching "
@@ -200,8 +235,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
             return EXIT_USAGE
     context: str | None = args.context
     node_config: ToolConfig | None = None
-    if is_node_fault(exp):
-        preflight = _node_preflight(args)
+    control_plane = is_control_plane_fault(exp)
+    if is_node_fault(exp) or control_plane:
+        preflight = _node_preflight(args, exp if control_plane else None)
         if preflight is None:
             return EXIT_USAGE
         node_config, context = preflight
@@ -213,13 +249,23 @@ def _cmd_run(args: argparse.Namespace) -> int:
             print("cancelled", file=sys.stderr)
             return EXIT_USAGE
     try:
-        if node_config is not None:
+        if node_config is not None and control_plane:
+            engine = build_control_plane_engine(context, exp, node_config)
+        elif node_config is not None:
             engine = build_node_engine(context, exp, node_config)
         else:
             engine = build_engine(args.context, args.engine)
     except EngineError as exc:
         print(f"engine error: {exc}", file=sys.stderr)
         return EXIT_RUN_FAILED
+
+    report_out: list[Path] = []
+
+    def checkpoint(provisional: RunResult) -> None:
+        # Control-plane faults: the record and its manual undo are on disk before the
+        # fault starts, so a run killed outright still leaves evidence and steps.
+        json_path, _ = write_report(provisional, args.report_dir)
+        report_out.append(json_path.parent)
 
     with handle_sigterm():
         result = run_experiment(
@@ -232,10 +278,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
             started_by=args.started_by or os.environ.get("TREMOR_STARTED_BY") or None,
             file_hash=file_hash(args.file),
             approved_by=approved_by,
+            checkpoint=checkpoint if control_plane else None,
             sleep=_sleep,
             clock=_clock,
         )
-    json_path, md_path = write_report(result, args.report_dir)
+    json_path, md_path = write_report(
+        result, args.report_dir, out_dir=report_out[0] if report_out else None
+    )
     if args.sink and secret:
         delivery = deliver(
             args.sink, build_event(result, args.sink_format), secret, args.sink_format
@@ -295,6 +344,11 @@ def build_plan(file: str, exp: Experiment, approvals_dir: str) -> dict[str, obje
             "maxPods": br.max_pods,
         },
         "nodes": list(exp.nodes.names) if exp.nodes is not None else [],
+        **(
+            {"controlPlane": {"component": exp.fault.component, "node": exp.fault.node}}
+            if isinstance(exp.fault, ControlPlaneStopFault)
+            else {}
+        ),
         "durationSeconds": exp.duration_seconds,
         "probes": [{"name": p.name, "type": p.type, "url": p.url} for p in exp.steady_state.probes],
         "probeHosts": hosts,

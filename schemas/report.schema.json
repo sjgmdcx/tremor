@@ -50,6 +50,45 @@
       "title": "BlastRadius",
       "type": "object"
     },
+    "ControlPlaneStopFault": {
+      "additionalProperties": false,
+      "description": "Stop one control-plane component on a kind cluster, then start it again.\n\nOnly the scheduler and controller manager can be stopped. The API server and etcd\nare refused because the runner needs them to watch the run and confirm restore.",
+      "properties": {
+        "type": {
+          "const": "control-plane-stop",
+          "title": "Type",
+          "type": "string"
+        },
+        "component": {
+          "enum": [
+            "kube-scheduler",
+            "kube-controller-manager"
+          ],
+          "title": "Component",
+          "type": "string"
+        },
+        "node": {
+          "anyOf": [
+            {
+              "maxLength": 253,
+              "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Node"
+        }
+      },
+      "required": [
+        "type",
+        "component"
+      ],
+      "title": "ControlPlaneStopFault",
+      "type": "object"
+    },
     "Experiment": {
       "additionalProperties": false,
       "properties": {
@@ -77,6 +116,7 @@
         "fault": {
           "discriminator": {
             "mapping": {
+              "control-plane-stop": "#/$defs/ControlPlaneStopFault",
               "host-stress": "#/$defs/HostStressFault",
               "node-cordon": "#/$defs/NodeCordonFault",
               "node-drain": "#/$defs/NodeDrainFault",
@@ -100,6 +140,9 @@
             },
             {
               "$ref": "#/$defs/HostStressFault"
+            },
+            {
+              "$ref": "#/$defs/ControlPlaneStopFault"
             }
           ],
           "title": "Fault"
@@ -648,6 +691,7 @@
     },
     "RunStatus": {
       "enum": [
+        "in-progress",
         "completed",
         "aborted",
         "failed",
