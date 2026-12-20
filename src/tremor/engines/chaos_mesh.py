@@ -22,7 +22,7 @@ from typing import Any
 
 from tremor.engines.base import EngineError, Injection, RestoreResult, TargetSnapshot
 from tremor.engines.kubernetes import DEFAULT_REQUEST_TIMEOUT, KubernetesEngine
-from tremor.schema import Experiment
+from tremor.schema import Experiment, PodDeleteFault
 
 GROUP = "chaos-mesh.org"
 VERSION = "v1alpha1"
@@ -103,6 +103,10 @@ class ChaosMeshEngine:
     # --- injection ----------------------------------------------------------------
 
     def inject(self, experiment: Experiment, *, dry_run: bool = False) -> Injection:
+        if not isinstance(experiment.fault, PodDeleteFault):
+            raise EngineError(
+                f"the {self.name} engine supports only pod-delete, not {experiment.fault.type!r}"
+            )
         br = experiment.blast_radius
         labels = parse_equality_selector(br.label_selector)
         plan = self._native.inject(experiment, dry_run=True)
@@ -158,8 +162,9 @@ class ChaosMeshEngine:
             "value": str(br.max_pods),
             "selector": {"namespaces": [br.namespace], "labelSelectors": labels},
         }
-        if experiment.fault.grace_period_seconds is not None:
-            spec["gracePeriod"] = experiment.fault.grace_period_seconds
+        fault = experiment.fault
+        if isinstance(fault, PodDeleteFault) and fault.grace_period_seconds is not None:
+            spec["gracePeriod"] = fault.grace_period_seconds
         return {
             "apiVersion": f"{GROUP}/{VERSION}",
             "kind": "PodChaos",

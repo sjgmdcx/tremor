@@ -50,7 +50,7 @@ def test_pod_delete_is_not_a_node_fault(valid_yaml: str) -> None:
 
 
 def test_node_fault_needs_explicit_nodes(valid_yaml: str) -> None:
-    with pytest.raises(ValidationError, match="nodes.names"):
+    with pytest.raises(ValidationError, match=r"nodes\.names"):
         parse_experiment(_node_yaml(valid_yaml, {"type": "node-cordon"}, nodes=None))
 
 
