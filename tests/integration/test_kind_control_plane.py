@@ -147,7 +147,8 @@ def test_backstop_restores_after_sigkill(tmp_path: Path, monkeypatch: pytest.Mon
     """Kill Tremor outright mid-fault. The timer inside the node must restart the scheduler."""
     config = _config(tmp_path, monkeypatch, enabled=True)
     data = yaml.safe_load((EXAMPLES / "stop-scheduler.tremor.yaml").read_text(encoding="utf-8"))
-    data["duration"] = "20s"
+    # Long enough that Tremor is still holding the fault when it is killed.
+    data["duration"] = "60s"
     data["restore"] = {"timeoutSeconds": 30}
     exp = tmp_path / "short.tremor.yaml"
     exp.write_text(yaml.safe_dump(data), encoding="utf-8")
@@ -170,7 +171,8 @@ def test_backstop_restores_after_sigkill(tmp_path: Path, monkeypatch: pytest.Mon
     assert "docker exec" in left["restore"]["manualActions"][0]
     assert not _manifest_in_place("kube-scheduler")
 
-    # Backstop fires after duration + restore timeout + margin (20 + 30 + 30 seconds).
-    _wait(lambda: _manifest_in_place("kube-scheduler"), 120, "the backstop to move it back")
+    # Backstop fires after duration + restore timeout + margin (60 + 30 + 30 seconds),
+    # counted from injection.
+    _wait(lambda: _manifest_in_place("kube-scheduler"), 180, "the backstop to move it back")
     _wait(lambda: _component_ready("kube-scheduler") is True, 120, "the scheduler Ready")
     assert _parked() == ""
