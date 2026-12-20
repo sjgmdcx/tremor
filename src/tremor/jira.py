@@ -249,7 +249,8 @@ class JiraTracker:
         if body is not None:
             headers["Content-Type"] = "application/json"
         status, data = self._send(method, url, headers, body)
-        if status >= 400:
+        if status >= 300:
+            # Redirects are not followed, so a 3xx is an error here too.
             raise TrackerError(f"Jira {method} {path} returned {status}{_error_detail(data)}")
         if not data:
             return {}
