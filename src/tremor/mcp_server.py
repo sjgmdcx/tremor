@@ -276,7 +276,7 @@ class MCPServer:
         path = _str_arg(args, "file")
         try:
             exp = load_experiment(path)
-            plan = build_plan(path, exp, str(self._approvals_dir))
+            plan = build_plan(path, exp, str(self._approvals_dir), str(self._report_dir))
         except (ExperimentLoadError, ValidationError, OSError) as exc:
             raise ToolError(f"cannot plan {path}: {exc}") from exc
         plan.pop("probeHosts", None)

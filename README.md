@@ -174,6 +174,21 @@ tremor run experiment.yaml --approved --json    # refuses unless this exact file
 
 An approval is a record, not authentication: `--by` is a name you supply. Keep `tremor-approvals/` where only reviewers can write, for example a protected branch, and run `--approved` from CI or the console rather than from a developer's shell.
 
+### Lifecycle states
+
+An experiment file moves through states the way a contract does: drafted, reviewed and signed off, carried out, closed with an outcome, and amended when the signed text changes. Each move is one of the commands above, so there is no separate state file. Tremor works the state out from the file's hash, its approval record and the run records.
+
+| State | Meaning | Reached by |
+| --- | --- | --- |
+| `draft` | Valid, no approval | `tremor validate`, `tremor plan` |
+| `review` | A named person approved these exact bytes | `tremor approve --by` |
+| `executed` | An approved run took place but was inconclusive, or is still in progress | `tremor run --approved` |
+| `completed` | The latest approved run held | `tremor run --approved` |
+| `refuted` | The latest approved run refuted the hypothesis | `tremor run --approved` |
+| `amended` | The file changed after approval and needs a new `tremor approve` | editing the file |
+
+`plan` shows the state (`lifecycleState` with `--json`, reading run records from `--report-dir`), `approve --json` returns `review`, and every run records `lifecycleState` in `report.json`, `report.md` and the `--json` summary. Only an approved run that is not a dry run, of the approved bytes and started after the approval, moves the state. An unapproved run or a dry run records the state unchanged. Approving again starts a new review, so earlier runs no longer count. As with approval, the state is evidence of what was recorded, not a signature. Signed approvals from an external source are not part of this.
+
 ## Findings
 
 `tremor findings` reads the reports under `tremor-reports/` and derives findings from them. A finding is something a person may want to act on:

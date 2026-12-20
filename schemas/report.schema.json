@@ -347,6 +347,18 @@
       "title": "Injection",
       "type": "object"
     },
+    "LifecycleState": {
+      "enum": [
+        "draft",
+        "review",
+        "executed",
+        "completed",
+        "refuted",
+        "amended"
+      ],
+      "title": "LifecycleState",
+      "type": "string"
+    },
     "Metadata": {
       "additionalProperties": false,
       "properties": {
@@ -1164,6 +1176,18 @@
       "default": true,
       "title": "Blastradiusenforced",
       "type": "boolean",
+      "x-tremor-sensitivity": "public"
+    },
+    "lifecycleState": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LifecycleState"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
       "x-tremor-sensitivity": "public"
     }
   },
