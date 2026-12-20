@@ -115,7 +115,8 @@ def test_checkpoint_is_written_before_injection(cp_exp: Experiment) -> None:
     assert "inject(dry_run=False)" not in calls_so_far
     assert record.status is RunStatus.IN_PROGRESS
     assert record.verdict is Verdict.INCONCLUSIVE
-    assert record.restore is not None and record.restore.manual_actions == [MANUAL]
+    assert record.restore is not None
+    assert record.restore.manual_actions == [MANUAL]
 
 
 def test_no_checkpoint_on_a_dry_run(cp_exp: Experiment) -> None:

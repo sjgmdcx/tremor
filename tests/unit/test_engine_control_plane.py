@@ -70,7 +70,7 @@ PARKED = f"{PARKED_DIR}/kube-scheduler.run1.yaml"
 
 
 def test_stop_parks_the_manifest_after_arming_the_backstop(valid_yaml: str) -> None:
-    engine, shell, api, _ = _engine()
+    engine, shell, _, _ = _engine()
     exp = _exp(valid_yaml)
     injection = engine.inject(exp)
 
@@ -100,7 +100,7 @@ def test_restore_puts_the_manifest_back_and_waits_for_the_component(valid_yaml: 
 
 
 def test_inject_waits_for_the_kubelet_to_stop_the_component(valid_yaml: str) -> None:
-    engine, shell, api, clock = _engine()
+    engine, _, api, clock = _engine()
     api.stop_lag_reads = 4
     injection = engine.inject(_exp(valid_yaml))
     assert injection.details["stoppedAfterSeconds"] > 0
@@ -206,7 +206,7 @@ def test_restore_is_out_of_band_when_the_api_server_is_unreachable(valid_yaml: s
 
 
 def test_restore_fails_if_the_component_never_becomes_ready(valid_yaml: str) -> None:
-    engine, shell, api, _ = _engine()
+    engine, _, api, _ = _engine()
     exp = _exp(valid_yaml, restore=30)
     engine.inject(exp)
     api.start_lag_reads = 10_000

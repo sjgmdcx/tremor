@@ -106,7 +106,7 @@ def test_control_plane_duration_cap_has_a_ceiling(tmp_path: Path) -> None:
 def test_control_plane_check_needs_opt_in(valid_yaml: str) -> None:
     exp = parse_experiment(_cp_yaml(valid_yaml))
     config = ToolConfig.model_validate({"allowedContexts": ["kind-tremor"]})
-    with pytest.raises(ControlPlaneNotAllowedError, match="controlPlaneFaults.enabled"):
+    with pytest.raises(ControlPlaneNotAllowedError, match=r"controlPlaneFaults\.enabled"):
         check_control_plane_allowed(exp, config)
 
 
