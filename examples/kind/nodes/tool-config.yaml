@@ -1,0 +1,7 @@
+# Example tool config for the kind node fault examples. Copy it to
+# ~/.config/tremor/config.yaml (or point TREMOR_CONFIG at it) and chmod 600.
+# Only contexts listed here can be targeted by node faults or the MCP run tool.
+allowedContexts:
+  - kind-tremor-nodes
+nodeFaults:
+  maxNodes: 1

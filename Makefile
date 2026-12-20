@@ -3,7 +3,10 @@ K8S_VERSION ?= v1.37.0
 CLUSTER     ?= tremor
 CHAOS_MESH_VERSION ?= 2.8.10
 
-.PHONY: check kind-up demo-up chaos-mesh-up experiment experiment-chaos-mesh abort-demo e2e e2e-chaos-mesh kind-down
+NODES_CLUSTER ?= tremor-nodes
+
+.PHONY: check kind-up demo-up chaos-mesh-up experiment experiment-chaos-mesh abort-demo e2e e2e-chaos-mesh kind-down \
+	kind-nodes-up nodes-demo-up e2e-nodes kind-nodes-down
 
 check:
 	uv run ruff check .
@@ -48,3 +51,18 @@ e2e-chaos-mesh: demo-up chaos-mesh-up
 
 kind-down:
 	kind delete cluster --name $(CLUSTER)
+
+# Node faults need their own cluster with two workers (examples/kind/nodes).
+kind-nodes-up:
+	kind create cluster --name $(NODES_CLUSTER) --image kindest/node:$(K8S_VERSION) \
+		--config examples/kind/nodes/cluster.yaml --wait 180s
+
+nodes-demo-up:
+	kubectl --context kind-$(NODES_CLUSTER) apply -f examples/kind/nodes/app.yaml
+	kubectl --context kind-$(NODES_CLUSTER) -n tremor-nodes rollout status deploy/web --timeout=180s
+
+e2e-nodes: nodes-demo-up
+	TREMOR_KIND_NODES=1 uv run pytest -m kind_nodes -v
+
+kind-nodes-down:
+	kind delete cluster --name $(NODES_CLUSTER)

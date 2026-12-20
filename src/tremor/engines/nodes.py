@@ -48,7 +48,7 @@ from tremor.schema import (
 from tremor.toolconfig import ToolConfig
 
 #: Set on nodes Tremor cordons, so a run killed with SIGKILL leaves a trace.
-CORDON_ANNOTATION = "tremor.dev/cordoned-by"
+CORDON_ANNOTATION = "tremor/cordoned-by"
 NODE_NAME_ENV = "TREMOR_NODE_NAME"
 CONTROL_PLANE_LABELS = (
     "node-role.kubernetes.io/control-plane",
