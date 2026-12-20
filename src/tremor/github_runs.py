@@ -37,6 +37,9 @@ GITHUB_API = "https://api.github.com"
 TOKEN_ENV = "TREMOR_GITHUB_TOKEN"  # noqa: S105 (a variable name, not a secret)
 REQUEST_LABEL = "tremor-run"
 STATE_LABEL_PREFIX = "tremor-run/"
+#: The label gate: a named approver adds this label to the request issue.
+APPROVE_LABEL = "tremor-run/approve"
+GATES = ("environment", "label")
 MARKER_VERSION = 1
 
 Transport = Callable[[str, str, dict[str, str], bytes | None], tuple[int, bytes]]
@@ -113,6 +116,9 @@ class GitHubRunConfig:
     workflow: str = "tremor-run.yml"
     ref: str = "main"
     project: ProjectConfig | None = None
+    #: "environment": dispatch now, a required reviewer approves the deployment.
+    #: "label": a named approver adds APPROVE_LABEL, which starts the workflow.
+    gate: str = "environment"
 
 
 @dataclass
@@ -243,6 +249,8 @@ class GitHubRuns:
             raise GitHubRunError("repo must be written as owner/name")
         if not token:
             raise GitHubRunError(f"a token is needed; set {TOKEN_ENV}")
+        if config.gate not in GATES:
+            raise GitHubRunError("gate must be environment or label")
         self.config = config
         self._headers = {
             "Authorization": f"Bearer {token}",
@@ -333,10 +341,18 @@ class GitHubRuns:
 
     def _render(self, marker: dict[str, Any]) -> str:
         run = marker.get("runUrl")
+        if marker.get("gate") == "label":
+            how = (
+                "Nothing runs until a named approver adds the label "
+                f"`{APPROVE_LABEL}` to this issue. Close the issue to reject the request."
+            )
+        else:
+            how = (
+                "Nothing runs until a required reviewer approves the deployment on the "
+                "workflow run. That review is the gate. This issue only tracks it."
+            )
         lines = [
-            "**Tremor run request.** An agent asked to run an approved experiment. Nothing "
-            "runs until a required reviewer approves the deployment on the workflow run. "
-            "That review is the gate. This issue only tracks it.",
+            "**Tremor run request.** An agent asked to run an approved experiment. " + how,
             "",
             f"- Experiment: `{marker['experiment']}`",
             f"- File: `{marker['file']}`",
@@ -451,6 +467,7 @@ class GitHubRuns:
             "runId": None,
             "runUrl": None,
             "state": RequestState.AWAITING_APPROVAL.value,
+            "gate": self.config.gate,
         }
         issue = self._expect(
             "POST",
@@ -471,6 +488,9 @@ class GitHubRuns:
                 )
                 marker["projectItemId"] = int(item["id"])
                 self._set_project_status(marker, RequestState.AWAITING_APPROVAL)
+            if self.config.gate == "label":
+                self._save(number, issue, marker)
+                return self._request(issue, marker)
             run_id, run_url = self._dispatch(file, context, file_hash, number)
         except GitHubRunError as exc:
             marker["state"] = RequestState.FAILED.value
@@ -523,6 +543,18 @@ class GitHubRuns:
         issue, marker = self._load(number)
         state = RequestState(marker["state"])
         run_id = marker.get("runId")
+        if (
+            state is RequestState.AWAITING_APPROVAL
+            and marker.get("gate") == "label"
+            and issue.get("state") == "closed"
+        ):
+            closer = issue.get("closed_by")
+            login = closer.get("login") if isinstance(closer, dict) else None
+            marker["state"] = RequestState.REJECTED.value
+            marker["rejectedBy"] = [login] if isinstance(login, str) else []
+            marker["note"] = "the request issue was closed before approval"
+            self._save(number, issue, marker)
+            return self._request(issue, marker)
         if state in FINAL_STATES or not isinstance(run_id, int):
             return self._request(issue, marker)
         run = self._expect("GET", self._repo(f"/actions/runs/{run_id}"))
@@ -607,9 +639,100 @@ class GitHubRuns:
         self._comment(number, f"Approved by {', '.join(approved)}. The run has started.")
         return self._request(issue, marker)
 
+    def start_on_label(
+        self,
+        number: int,
+        *,
+        run_id: int,
+        approver: str,
+        approvers: Iterable[str],
+        hash_file: Callable[[str], str],
+        allowed_contexts: Iterable[str],
+    ) -> RunRequest:
+        """The label-triggered workflow's first step.
+
+        ``approver`` is the login GitHub gave as the event's sender. It must be on the
+        operator's approver list, must not be the identity that opened the request, and
+        must match the label event GitHub recorded on the issue. A label from anyone
+        else is removed and the request keeps waiting. A file whose bytes changed, or a
+        context off the allowlist, fails the request.
+        """
+        issue, marker = self._load(number)
+        if marker.get("gate") != "label":
+            raise GitHubRunError(f"request {number} does not use the label gate")
+        state = RequestState(marker["state"])
+        if state is not RequestState.AWAITING_APPROVAL:
+            raise GitHubRunError(
+                f"request {number} has already started or finished ({state.value})"
+            )
+        if issue.get("state") != "open":
+            raise GitHubRunError(f"request {number} is closed")
+        names = {name.strip().lower() for name in approvers if name.strip()}
+        creator = issue.get("user")
+        creator_login = creator.get("login") if isinstance(creator, dict) else None
+        refusal = None
+        if approver.lower() not in names:
+            refusal = f"{approver} is not on the approver list"
+        elif isinstance(creator_login, str) and creator_login.lower() == approver.lower():
+            refusal = f"{approver} opened this request and cannot approve its own request"
+        elif self._last_labeller(number) != approver:
+            refusal = f"the {APPROVE_LABEL} label was not added by {approver}"
+        if refusal is not None:
+            self._drop_approve_label(number, issue)
+            self._comment(number, f"Approval ignored: {refusal}. The request is still waiting.")
+            raise GitHubRunError(refusal)
+        problem = None
+        try:
+            if hash_file(marker["file"]) != marker["fileHash"]:
+                problem = "the file hash no longer matches the request; ask for a new run"
+        except OSError as exc:
+            problem = f"cannot read {marker['file']}: {exc}"
+        if problem is None and marker["context"] not in set(allowed_contexts):
+            problem = f"context {marker['context']!r} is not on this workflow's allowlist"
+        marker["runId"] = run_id
+        marker["runUrl"] = self._run_url(run_id)
+        if problem is not None:
+            marker["state"] = RequestState.FAILED.value
+            marker["note"] = problem
+            self._save(number, issue, marker)
+            self._comment(number, f"Not run: {problem}.")
+            raise GitHubRunError(problem)
+        marker["state"] = RequestState.RUNNING.value
+        marker["approvedBy"] = [approver]
+        self._save(number, issue, marker)
+        self._comment(number, f"Approved by {approver}. The run has started: {marker['runUrl']}")
+        return self._request(issue, marker)
+
+    def _last_labeller(self, number: int) -> str | None:
+        events = self._expect("GET", self._repo(f"/issues/{number}/events?per_page=100"))
+        login = None
+        for event in events or []:
+            if not isinstance(event, dict) or event.get("event") != "labeled":
+                continue
+            label = event.get("label")
+            if not isinstance(label, dict) or label.get("name") != APPROVE_LABEL:
+                continue
+            actor = event.get("actor")
+            found = actor.get("login") if isinstance(actor, dict) else None
+            login = found if isinstance(found, str) else None
+        return login
+
+    def _drop_approve_label(self, number: int, issue: dict[str, Any]) -> None:
+        labels = [
+            name
+            for label in issue.get("labels") or []
+            if isinstance(label, dict)
+            and isinstance(name := label.get("name"), str)
+            and name != APPROVE_LABEL
+        ]
+        self._expect("PATCH", self._repo(f"/issues/{number}"), {"labels": labels})
+
     def finish(self, number: int, *, run_id: int, summary: object) -> RunRequest:
         """The workflow's last step. Records the outcome from ``tremor run --json``."""
         issue, marker = self._load(number)
+        if marker.get("gate") == "label" and marker.get("runId") is None:
+            # The start step ignored an approval. The request is still waiting.
+            return self._request(issue, marker)
         if marker.get("runId") != run_id:
             raise GitHubRunError(
                 f"workflow run {run_id} is not the run request {number} dispatched"

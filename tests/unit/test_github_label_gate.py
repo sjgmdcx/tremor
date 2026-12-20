@@ -26,7 +26,16 @@ RUN = 4242
 
 @pytest.fixture
 def gh() -> FakeLabelGate:
-    return FakeLabelGate()
+    fake = FakeLabelGate()
+    # The run the label event started, as GitHub would report it.
+    fake.runs[RUN] = {
+        "id": RUN,
+        "status": "in_progress",
+        "conclusion": None,
+        "html_url": f"https://github.com/{REPO}/actions/runs/{RUN}",
+        "run_attempt": 1,
+    }
+    return fake
 
 
 def _runs(gh: FakeLabelGate) -> GitHubRuns:
