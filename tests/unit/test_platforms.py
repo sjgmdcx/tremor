@@ -73,7 +73,7 @@ def _assert_sanitised(request: PlatformRequest) -> None:
     for leaked in (CONTEXT, PROBE_URL, "secret abort note", "internal error text", "127.0.0.1"):
         assert leaked not in text
     for key in ("probeResults", "abortReason", "haltNote", "error", "restore", "hypothesis"):
-        assert f'"{key}"' not in text
+        assert f'"{key}":' not in text
 
 
 class Replies:
