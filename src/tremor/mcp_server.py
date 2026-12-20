@@ -35,6 +35,9 @@ RUN_KILL_GRACE_SECONDS = 60.0
 RunCmd = Callable[[list[str], dict[str, str], float], tuple[int, str]]
 
 PROTOCOL_VERSION = "2024-11-05"
+# Newest first. A client asking for one of these gets it back; any other request gets the
+# newest. The tools this server offers behave the same in all of them.
+SUPPORTED_PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", PROTOCOL_VERSION)
 READ_TOOLS = ("validate", "plan", "list_findings", "get_report", "list_experiments")
 RUN_TOOLS = ("run_approved",)
 EXPERIMENT_SUFFIX = ".tremor.yaml"
@@ -154,6 +157,7 @@ class MCPServer:
         allowed_contexts: list[str] | None = None,
         run_cmd: RunCmd | None = None,
         clock: Callable[[], datetime] | None = None,
+        read_only: bool = False,
     ) -> None:
         self._report_dir = Path(report_dir)
         self._findings_dir = Path(findings_dir)
@@ -163,6 +167,7 @@ class MCPServer:
         self._allowed = set(allowed_contexts or [])
         self._run = run_cmd or _default_run
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self.read_only = read_only
 
     # Protocol
 
@@ -172,10 +177,11 @@ class MCPServer:
         if msg_id is None:
             return None  # notifications get no reply
         if method == "initialize":
+            params = message.get("params") or {}
             return _ok(
                 msg_id,
                 {
-                    "protocolVersion": PROTOCOL_VERSION,
+                    "protocolVersion": negotiate_version(params.get("protocolVersion")),
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": "tremor", "version": __version__},
                 },
@@ -188,6 +194,7 @@ class MCPServer:
                     "annotations": spec.get("annotations", {"readOnlyHint": True}),
                 }
                 for name, spec in _TOOL_SPECS.items()
+                if not (self.read_only and name in RUN_TOOLS)
             ]
             return _ok(msg_id, {"tools": tools})
         if method == "tools/call":
@@ -198,6 +205,8 @@ class MCPServer:
         return _err(msg_id, -32601, f"method not found: {method}")
 
     def _call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if self.read_only and name in RUN_TOOLS:
+            return _result({"error": f"{name} is not available on this server"}, is_error=True)
         handler = {
             "validate": self._validate,
             "plan": self._plan,
@@ -306,6 +315,13 @@ class MCPServer:
                     name = None
                 found.append({"file": str(path), "name": name})
         return {"experiments": found}
+
+
+def negotiate_version(requested: Any) -> str:
+    """Echo a supported version, otherwise offer the newest, as MCP's lifecycle requires."""
+    if isinstance(requested, str) and requested in SUPPORTED_PROTOCOL_VERSIONS:
+        return requested
+    return SUPPORTED_PROTOCOL_VERSIONS[0]
 
 
 def _str_arg(args: dict[str, Any], key: str) -> str:
