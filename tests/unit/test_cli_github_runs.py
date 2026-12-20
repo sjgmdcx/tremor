@@ -16,7 +16,9 @@ CONTEXT = "kind-tremor"
 
 
 @pytest.fixture
-def gh(monkeypatch: pytest.MonkeyPatch) -> FakeGitHubRuns:
+def gh(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeGitHubRuns:
+    # The workflow runs from the repository root and passes the relative path.
+    monkeypatch.chdir(tmp_path)
     fake = FakeGitHubRuns()
     monkeypatch.setattr(github_runs, "_default_transport", fake)
     monkeypatch.setenv("TREMOR_GITHUB_TOKEN", "token")
@@ -43,7 +45,7 @@ def _start_argv(number: int, experiment_file: Path, digest: str) -> list[str]:
         "--repo", REPO,
         "--request", str(number),
         "--run-id", "9001",
-        "--file", str(experiment_file),
+        "--file", experiment_file.name,
         "--context", CONTEXT,
         "--file-hash", digest,
         "--allow-context", CONTEXT,
