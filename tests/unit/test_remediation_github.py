@@ -480,4 +480,5 @@ def test_agent_text_cannot_inject_markers_into_the_pr_body() -> None:
 def test_default_transport_does_not_follow_redirects() -> None:
     from tremor import remediation_github
 
-    assert remediation_github.NoRedirect in [type(h) for h in remediation_github._OPENER.handlers]
+    handlers = getattr(remediation_github._OPENER, "handlers", [])
+    assert remediation_github.NoRedirect in [type(h) for h in handlers]

@@ -133,6 +133,7 @@ class Proposal(_Model):
             "repo": self.repo,
             "baseBranch": self.base_branch,
             "source": self.source,
+            "authors": self.authors,
             "title": self.title,
             "problem": self.problem,
             "patch": self.patch,
@@ -141,10 +142,14 @@ class Proposal(_Model):
         canonical = json.dumps(body, sort_keys=True, separators=(",", ":"))
         return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
+    def is_author(self, name: str) -> bool:
+        return name.strip().casefold() in {a.casefold() for a in self.authors}
+
     def approval_valid(self) -> bool:
         return (
             self.rejection is None
             and self.approval is not None
+            and not self.is_author(self.approval.by)
             and self.approval.content_hash == self.content_hash()
         )
 
@@ -253,7 +258,7 @@ def approve(
         raise RemediationError(f"{proposal.id} was rejected and cannot be approved")
     if proposal.pull_request is not None:
         raise RemediationError(f"{proposal.id} already has a pull request")
-    if approver.casefold() in {a.casefold() for a in proposal.authors}:
+    if proposal.is_author(approver):
         raise RemediationError(
             f"{approver} wrote or edited this proposal; the approver must be someone who "
             "differs from every author"
@@ -283,7 +288,7 @@ def edit_patch(proposal: Proposal, patch: str, *, by: str, base_files: dict[str,
         raise RemediationError(f"{proposal.id} already has a pull request; change it there")
     files = _file_changes(base_files, patch)
     authors = list(proposal.authors)
-    if editor.casefold() not in {a.casefold() for a in authors}:
+    if not proposal.is_author(editor):
         authors.append(editor)
     return proposal.model_copy(
         update={
@@ -302,6 +307,10 @@ def require_approved(proposal: Proposal) -> SignOff:
         raise RemediationError(f"{proposal.id} was rejected by {proposal.rejection.by}")
     if proposal.approval is None:
         raise RemediationError(f"{proposal.id} is not approved")
+    if proposal.is_author(proposal.approval.by):
+        raise RemediationError(
+            f"{proposal.id} is signed off by {proposal.approval.by}, who is an author"
+        )
     if proposal.approval.content_hash != proposal.content_hash():
         raise RemediationError(
             f"{proposal.id} has changed since {proposal.approval.by} approved it; "

@@ -57,6 +57,11 @@ def proposal_marker(proposal: Proposal) -> str:
     return f"<!-- tremor-proposal: {proposal.id} {proposal.content_hash()} -->"
 
 
+def _inert(text: str) -> str:
+    """Stop proposed text from adding hidden markers or comments to the body."""
+    return text.replace("<!--", "&lt;!--").replace("-->", "--&gt;")
+
+
 def render_pr_body(proposal: Proposal) -> str:
     signoff = require_approved(proposal)
     f = proposal.finding
@@ -65,7 +70,7 @@ def render_pr_body(proposal: Proposal) -> str:
         f"Proposed by {', '.join(proposal.authors)} from `{proposal.source}`. "
         "This text is a suggestion, not a diagnosis.",
         "",
-        proposal.problem,
+        _inert(proposal.problem),
         "",
         "Evidence observed by Tremor:",
         f"- Finding: `{f.kind.value}` in `{where}` (`{f.id}`)",
@@ -91,16 +96,28 @@ def render_pr_body(proposal: Proposal) -> str:
     return "\n".join(lines)
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect, so the token is only ever sent to GITHUB_API."""
+
+    def redirect_request(self, *args: object, **kwargs: object) -> None:
+        return None
+
+
+_OPENER = urllib.request.build_opener(NoRedirect)
+
+
 def _default_transport(
     method: str, url: str, headers: dict[str, str], body: bytes | None
 ) -> tuple[int, bytes]:
     # The URL is always GITHUB_API plus a path, so it is https.
     request = urllib.request.Request(url, data=body, headers=headers, method=method)  # noqa: S310
     try:
-        with urllib.request.urlopen(request, timeout=15) as response:  # noqa: S310
+        with _OPENER.open(request, timeout=15) as response:
             data: bytes = response.read()
             return int(response.status), data
     except urllib.error.HTTPError as exc:
+        if 300 <= exc.code < 400:
+            raise RemediationError(f"GitHub answered {exc.code} with a redirect; refused") from exc
         return exc.code, exc.read()
     except OSError as exc:
         raise RemediationError(f"could not reach GitHub: {exc}") from exc
@@ -301,7 +318,7 @@ def open_draft_pr(
             "POST",
             client.path("/pulls"),
             {
-                "title": proposal.title,
+                "title": _inert(proposal.title),
                 "head": branch,
                 "base": proposal.base_branch,
                 "body": body,
