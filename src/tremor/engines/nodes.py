@@ -195,6 +195,8 @@ class NodeEngine:
         )
         self._undo: list[_Undo] = []
         self._cordoned: set[str] = set()
+        #: Nodes Tremor changed, or tried to change. Restore checks only these.
+        self._touched: set[str] = set()
 
     @classmethod
     def from_kubeconfig(
@@ -340,6 +342,7 @@ class NodeEngine:
         )
 
     def _cordon(self, name: str, experiment: Experiment) -> None:
+        self._touched.add(name)
         if name not in self._cordoned:
             self._cordoned.add(name)
             self._undo.append(
@@ -509,6 +512,7 @@ class NodeEngine:
         vm = self._vm
         if vm is None:  # checked in _plan_stop
             raise EngineError("no VM adapter")
+        self._touched.add(name)
         self._undo.append(
             _Undo(
                 label=f"start {ref.instance_id} (node {name})",
@@ -559,6 +563,7 @@ class NodeEngine:
             except ChaosdNotFoundError:
                 return
 
+        self._touched.add(name)
         self._undo.append(
             _Undo(
                 label=f"recover chaosd attack {uid} on node {name}",
@@ -616,7 +621,7 @@ class NodeEngine:
         deadline: float,
         timeout: int,
     ) -> RestoreResult:
-        names = list(experiment.nodes.names) if experiment.nodes else []
+        names = sorted(self._touched)
         want = max(len(before.ready), 1) if before is not None else 1
         ready = 0
         bad_nodes = names
