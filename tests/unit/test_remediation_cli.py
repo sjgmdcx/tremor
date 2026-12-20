@@ -6,11 +6,11 @@ from typing import Any
 
 import pytest
 
+from tests.unit.test_remediation_github import DEPLOYMENT, PATH, FakeRepo
 from tremor import cli, remediation_cli
 from tremor.findings import Finding, FindingKind, findings_document
 from tremor.patches import make_patch
 from tremor.remediation_github import GitHubRepo
-from tests.unit.test_remediation_github import DEPLOYMENT, PATH, FakeRepo
 
 
 @pytest.fixture

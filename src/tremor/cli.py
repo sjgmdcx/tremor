@@ -13,7 +13,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from tremor import __version__, mcp_server
+from tremor import __version__, mcp_server, remediation_cli
 from tremor.approval import (
     ApprovalError,
     approval_path,
@@ -518,6 +518,8 @@ def _parser() -> argparse.ArgumentParser:
         "draft JSON on stdout. Off unless given",
     )
     track.set_defaults(func=_cmd_track)
+
+    remediation_cli.add_parser(sub, DEFAULT_FINDINGS_DIR)
 
     fis = sub.add_parser(
         "fis", help="handle an AWS FIS state-change event by observing the matching experiment"
