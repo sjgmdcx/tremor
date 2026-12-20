@@ -498,3 +498,17 @@ def test_host_stress_create_failure_is_still_recovered(valid_yaml: str) -> None:
         engine.inject(exp)
     engine.restore(exp, before)
     assert len(chaosd.recovered) == 1
+
+
+def test_restore_after_a_refusal_checks_only_what_changed(valid_yaml: str) -> None:
+    api = _cluster()
+    engine = _engine(api)
+    exp = _experiment(valid_yaml, CORDON, ["worker-9"])
+    before = engine.snapshot(exp)
+    with pytest.raises(NodeGuardError):
+        engine.inject(exp)
+
+    result = engine.restore(exp, before)
+
+    assert result.ok, result.detail
+    assert result.manual_actions == []
