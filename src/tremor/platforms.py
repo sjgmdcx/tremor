@@ -128,7 +128,9 @@ def _json(data: dict[str, Any]) -> bytes:
     return json.dumps(data, sort_keys=True).encode("utf-8")
 
 
-def incident_io_request(result: RunResult, url: str, token: str) -> PlatformRequest | None:
+def incident_io_request(
+    result: RunResult, url: str, token: str, *, page: bool = False
+) -> PlatformRequest | None:
     from tremor.runner import Verdict
 
     if needs_attention(result):
@@ -138,6 +140,8 @@ def incident_io_request(result: RunResult, url: str, token: str) -> PlatformRequ
     else:
         return None
     fields = _flat(_fields(result))
+    # A hint for alert routes to match on. Whether the alert pages is set in incident.io.
+    fields["paging"] = "true" if page else "false"
     symptoms = fields.get("symptoms") or "none"
     description = (
         f"Verdict **{result.verdict.value}**, status **{result.status.value}**, "

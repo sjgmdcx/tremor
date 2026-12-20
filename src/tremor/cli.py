@@ -131,6 +131,8 @@ def _confirm(exp: Experiment, context: str | None, engine_name: str) -> bool:
 
 def _check_platforms(args: argparse.Namespace) -> str | None:
     """Return why the platform sink options cannot be used, or None if they can."""
+    if args.incident_io_page and not args.incident_io:
+        return "--incident-io-page needs --incident-io"
     if args.pagerduty_trigger and not args.pagerduty:
         return "--pagerduty-trigger needs --pagerduty"
     wanted = [
@@ -159,7 +161,12 @@ def _send_to_platforms(args: argparse.Namespace, result: RunResult, json_path: P
         return
     requests: list[PlatformRequest] = []
     if args.incident_io:
-        request = incident_io_request(result, args.incident_io, os.environ[INCIDENT_IO_TOKEN_ENV])
+        request = incident_io_request(
+            result,
+            args.incident_io,
+            os.environ[INCIDENT_IO_TOKEN_ENV],
+            page=args.incident_io_page,
+        )
         if request is not None:
             requests.append(request)
     if args.pagerduty:
@@ -887,6 +894,13 @@ def _parser() -> argparse.ArgumentParser:
         metavar="URL",
         help="send an alert event to this incident.io HTTP alert source: firing when the run "
         f"is refuted or aborted, resolved when it holds. Needs {INCIDENT_IO_TOKEN_ENV}",
+    )
+    run.add_argument(
+        "--incident-io-page",
+        action="store_true",
+        help="with --incident-io, mark the alert as paging (metadata.paging=true) so an "
+        "incident.io route can match it. The route must be set to page on that match, "
+        "because Tremor cannot make incident.io page. Off by default",
     )
     run.add_argument(
         "--pagerduty",

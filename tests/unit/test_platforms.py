@@ -411,7 +411,8 @@ def test_incident_io_marks_firing_alerts_as_paging_only_when_asked(valid_yaml: s
     off = incident_io_request(_refuted(valid_yaml), INCIDENT_URL, TOKEN, page=False)
     on = incident_io_request(_refuted(valid_yaml), INCIDENT_URL, TOKEN, page=True)
 
-    assert off is not None and on is not None
+    assert off is not None
+    assert on is not None
     assert _body(off)["metadata"]["paging"] == "false"
     assert _body(on)["metadata"]["paging"] == "true"
 
