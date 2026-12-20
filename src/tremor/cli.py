@@ -35,8 +35,16 @@ from tremor.findings import (
 from tremor.probes import ProbeEvaluator, Prober
 from tremor.report import write_report
 from tremor.runner import RunResult, RunStatus, Verdict, handle_sigterm, run_experiment
-from tremor.schema import Experiment, ExperimentLoadError, load_experiment
+from tremor.schema import Experiment, ExperimentLoadError, is_node_fault, load_experiment
 from tremor.sink import SINK_SECRET_ENV, SinkError, build_event, deliver, validate_sink_url
+from tremor.toolconfig import (
+    ContextNotAllowedError,
+    ToolConfig,
+    ToolConfigError,
+    check_context_allowed,
+    effective_allowlist,
+    load_tool_config,
+)
 from tremor.tracker import GitHubTracker, TrackerError, track_findings
 
 EXIT_OK = 0
@@ -64,6 +72,54 @@ def build_engine(context: str | None, name: str = "kubernetes") -> Engine:
 
         return ChaosMeshEngine.from_kubeconfig(context=context)
     raise ValueError(f"unknown engine {name!r}")
+
+
+def build_node_engine(context: str | None, exp: Experiment, config: ToolConfig) -> Engine:
+    """The native engine for node faults, with the adapters this fault needs."""
+    from tremor.engines.chaosd import HttpsChaosdClient
+    from tremor.engines.cloud import build_vm_adapter
+    from tremor.engines.nodes import NodeEngine
+    from tremor.schema import NodeStopFault
+
+    vm = build_vm_adapter(exp.fault.provider) if isinstance(exp.fault, NodeStopFault) else None
+    chaosd = HttpsChaosdClient(config.chaosd) if config.chaosd is not None else None
+    return NodeEngine.from_kubeconfig(context, tool_config=config, vm_adapter=vm, chaosd=chaosd)
+
+
+def current_context() -> str | None:
+    """The kubeconfig's current context name, or None if it cannot be read."""
+    try:
+        from kubernetes import config
+
+        _, active = config.list_kube_config_contexts()  # type: ignore[no-untyped-call]
+    except Exception:
+        return None
+    name = active.get("name") if isinstance(active, dict) else None
+    return str(name) if name else None
+
+
+def _node_preflight(args: argparse.Namespace) -> tuple[ToolConfig, str] | None:
+    """Check the shared allowlist for a node fault. Print why and return None on refusal."""
+    if args.engine != "kubernetes":
+        print(
+            f"node faults run on the kubernetes engine only, not {args.engine!r}; nothing was run",
+            file=sys.stderr,
+        )
+        return None
+    try:
+        config = load_tool_config()
+    except ToolConfigError as exc:
+        print(f"tool config: {exc}", file=sys.stderr)
+        return None
+    context = args.context or current_context()
+    try:
+        check_context_allowed(context, config)
+    except ContextNotAllowedError as exc:
+        print(f"refused: {exc}; nothing was run", file=sys.stderr)
+        return None
+    if context is None:  # check_context_allowed refuses None
+        return None
+    return config, context
 
 
 def build_prober() -> ProbeEvaluator:
@@ -99,11 +155,22 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def _confirm(exp: Experiment, context: str | None, engine_name: str) -> bool:
+def _target_text(exp: Experiment) -> str:
     br = exp.blast_radius
+    if exp.nodes is not None:
+        return (
+            f"{exp.fault.type} on node(s) {', '.join(exp.nodes.names)}, watching pods matching "
+            f"{br.label_selector!r} in namespace {br.namespace!r}"
+        )
+    return (
+        f"{exp.fault.type} on up to {br.max_pods} pod(s) "
+        f"matching {br.label_selector!r} in namespace {br.namespace!r}"
+    )
+
+
+def _confirm(exp: Experiment, context: str | None, engine_name: str) -> bool:
     print(
-        f"About to run {exp.metadata.name!r}: {exp.fault.type} on up to {br.max_pods} pod(s) "
-        f"matching {br.label_selector!r} in namespace {br.namespace!r}, "
+        f"About to run {exp.metadata.name!r}: {_target_text(exp)}, "
         f"context {context or '(current)'}, engine {engine_name}.\n"
         "Only run this against a cluster you own."
     )
@@ -131,15 +198,25 @@ def _cmd_run(args: argparse.Namespace) -> int:
         except ApprovalError as exc:
             print(f"not approved: {exc}", file=sys.stderr)
             return EXIT_USAGE
+    context: str | None = args.context
+    node_config: ToolConfig | None = None
+    if is_node_fault(exp):
+        preflight = _node_preflight(args)
+        if preflight is None:
+            return EXIT_USAGE
+        node_config, context = preflight
     if not args.yes and not args.dry_run:
         if not sys.stdin.isatty():
             print("refusing to run without a terminal; pass --yes to confirm", file=sys.stderr)
             return EXIT_USAGE
-        if not _confirm(exp, args.context, args.engine):
+        if not _confirm(exp, context, args.engine):
             print("cancelled", file=sys.stderr)
             return EXIT_USAGE
     try:
-        engine = build_engine(args.context, args.engine)
+        if node_config is not None:
+            engine = build_node_engine(context, exp, node_config)
+        else:
+            engine = build_engine(args.context, args.engine)
     except EngineError as exc:
         print(f"engine error: {exc}", file=sys.stderr)
         return EXIT_RUN_FAILED
@@ -150,7 +227,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             engine,
             prober=build_prober(),
             dry_run=args.dry_run,
-            context=args.context,
+            context=context,
             expect=args.expect,
             started_by=args.started_by or os.environ.get("TREMOR_STARTED_BY") or None,
             file_hash=file_hash(args.file),
@@ -170,6 +247,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
         if not delivery.delivered:
             print(f"sink: not delivered after {delivery.attempts} attempt(s)", file=sys.stderr)
     code = EXIT_OK if _succeeded(result, args.expect) else EXIT_RUN_FAILED
+    if result.restore is not None and result.restore.manual_actions:
+        print("MANUAL RESTORE NEEDED: Tremor could not undo the fault. Run:", file=sys.stderr)
+        for step in result.restore.manual_actions:
+            print(f"  {step}", file=sys.stderr)
     if args.json:
         print(
             json.dumps(
@@ -213,6 +294,7 @@ def build_plan(file: str, exp: Experiment, approvals_dir: str) -> dict[str, obje
             "labelSelector": br.label_selector,
             "maxPods": br.max_pods,
         },
+        "nodes": list(exp.nodes.names) if exp.nodes is not None else [],
         "durationSeconds": exp.duration_seconds,
         "probes": [{"name": p.name, "type": p.type, "url": p.url} for p in exp.steady_state.probes],
         "probeHosts": hosts,
@@ -243,11 +325,9 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(plan))
         return EXIT_OK
-    br = exp.blast_radius
     state = f"approved by {plan['approvedBy']}" if plan["approved"] else "not approved"
     print(
-        f"{exp.metadata.name}: {exp.fault.type} on up to {br.max_pods} pod(s) matching "
-        f"{br.label_selector!r} in namespace {br.namespace!r} for {exp.duration_seconds}s\n"
+        f"{exp.metadata.name}: {_target_text(exp)} for {exp.duration_seconds}s\n"
         f"  probe hosts: {', '.join(sorted(exp.steady_state.allowed_hosts)) or 'none'}\n"
         f"  file hash:   {plan['fileHash']}\n  status:      {state}"
     )
@@ -410,13 +490,18 @@ def _cmd_observe(args: argparse.Namespace) -> int:
 
 
 def _cmd_mcp(args: argparse.Namespace) -> int:
+    try:
+        config = load_tool_config()
+    except ToolConfigError as exc:
+        print(f"tool config: {exc}", file=sys.stderr)
+        return EXIT_USAGE
     server = mcp_server.MCPServer(
         report_dir=args.report_dir,
         findings_dir=args.findings_dir,
         approvals_dir=args.approvals_dir,
         experiments_dir=args.experiments_dir,
         confirm_dir=args.confirm_dir,
-        allowed_contexts=args.allow_context,
+        allowed_contexts=effective_allowlist(config, args.allow_context),
     )
     mcp_server.serve(server, sys.stdin, sys.stdout)
     return EXIT_OK
@@ -561,8 +646,9 @@ def _parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="CONTEXT",
-        help="a kubeconfig context the run tool may target. Repeat for several. "
-        "Default: none, so the run tool refuses everything",
+        help="a kubeconfig context the run tool may target, added to allowedContexts in "
+        "Tremor's tool config. Repeat for several. Default: only the tool config's list, "
+        "which is empty unless you fill it, so the run tool refuses everything",
     )
     mcp.set_defaults(func=_cmd_mcp)
 

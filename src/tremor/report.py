@@ -62,6 +62,16 @@ def _probe_sections(result: RunResult) -> list[str]:
     return [*lines, ""]
 
 
+#: Past and dry-run verbs for the Fault section, by fault type.
+_VERBS = {
+    "pod-delete": ("Deleted", "Would delete"),
+    "node-cordon": ("Cordoned", "Would cordon"),
+    "node-drain": ("Drained", "Would drain"),
+    "node-stop": ("Stopped", "Would stop"),
+    "host-stress": ("Stressed", "Would stress"),
+}
+
+
 def render_markdown(result: RunResult) -> str:
     exp = result.experiment
     br = exp.blast_radius
@@ -96,6 +106,7 @@ def render_markdown(result: RunResult) -> str:
         f"| Fault | {exp.fault.type} |",
         f"| Blast radius | namespace `{br.namespace}`, selector `{_cell(br.label_selector)}`, "
         f"max {br.max_pods} pod(s) |",
+        *([f"| Nodes | {_code_list(exp.nodes.names)} |"] if exp.nodes is not None else []),
         f"| Duration | {exp.duration_seconds}s planned, {elapsed:.1f}s elapsed |",
         f"| Probe interval | {exp.steady_state.interval_seconds}s |",
         f"| Started | {result.started_at.isoformat()} |",
@@ -108,7 +119,8 @@ def render_markdown(result: RunResult) -> str:
     if result.injection is None:
         lines.append("No fault was injected.")
     else:
-        verb = "Would delete" if result.injection.dry_run else "Deleted"
+        done, planned = _VERBS.get(exp.fault.type, ("Deleted", "Would delete"))
+        verb = planned if result.injection.dry_run else done
         lines.append(f"{verb}: {_code_list(result.injection.targets)}.")
     if result.halt_note:
         lines += ["", f"Halt: {result.halt_note}."]
@@ -119,6 +131,15 @@ def render_markdown(result: RunResult) -> str:
     else:
         word = "restored" if result.restore.ok else "NOT restored"
         lines.append(f"Blast radius {word}: {result.restore.detail}.")
+        if result.restore.manual_actions:
+            lines += [
+                "",
+                "## Manual restore needed",
+                "",
+                "Tremor could not undo the fault through the API. Run these by hand:",
+                "",
+                *(f"- `{step}`" for step in result.restore.manual_actions),
+            ]
 
     lines += ["", "## Targets", "", "| When | Pods | Ready |", "| --- | --- | --- |"]
     for label, snap in (("Before", result.before), ("After", result.after)):
