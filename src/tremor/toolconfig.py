@@ -24,6 +24,7 @@ the experiment. It lives at ``$TREMOR_CONFIG`` or ``~/.config/tremor/config.yaml
       workflow: tremor-run.yml
       ref: main
       project: {owner: acme, ownerType: org, number: 7}   # optional
+      gate: label                      # or environment (required reviewers)
 
 The allowlist is shared. Node faults and the MCP run tool both refuse a context
 that is not on it. A missing file means an empty allowlist, so nothing is allowed.
@@ -111,6 +112,9 @@ class GitHubRunSettings(_Model):
     workflow: str = Field(default="tremor-run.yml", pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
     ref: str = Field(default="main", pattern=r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
     project: GitHubProjectSettings | None = None
+    #: label works on every plan. environment needs required reviewers, which GitHub
+    #: offers in private repositories only on Enterprise.
+    gate: Literal["label", "environment"] = "label"
 
     def to_run_config(self) -> GitHubRunConfig:
         project = (
@@ -124,7 +128,7 @@ class GitHubRunSettings(_Model):
             else None
         )
         return GitHubRunConfig(
-            repo=self.repo, workflow=self.workflow, ref=self.ref, project=project
+            repo=self.repo, workflow=self.workflow, ref=self.ref, project=project, gate=self.gate
         )
 
 

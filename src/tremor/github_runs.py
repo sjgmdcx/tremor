@@ -683,7 +683,13 @@ class GitHubRuns:
             raise GitHubRunError(refusal)
         problem = None
         try:
-            if hash_file(marker["file"]) != marker["fileHash"]:
+            check_repo_path(str(marker.get("file", "")))
+            if not _SAFE_CONTEXT.match(str(marker.get("context", ""))):
+                raise GitHubRunError("the request's context is not a plain context name")
+        except GitHubRunError as exc:
+            problem = f"the request is malformed: {exc}"
+        try:
+            if problem is None and hash_file(marker["file"]) != marker["fileHash"]:
                 problem = "the file hash no longer matches the request; ask for a new run"
         except OSError as exc:
             problem = f"cannot read {marker['file']}: {exc}"

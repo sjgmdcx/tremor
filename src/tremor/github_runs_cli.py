@@ -23,6 +23,7 @@ from tremor.github_runs import (
 )
 
 ALLOWED_CONTEXTS_ENV = "TREMOR_ALLOWED_CONTEXTS"
+APPROVERS_ENV = "TREMOR_APPROVERS"
 EXIT_OK, EXIT_FAILED, EXIT_USAGE = 0, 1, 2
 
 
@@ -44,9 +45,25 @@ def add_parser(sub: Any) -> None:
     start = steps.add_parser("start", help="check the request against this run, mark running")
     common(start)
     start.add_argument("--run-id", type=int, required=True, help="this workflow run's id")
-    start.add_argument("--file", required=True, help="the checked-out experiment file")
-    start.add_argument("--context", required=True, help="kubeconfig context for the run")
-    start.add_argument("--file-hash", required=True, help="the hash the request was made for")
+    start.add_argument(
+        "--gate",
+        choices=["environment", "label"],
+        default="environment",
+        help="environment: the run was dispatched and a reviewer approved the deployment. "
+        "label: an approver added the approve label (default: %(default)s)",
+    )
+    start.add_argument("--file", help="environment gate: the checked-out experiment file")
+    start.add_argument("--context", help="environment gate: kubeconfig context for the run")
+    start.add_argument("--file-hash", help="environment gate: the hash the request was for")
+    start.add_argument("--approver", help="label gate: the login that added the label")
+    start.add_argument(
+        "--approvers",
+        help=f"label gate: comma-separated logins allowed to approve (default: ${APPROVERS_ENV})",
+    )
+    start.add_argument(
+        "--github-output",
+        help="label gate: append file= and context= lines here for later steps",
+    )
     start.add_argument(
         "--allow-context",
         action="append",
@@ -103,6 +120,11 @@ def _cmd_start(args: argparse.Namespace) -> int:
     runs = _runs(args)
     if runs is None:
         return EXIT_USAGE
+    if args.gate == "label":
+        return _start_on_label(args, runs)
+    if not (args.file and args.context and args.file_hash):
+        print("the environment gate needs --file, --context and --file-hash", file=sys.stderr)
+        return EXIT_USAGE
     path = Path(args.file)
     try:
         actual = file_hash(path)
@@ -127,6 +149,35 @@ def _cmd_start(args: argparse.Namespace) -> int:
     except GitHubRunError as exc:
         print(f"github-run start refused: {exc}", file=sys.stderr)
         return EXIT_FAILED
+    print(json.dumps(req.to_json(), sort_keys=True))
+    return EXIT_OK
+
+
+def _start_on_label(args: argparse.Namespace, runs: GitHubRuns) -> int:
+    if not args.approver:
+        print("the label gate needs --approver", file=sys.stderr)
+        return EXIT_USAGE
+    raw = args.approvers if args.approvers is not None else os.environ.get(APPROVERS_ENV, "")
+    approvers = [name.strip() for name in raw.split(",") if name.strip()]
+    if not approvers:
+        print(f"no approvers: set --approvers or {APPROVERS_ENV}", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        req = runs.start_on_label(
+            args.request,
+            run_id=args.run_id,
+            approver=args.approver,
+            approvers=approvers,
+            hash_file=file_hash,
+            allowed_contexts=_allowed(args),
+        )
+    except GitHubRunError as exc:
+        print(f"github-run start refused: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+    if args.github_output:
+        # Both values were checked against plain-name patterns when the request was made.
+        with open(args.github_output, "a", encoding="utf-8") as handle:
+            handle.write(f"file={req.file}\ncontext={req.context}\n")
     print(json.dumps(req.to_json(), sort_keys=True))
     return EXIT_OK
 
