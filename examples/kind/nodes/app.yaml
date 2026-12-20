@@ -1,5 +1,7 @@
-# Workload for the node fault examples. Four replicas spread over both workers,
-# with a PodDisruptionBudget that a drain must respect.
+# Workload for the node fault examples. Four replicas, two on each worker, with a
+# PodDisruptionBudget that a drain must respect. The spread is a hard rule so a
+# drain always has pods to evict. Tainted nodes (the control plane, and a cordoned
+# worker) are left out of the spread, so evicted pods can move to the other worker.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -23,7 +25,8 @@ spec:
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: kubernetes.io/hostname
-          whenUnsatisfiable: ScheduleAnyway
+          whenUnsatisfiable: DoNotSchedule
+          nodeTaintsPolicy: Honor
           labelSelector:
             matchLabels:
               app: web

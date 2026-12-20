@@ -59,6 +59,8 @@ kind-nodes-up:
 
 nodes-demo-up:
 	kubectl --context kind-$(NODES_CLUSTER) apply -f examples/kind/nodes/app.yaml
+	# Restart so the pods are spread over both workers again after an earlier drain.
+	kubectl --context kind-$(NODES_CLUSTER) -n tremor-nodes rollout restart deploy/web
 	kubectl --context kind-$(NODES_CLUSTER) -n tremor-nodes rollout status deploy/web --timeout=180s
 
 e2e-nodes: nodes-demo-up
