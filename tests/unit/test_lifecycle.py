@@ -135,6 +135,12 @@ def test_runs_that_do_not_execute_this_approval_are_ignored(run: dict[str, Any])
     assert current_state(NAME, HASH, _approval(), [run]) is LifecycleState.REVIEW
 
 
+def test_utc_written_as_z_is_read() -> None:
+    run = _record("held")
+    run["startedAt"] = "2026-12-20T12:05:00Z"
+    assert current_state(NAME, HASH, _approval(), [run]) is LifecycleState.COMPLETED
+
+
 # --- state a run leaves the file in ----------------------------------------------
 
 
