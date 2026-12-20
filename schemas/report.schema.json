@@ -246,6 +246,62 @@
       "title": "Metadata",
       "type": "object"
     },
+    "PlatformDelivery": {
+      "description": "Outcome of one platform send, recorded on the run. Holds no URL or credential.",
+      "properties": {
+        "platform": {
+          "enum": [
+            "incident_io",
+            "pagerduty",
+            "komodor"
+          ],
+          "title": "Platform",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "alert",
+            "change_event",
+            "custom_event"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "action": {
+          "title": "Action",
+          "type": "string"
+        },
+        "attempts": {
+          "title": "Attempts",
+          "type": "integer"
+        },
+        "delivered": {
+          "title": "Delivered",
+          "type": "boolean"
+        },
+        "httpStatus": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Httpstatus"
+        }
+      },
+      "required": [
+        "platform",
+        "kind",
+        "action",
+        "attempts",
+        "delivered"
+      ],
+      "title": "PlatformDelivery",
+      "type": "object"
+    },
     "PodDeleteFault": {
       "additionalProperties": false,
       "description": "Delete pods and let their controller replace them.",
@@ -827,6 +883,14 @@
         }
       ],
       "default": null,
+      "x-tremor-sensitivity": "public"
+    },
+    "platformSinks": {
+      "items": {
+        "$ref": "#/$defs/PlatformDelivery"
+      },
+      "title": "Platformsinks",
+      "type": "array",
       "x-tremor-sensitivity": "public"
     },
     "blastRadiusEnforced": {

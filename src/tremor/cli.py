@@ -32,6 +32,17 @@ from tremor.findings import (
     load_records,
     write_findings,
 )
+from tremor.platforms import (
+    INCIDENT_IO_TOKEN_ENV,
+    KOMODOR_API_KEY_ENV,
+    PAGERDUTY_ROUTING_KEY_ENV,
+    PlatformRequest,
+    incident_io_request,
+    komodor_request,
+    pagerduty_requests,
+    send,
+    validate_platform_url,
+)
 from tremor.probes import ProbeEvaluator, Prober
 from tremor.readback import (
     VerificationError,
@@ -118,6 +129,59 @@ def _confirm(exp: Experiment, context: str | None, engine_name: str) -> bool:
     return input("Proceed? [y/N] ").strip().lower() in {"y", "yes"}
 
 
+def _check_platforms(args: argparse.Namespace) -> str | None:
+    """Return why the platform sink options cannot be used, or None if they can."""
+    if args.pagerduty_trigger and not args.pagerduty:
+        return "--pagerduty-trigger needs --pagerduty"
+    wanted = [
+        ("--incident-io", args.incident_io, INCIDENT_IO_TOKEN_ENV),
+        ("--pagerduty", args.pagerduty, PAGERDUTY_ROUTING_KEY_ENV),
+        ("--komodor", args.komodor, KOMODOR_API_KEY_ENV),
+    ]
+    for flag, value, env in wanted:
+        if not value:
+            continue
+        if isinstance(value, str):
+            try:
+                validate_platform_url(value)
+            except SinkError as exc:
+                return f"{flag}: {exc}"
+        if not os.environ.get(env):
+            return f"{flag} needs {env} to be set"
+    return None
+
+
+def _send_to_platforms(args: argparse.Namespace, result: RunResult, json_path: Path) -> None:
+    if not (args.incident_io or args.pagerduty or args.komodor):
+        return
+    if result.dry_run:
+        print("platform sinks: dry run, nothing sent", file=sys.stderr)
+        return
+    requests: list[PlatformRequest] = []
+    if args.incident_io:
+        request = incident_io_request(result, args.incident_io, os.environ[INCIDENT_IO_TOKEN_ENV])
+        if request is not None:
+            requests.append(request)
+    if args.pagerduty:
+        requests.extend(
+            pagerduty_requests(
+                result, os.environ[PAGERDUTY_ROUTING_KEY_ENV], trigger=args.pagerduty_trigger
+            )
+        )
+    if args.komodor:
+        requests.append(komodor_request(result, args.komodor, os.environ[KOMODOR_API_KEY_ENV]))
+    for request in requests:
+        delivery = send(request)
+        result.platform_sinks.append(delivery)
+        if not delivery.delivered:
+            print(
+                f"{request.platform} {request.kind}: not delivered after "
+                f"{delivery.attempts} attempt(s)",
+                file=sys.stderr,
+            )
+    json_path.write_text(result.model_dump_json(indent=2, by_alias=True) + "\n", encoding="utf-8")
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     exp = _load(args.file)
     if exp is None:
@@ -132,6 +196,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
         if not secret:
             print(f"--sink needs {SINK_SECRET_ENV} to be set; nothing was run", file=sys.stderr)
             return EXIT_USAGE
+    platform_problem = _check_platforms(args)
+    if platform_problem:
+        print(f"{platform_problem}; nothing was run", file=sys.stderr)
+        return EXIT_USAGE
     approved_by: str | None = None
     if args.approved:
         try:
@@ -177,6 +245,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         )
         if not delivery.delivered:
             print(f"sink: not delivered after {delivery.attempts} attempt(s)", file=sys.stderr)
+    _send_to_platforms(args, result, json_path)
     code = EXIT_OK if _succeeded(result, args.expect) else EXIT_RUN_FAILED
     if args.json:
         print(
@@ -812,6 +881,28 @@ def _parser() -> argparse.ArgumentParser:
         choices=["json", "cloudevents"],
         default="json",
         help="event format for --sink (default: %(default)s)",
+    )
+    run.add_argument(
+        "--incident-io",
+        metavar="URL",
+        help="send an alert event to this incident.io HTTP alert source: firing when the run "
+        f"is refuted or aborted, resolved when it holds. Needs {INCIDENT_IO_TOKEN_ENV}",
+    )
+    run.add_argument(
+        "--pagerduty",
+        action="store_true",
+        help=f"send a PagerDuty change event (never pages). Needs {PAGERDUTY_ROUTING_KEY_ENV}",
+    )
+    run.add_argument(
+        "--pagerduty-trigger",
+        action="store_true",
+        help="with --pagerduty, also trigger a PagerDuty alert when the run is refuted, "
+        "aborted or fails to restore. Off by default: planned experiments should not page",
+    )
+    run.add_argument(
+        "--komodor",
+        metavar="URL",
+        help=f"send a Komodor custom event to this endpoint. Needs {KOMODOR_API_KEY_ENV}",
     )
     run.set_defaults(func=_cmd_run)
     return parser

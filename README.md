@@ -190,6 +190,21 @@ Each finding has an id built from the experiment, the context and the kind, so t
 
 The event has the experiment name, engine, verdict, status, symptoms, dry-run flag, times, file hash and approver. It leaves out the kubeconfig context, probe URLs and details, abort and halt notes, and error text. Delivery retries connection errors, 429 and 5xx up to three attempts in total, with a one-second and then two-second wait. It does not follow redirects. The outcome is written to the report as `sink`. A failed delivery prints a warning and does not change the run's exit code.
 
+## Platform sinks
+
+`tremor run` can also tell incident.io, PagerDuty and Komodor how a run went. Each one is off unless you pass its option, takes its credential from an environment variable only, and refuses to start the run if that variable is missing. They send the same sanitised fields as the webhook sink plus the blast-radius namespace, never the whole `report.json`. The kubeconfig context is used only inside a hashed deduplication key. Dry runs send nothing. Each send is recorded in the report under `platformSinks`, without URLs or credentials, and a failed send prints a warning without changing the exit code. Retries follow the webhook sink.
+
+A run needs attention when it is refuted, aborted, or its restore failed.
+
+| Option | Credential | What is sent |
+| --- | --- | --- |
+| `--incident-io URL` | `TREMOR_INCIDENT_IO_TOKEN` (sent as a Bearer token) | An alert event to your HTTP alert source: `firing` when the run needs attention, `resolved` with the same key when the experiment next holds, nothing for other runs. Whether it pages anyone is set by your alert routes. |
+| `--pagerduty` | `TREMOR_PAGERDUTY_ROUTING_KEY` (Events API v2 integration key) | A change event for every run. Change events never page. |
+| `--pagerduty-trigger` | as above | Also triggers an alert when the run needs attention: `critical` if the restore failed, otherwise `error`. Off by default, because a planned experiment should not page anyone. |
+| `--komodor URL` | `TREMOR_KOMODOR_API_KEY` (sent as `x-api-key`) | A custom event scoped to the blast-radius namespace, severity `info`, `warning` (refuted) or `error` (aborted or restore failed). |
+
+Put the credential in its variable, not in the URL: a URL with a `token` or key query parameter is refused. The incident.io URL is the one shown on your alert source's setup page. Komodor's documentation does not publish the custom events endpoint URL, so pass the one Komodor gives your account. Komodor custom events need a paid or trial plan. PagerDuty's EU region and incident.io alert attributes beyond `metadata` are not handled yet.
+
 ## Trackers
 
 `tremor track --repo owner/name` creates one GitHub issue for each finding in `tremor-findings/findings.json`. Each issue is labelled `tremor` and `proposed` and says what Tremor observed, with no guess at the cause. Set `GITHUB_TOKEN` to a token with issues write access. Use `--dry-run` to see what would be created without sending anything, and no token is needed for that.
@@ -247,6 +262,7 @@ Built:
 - Experiment runs write `report.json` and `report.md`, with no internal fields exposed to later steps.
 - `tremor findings` derives findings from reports, with stable ids.
 - `tremor run --sink` posts a signed event to a webhook, in JSON or CloudEvents.
+- `tremor run --incident-io`, `--pagerduty` and `--komodor` send sanitised events to those platforms. PagerDuty gets change events, and alerts only with `--pagerduty-trigger`.
 - `tremor track --repo` creates one GitHub issue per finding, deduplicated by a hidden marker. Drafting from an optional command is supported, and the evidence block is always written by Tremor.
 - `tremor track --jira-project` does the same on Jira Cloud, deduplicated by a finding label, with required fields checked against the create metadata.
 
@@ -255,7 +271,6 @@ Built:
 
 Planned, not built:
 
-- Platform sinks for incident.io, PagerDuty change events, and Komodor.
 - Remediation proposals as draft pull requests in the workload repository, which never merge. Two approvals are required: one in the console, and one in code review.
 
 The verification step matters most. A fix is only accepted when the same experiment is held again, not when someone closes the issue.
