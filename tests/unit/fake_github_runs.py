@@ -186,3 +186,34 @@ class FakeGitHubRuns:
                 self.project_items[item_id]["fields"][field["id"]] = field["value"]
             return 200, {"id": item_id}
         return 404, {"message": f"no route {method} {path}"}
+
+
+class FakeLabelGate(FakeGitHubRuns):
+    """Adds issue authorship, closing and label events for the label gate."""
+
+    def __init__(self, *, agent: str = "tremor-agent[bot]", **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.agent = agent
+        self.events: dict[int, list[dict[str, Any]]] = {}
+
+    def add_label(self, number: int, label: str, actor: str) -> None:
+        self.issues[number]["labels"].append({"name": label})
+        self.events.setdefault(number, []).append(
+            {"event": "labeled", "label": {"name": label}, "actor": {"login": actor}}
+        )
+
+    def close(self, number: int, actor: str, reason: str = "not_planned") -> None:
+        self.issues[number].update(
+            {"state": "closed", "state_reason": reason, "closed_by": {"login": actor}}
+        )
+
+    def _route(self, method: str, path: str, payload: dict[str, Any]) -> tuple[int, Any]:
+        repo = f"/repos/{REPO}"
+        if method == "POST" and path == f"{repo}/issues":
+            status, issue = super()._route(method, path, payload)
+            issue["user"] = {"login": self.agent}
+            return status, issue
+        if method == "GET" and path.startswith(f"{repo}/issues/") and path.endswith("/events"):
+            number = int(path.removeprefix(f"{repo}/issues/").split("/")[0])
+            return 200, self.events.get(number, [])
+        return super()._route(method, path, payload)
