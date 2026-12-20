@@ -93,6 +93,9 @@ def _started(record: Mapping[str, Any]) -> datetime | None:
     value = record.get("startedAt")
     if not isinstance(value, str):
         return None
+    if value.endswith("Z"):
+        # Pydantic writes UTC as "Z", which fromisoformat only accepts from Python 3.11.
+        value = value[:-1] + "+00:00"
     try:
         started = datetime.fromisoformat(value)
     except ValueError:
