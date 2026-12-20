@@ -1,0 +1,142 @@
+"""`tremor github-run`: the steps the example workflow calls. Fake GitHub only."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from tests.unit.fake_github_runs import REPO, WORKFLOW, FakeGitHubRuns
+from tremor import cli, github_runs
+from tremor.approval import file_hash
+from tremor.github_runs import GitHubRunConfig, GitHubRuns, parse_request
+
+CONTEXT = "kind-tremor"
+
+
+@pytest.fixture
+def gh(monkeypatch: pytest.MonkeyPatch) -> FakeGitHubRuns:
+    fake = FakeGitHubRuns()
+    monkeypatch.setattr(github_runs, "_default_transport", fake)
+    monkeypatch.setenv("TREMOR_GITHUB_TOKEN", "token")
+    return fake
+
+
+def _requested(gh: FakeGitHubRuns, experiment_file: Path) -> int:
+    runs = GitHubRuns(GitHubRunConfig(repo=REPO, workflow=WORKFLOW), "token", transport=gh)
+    req = runs.request_run(
+        experiment="demo",
+        file=experiment_file.name,
+        context=CONTEXT,
+        file_hash=file_hash(experiment_file),
+        requested_by="mcp",
+    )
+    gh.review(9001, "approved", "sam")
+    gh.set_run(9001, "in_progress")
+    return req.number
+
+
+def _start_argv(number: int, experiment_file: Path, digest: str) -> list[str]:
+    return [
+        "github-run", "start",
+        "--repo", REPO,
+        "--request", str(number),
+        "--run-id", "9001",
+        "--file", str(experiment_file),
+        "--context", CONTEXT,
+        "--file-hash", digest,
+        "--allow-context", CONTEXT,
+    ]  # fmt: skip
+
+
+def test_start_checks_the_checked_out_bytes(gh: FakeGitHubRuns, experiment_file: Path) -> None:
+    number = _requested(gh, experiment_file)
+    digest = file_hash(experiment_file)
+    experiment_file.write_text(experiment_file.read_text() + "\n# edited\n", encoding="utf-8")
+
+    code = cli.main(_start_argv(number, experiment_file, digest))
+
+    assert code == cli.EXIT_RUN_FAILED
+    assert parse_request(gh.issues[number]["body"])["state"] == "awaiting-approval"  # type: ignore[index]
+
+
+def test_start_then_finish(gh: FakeGitHubRuns, experiment_file: Path, tmp_path: Path) -> None:
+    number = _requested(gh, experiment_file)
+    summary = tmp_path / "summary.json"
+    summary.write_text(json.dumps({"status": "completed", "verdict": "held"}), encoding="utf-8")
+
+    assert cli.main(_start_argv(number, experiment_file, file_hash(experiment_file))) == 0
+    code = cli.main(
+        [
+            "github-run",
+            "finish",
+            "--repo",
+            REPO,
+            "--request",
+            str(number),
+            "--run-id",
+            "9001",
+            "--summary",
+            str(summary),
+        ]  # fmt: skip
+    )
+
+    assert code == 0
+    assert parse_request(gh.issues[number]["body"])["state"] == "held"  # type: ignore[index]
+
+
+def test_allowed_contexts_can_come_from_the_environment(
+    gh: FakeGitHubRuns, experiment_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    number = _requested(gh, experiment_file)
+    monkeypatch.setenv("TREMOR_ALLOWED_CONTEXTS", f"other, {CONTEXT}")
+    argv = _start_argv(number, experiment_file, file_hash(experiment_file))[:-2]
+
+    assert cli.main(argv) == 0
+
+
+def test_finish_with_a_missing_summary_records_failed(
+    gh: FakeGitHubRuns, experiment_file: Path, tmp_path: Path
+) -> None:
+    number = _requested(gh, experiment_file)
+
+    code = cli.main(
+        [
+            "github-run",
+            "finish",
+            "--repo",
+            REPO,
+            "--request",
+            str(number),
+            "--run-id",
+            "9001",
+            "--summary",
+            str(tmp_path / "missing.json"),
+        ]  # fmt: skip
+    )
+
+    assert code == 0
+    assert parse_request(gh.issues[number]["body"])["state"] == "failed"  # type: ignore[index]
+
+
+def test_show_prints_json(
+    gh: FakeGitHubRuns, experiment_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    number = _requested(gh, experiment_file)
+
+    code = cli.main(["github-run", "show", "--repo", REPO, "--request", str(number)])
+
+    assert code == 0
+    assert json.loads(capsys.readouterr().out)["state"] == "awaiting-approval"
+
+
+def test_needs_a_token(
+    gh: FakeGitHubRuns, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("TREMOR_GITHUB_TOKEN")
+
+    code = cli.main(["github-run", "show", "--repo", REPO, "--request", "1"])
+
+    assert code == cli.EXIT_USAGE
+    assert "TREMOR_GITHUB_TOKEN" in capsys.readouterr().err
