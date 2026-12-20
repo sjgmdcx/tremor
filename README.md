@@ -215,15 +215,58 @@ Built:
 - `tremor run --sink` posts a signed event to a webhook, in JSON or CloudEvents.
 - `tremor track --repo` creates one GitHub issue per finding, deduplicated by a hidden marker. Drafting from an optional command is supported, and the evidence block is always written by Tremor.
 - `tremor mcp` exposes read tools, and a gated run tool that needs a single-use confirmation.
+- `tremor remediate` turns a finding into a proposed diff for the workload's repository, needs a sign-off from someone other than its author, and opens it as a draft pull request. It never merges. See [Remediation proposals and draft PRs](#remediation-proposals-and-draft-prs).
 
 Planned, not built:
 
 - Jira as a tracker, using the same contract as GitHub.
 - Status read-back, so a closed item reopens its finding when the verification run is refuted.
 - Platform sinks for incident.io, PagerDuty change events, and Komodor.
-- Remediation proposals as draft pull requests in the workload repository, which never merge. Two approvals are required: one in the console, and one in code review.
 
 The verification step matters most. A fix is only accepted when the same experiment is held again, not when someone closes the issue.
+
+## Remediation proposals and draft PRs
+
+`tremor remediate` turns a finding into a proposed change in the workload's own repository and, once a second person signs it off, opens it there as a draft pull request. It is off unless `TREMOR_REMEDIATION=1` is set. `list`, `show` and `schema` only read records and work either way. This is what the console's remediation mode calls, and every command that returns a record takes `--json`.
+
+A run shows symptoms, not causes. Tremor saw a single replica or a slow restore. It cannot see why. So a proposal is a suggestion for the team that owns the workload, and the fix lives in that team's repository, not in Tremor's.
+
+```sh
+export TREMOR_REMEDIATION=1
+tremor remediate propose --finding f-1a2b3c4d5e6f --repo acme/checkout \
+  --file deploy/checkout.yaml --source-dir ../checkout --by dana
+tremor remediate show p-0123456789ab          # the diff, the finding, who wrote it
+tremor remediate approve p-0123456789ab --by sam
+TREMOR_REMEDIATION_TOKEN=... tremor remediate open-pr p-0123456789ab
+tremor remediate status p-0123456789ab        # PR state, and whether it still matches
+```
+
+A proposal is a record in `tremor-proposals/<id>.json`, with a published [JSON Schema](schemas/proposal.schema.json). It holds the finding, the target repository and base branch, a unified diff, the Git blob id of each file before and after, the authors, and the title and problem text. Its content hash covers all of these.
+
+Where the diff comes from:
+
+- **Templates** for known, mechanical patterns. `replicas` changes an explicit `replicas: 1` to 2 (or `--replicas N`, up to 10) in a file holding exactly one Deployment or StatefulSet, and is the default for a `single_replica` finding. `pdb` adds a PodDisruptionBudget beside the manifest. A PDB covers drains and evictions, not a direct pod delete, so it will not change the result of a pod-delete experiment by itself. Other finding kinds have no default template.
+- **Your own agent**, through the same contract as `--draft-command`: `--fix-command CMD` gets the finding (without report paths), the repository name and the files you named as JSON on stdin, and returns `{"title", "problem", "patch"}` on stdout. Tremor runs it without a shell and names no provider. The patch may change only the files it was given and add files only in the same directories. A file holding a Kubernetes `Secret` is never sent. If the command fails or returns something invalid, `propose` fails with the reason. It does not fall back to a template.
+
+The two gates:
+
+1. **Sign-off in Tremor.** `approve --by NAME` records a named approver against the content hash. The approver must not be an author. Authors are whoever proposed the change and anyone who edited the diff with `edit`. Editing clears the approval. Approval is checked by recomputing the hash, so a record changed by hand stops counting as approved. `reject --by NAME --reason TEXT` is final for that proposal.
+2. **Review in the workload's repository.** The pull request is always a draft. Its review and CI happen there. Tremor has no merge call.
+
+What `open-pr` checks, in order. It refuses before any request if the approval does not match, the proposal was rejected, or it already has a pull request. It refuses if an open pull request already carries the same finding. It reads each file on the base branch and blocks if any blob id differs from what the approver saw. It applies the approved diff, commits it to `tremor/remediate-<id>`, then reads the branch diff back from GitHub. If the changed files or their blob ids differ from the approved result in any way, it deletes the branch and opens nothing. If the repository will not accept a draft pull request, it deletes the branch and opens nothing. A blocked attempt is written to the proposal as `lastError`.
+
+The pull request body keeps the proposed text separate from the evidence, which Tremor writes from the finding. It names the approver, the content hash and the experiment to run again to verify the fix. Hidden comment markers in proposed text are made inert, so they cannot fake a finding or proposal marker. `status` reports whether the pull request is open, draft or merged, and warns if its files no longer match the approved diff, for example after someone pushed to the branch.
+
+Credentials come only from `TREMOR_REMEDIATION_TOKEN`. Use a fine-grained token for the one workload repository, with contents and pull requests write access. Requests go only to `api.github.com` and redirects are refused, so the token is not sent anywhere else.
+
+What this does not guarantee:
+
+- Names are records of a claim, not authentication, as for experiment approvals. Anyone who can write to `tremor-proposals/` can write a new approval. Keep proposals in a repository where changes need review, such as a protected branch.
+- The diff check compares file paths and contents. It does not check file modes, so a change to an executable file would also make it non-executable. Workload manifests are normally not executable.
+- The duplicate check uses GitHub search, which can lag by a few seconds to minutes.
+- The secret check only recognises Kubernetes `Secret` manifests. Only name files you would show a reviewer.
+- Changes under `.git/` and `.github/` are refused, as are deletes, renames, binary changes and any path that leaves the repository.
+- Only GitHub is supported. Running the verification experiment after merge is a separate, existing step: `tremor run --approved`.
 
 ## MCP server (read tools)
 
