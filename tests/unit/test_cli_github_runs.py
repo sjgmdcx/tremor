@@ -157,3 +157,54 @@ def test_mcp_refuses_github_runs_without_a_token(
 
     assert code == cli.EXIT_USAGE
     assert "TREMOR_GITHUB_TOKEN" in capsys.readouterr().err
+
+
+def test_label_start_writes_file_and_context_for_later_steps(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, experiment_file: Path
+) -> None:
+    from tests.unit.fake_github_runs import FakeLabelGate
+    from tremor.github_runs import APPROVE_LABEL
+
+    monkeypatch.chdir(tmp_path)
+    fake = FakeLabelGate()
+    monkeypatch.setattr(github_runs, "_default_transport", fake)
+    monkeypatch.setenv("TREMOR_GITHUB_TOKEN", "token")
+    monkeypatch.setenv("TREMOR_APPROVERS", "dana, sam")
+    monkeypatch.setenv("TREMOR_ALLOWED_CONTEXTS", CONTEXT)
+    runs = GitHubRuns(
+        GitHubRunConfig(repo=REPO, workflow=WORKFLOW, gate="label"), "token", transport=fake
+    )
+    number = runs.request_run(
+        experiment="demo",
+        file=experiment_file.name,
+        context=CONTEXT,
+        file_hash=file_hash(experiment_file),
+        requested_by="mcp",
+    ).number
+    fake.add_label(number, APPROVE_LABEL, "sam")
+    output = tmp_path / "github-output"
+
+    code = cli.main(
+        [
+            "github-run",
+            "start",
+            "--gate",
+            "label",
+            "--repo",
+            REPO,
+            "--request",
+            str(number),
+            "--run-id",
+            "4242",
+            "--approver",
+            "sam",
+            "--github-output",
+            str(output),
+        ]
+    )
+
+    assert code == 0
+    assert output.read_text().splitlines() == [
+        f"file={experiment_file.name}",
+        f"context={CONTEXT}",
+    ]

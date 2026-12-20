@@ -146,3 +146,19 @@ def test_github_runs_config_builds_a_run_config(tmp_path: Path) -> None:
 def test_github_runs_config_is_checked(tmp_path: Path, body: str) -> None:
     with pytest.raises(ToolConfigError):
         load_tool_config(_write(tmp_path / "config.yaml", body))
+
+
+def test_github_runs_gate_defaults_to_label(tmp_path: Path) -> None:
+    path = _write(tmp_path / "config.yaml", "githubRuns: {repo: acme/chaos}\n")
+
+    settings = load_tool_config(path).github_runs
+
+    assert settings is not None
+    assert settings.to_run_config().gate == "label"
+
+
+def test_github_runs_gate_is_checked(tmp_path: Path) -> None:
+    with pytest.raises(ToolConfigError):
+        load_tool_config(
+            _write(tmp_path / "config.yaml", "githubRuns: {repo: a/b, gate: anyone}\n")
+        )
