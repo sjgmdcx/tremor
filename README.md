@@ -267,7 +267,7 @@ Built:
 - `tremor track --repo` creates one GitHub issue per finding, deduplicated by a hidden marker. Drafting from an optional command is supported, and the evidence block is always written by Tremor.
 - `tremor track --jira-project` does the same on Jira Cloud, deduplicated by a finding label, with required fields checked against the create metadata.
 - `tremor status` reads item status back, and `tremor verify` comments on done items when an approved run holds and reopens them when the finding recurs. Rejected findings are never proposed again.
-- `tremor mcp` exposes read tools, and a gated run tool that needs a single-use confirmation.
+- `tremor mcp` exposes read tools, and a gated run tool that needs a single-use confirmation. `tremor mcp --http` serves the read tools over Streamable HTTP, with a bearer token.
 - `tremor remediate` turns a finding into a proposed diff for the workload's repository, needs a sign-off from someone other than its author, and opens it as a draft pull request. It never merges. See [Remediation proposals and draft PRs](#remediation-proposals-and-draft-prs).
 
 The verification step matters most. A fix is only accepted when the same experiment is held again, not when someone closes the issue.
@@ -333,6 +333,38 @@ Outputs leave out internal fields: abort and halt notes, errors, the kubeconfig 
 Tremor stores only the token's SHA-256 digest, and deletes the record on use. The run goes through the same CLI path as `tremor run --approved`, with `TREMOR_STARTED_BY=mcp`. If it overruns its timeout, Tremor sends SIGTERM so the runner restores the target. Abort is never exposed over MCP.
 
 This is a gate against an agent acting alone. It is not an identity check. Keep the confirmation directory (default `~/.tremor/confirmations`) outside any path the agent can write to.
+
+## MCP over Streamable HTTP
+
+`tremor mcp --http` serves the read tools over MCP's Streamable HTTP transport, for agents that cannot start a local process. The endpoint is `/mcp`. It needs nothing beyond the standard library.
+
+```bash
+export TREMOR_MCP_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+tremor mcp --http                 # http://127.0.0.1:8765/mcp
+```
+
+The client sends `Authorization: Bearer <token>` on every request. Most MCP clients take this as a configured header.
+
+The guard rails are enforced by Tremor, not left to deployment:
+
+- There is no unauthenticated mode. Without `TREMOR_MCP_TOKEN`, or with a token under 32 characters, Tremor refuses to start. A wrong or missing token gets 401.
+- The default bind is `127.0.0.1`. Any other address needs `--allow-remote`, and also `--tls-cert` and `--tls-key`, so the token never crosses a network in clear text. To use a TLS-terminating proxy instead, keep Tremor on loopback behind it.
+- The Host header must name the bind address, a loopback name, or a name given with `--allowed-host`. Requests with an Origin header are refused unless the origin is listed with `--allowed-origin`, so a web page cannot reach the server through DNS rebinding. Both checks run before the token check, and fail with 403.
+- `run_approved` is not offered over HTTP. It is left out of `tools/list` and refused if called, and `--allow-context` is a usage error with `--http`. The gated run tool works over stdio exactly as before. Its confirmation design assumes a person and an agent on the same machine, which HTTP does not guarantee.
+
+Protocol behaviour, following the [2025-11-25 transport spec](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports):
+
+- POST carries one JSON-RPC message. Requests get one `application/json` reply. Notifications and client responses get 202 with no body. Batches are refused.
+- `initialize` returns an `Mcp-Session-Id`. Later requests without it get 400, and with an unknown or expired one 404. DELETE ends a session. Sessions expire after an hour idle, and at most 64 are open at once.
+- GET returns 405, because the server has nothing to push. There is no SSE stream and no resumption.
+- The protocol version is negotiated at `initialize` (2025-11-25, 2025-06-18, 2025-03-26 or 2024-11-05). An unsupported `MCP-Protocol-Version` header gets 400. Stdio negotiates the same way.
+
+Limits:
+
+- The token is a shared secret, not an identity, and is not MCP's OAuth authorization flow. Clients that insist on OAuth discovery after a 401 will not connect.
+- One token per server. Rotating it means restarting Tremor.
+- There is no rate limit on failed tokens. The token's length is the defence.
+- Checked by hand against the official Python SDK (2.4.0) and TypeScript SDK (1.32.3) clients. Not yet tried with desktop or IDE agents.
 
 ## Observe mode
 
