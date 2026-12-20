@@ -169,3 +169,24 @@ def test_get_needs_a_number(tmp_path: Path, gh: FakeGitHubRuns) -> None:
     out = _call(_server(tmp_path, gh), "get_github_run", {"request": "1; rm -rf"})
 
     assert out["_isError"] is True
+
+
+def test_a_read_only_server_hides_and_refuses_the_request_tool(
+    tmp_path: Path, gh: FakeGitHubRuns, experiment_file: Path
+) -> None:
+    runs = GitHubRuns(GitHubRunConfig(repo=REPO, workflow=WORKFLOW), "token", transport=gh)
+    server = MCPServer(
+        report_dir=tmp_path / "reports",
+        findings_dir=tmp_path / "tremor-findings",
+        approvals_dir=tmp_path / "tremor-approvals",
+        experiments_dir=tmp_path,
+        allowed_contexts=[CONTEXT],
+        github_runs=runs,
+        read_only=True,
+    )
+    write_approval(experiment_file, tmp_path / "tremor-approvals", approved_by="Simon")
+
+    assert "request_github_run" not in _tools(server)
+    out = _call(server, "request_github_run", {"file": str(experiment_file), "context": CONTEXT})
+    assert out["_isError"] is True
+    assert gh.requests == []
