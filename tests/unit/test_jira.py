@@ -484,3 +484,15 @@ def test_cli_jira_creates_items_through_the_adapter(
     assert code == 0
     assert "created OPS-1" in capsys.readouterr().out
     assert len(fake.issues) == 1
+
+
+def test_a_redirect_response_is_an_error_not_a_result() -> None:
+    def redirect(
+        method: str, url: str, headers: dict[str, str], body: bytes | None
+    ) -> tuple[int, bytes]:
+        return 302, b'{"issues": []}'
+
+    tracker = JiraTracker(SITE, "OPS", "e", "t", transport=redirect)
+
+    with pytest.raises(TrackerError, match="302"):
+        tracker.find("f-demo-refuted")
