@@ -77,6 +77,10 @@
         "fault": {
           "discriminator": {
             "mapping": {
+              "host-stress": "#/$defs/HostStressFault",
+              "node-cordon": "#/$defs/NodeCordonFault",
+              "node-drain": "#/$defs/NodeDrainFault",
+              "node-stop": "#/$defs/NodeStopFault",
               "pod-delete": "#/$defs/PodDeleteFault"
             },
             "propertyName": "type"
@@ -84,12 +88,35 @@
           "oneOf": [
             {
               "$ref": "#/$defs/PodDeleteFault"
+            },
+            {
+              "$ref": "#/$defs/NodeCordonFault"
+            },
+            {
+              "$ref": "#/$defs/NodeDrainFault"
+            },
+            {
+              "$ref": "#/$defs/NodeStopFault"
+            },
+            {
+              "$ref": "#/$defs/HostStressFault"
             }
           ],
           "title": "Fault"
         },
         "blastRadius": {
           "$ref": "#/$defs/BlastRadius"
+        },
+        "nodes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeTarget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "abortConditions": {
           "items": {
@@ -116,6 +143,64 @@
         "duration"
       ],
       "title": "Experiment",
+      "type": "object"
+    },
+    "HostStressFault": {
+      "additionalProperties": false,
+      "description": "CPU or memory stress on the node's host, through chaosd's HTTPS API.",
+      "properties": {
+        "type": {
+          "const": "host-stress",
+          "title": "Type",
+          "type": "string"
+        },
+        "stressor": {
+          "enum": [
+            "cpu",
+            "memory"
+          ],
+          "title": "Stressor",
+          "type": "string"
+        },
+        "workers": {
+          "maximum": 64,
+          "minimum": 1,
+          "title": "Workers",
+          "type": "integer"
+        },
+        "load": {
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Load"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Size"
+        }
+      },
+      "required": [
+        "type",
+        "stressor",
+        "workers"
+      ],
+      "title": "HostStressFault",
       "type": "object"
     },
     "HttpProbe": {
@@ -244,6 +329,115 @@
         "name"
       ],
       "title": "Metadata",
+      "type": "object"
+    },
+    "NodeCordonFault": {
+      "additionalProperties": false,
+      "description": "Mark nodes unschedulable. Running pods stay where they are.",
+      "properties": {
+        "type": {
+          "const": "node-cordon",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "NodeCordonFault",
+      "type": "object"
+    },
+    "NodeDrainFault": {
+      "additionalProperties": false,
+      "description": "Cordon nodes, then evict their pods through the Eviction API.\n\nEvictions respect PodDisruptionBudgets. DaemonSet pods, mirror pods and pods in\nprotected namespaces are left alone. A pod with no controller, or with emptyDir\ndata unless ``deleteEmptyDirData`` is set, stops the drain before anything changes.",
+      "properties": {
+        "type": {
+          "const": "node-drain",
+          "title": "Type",
+          "type": "string"
+        },
+        "gracePeriodSeconds": {
+          "anyOf": [
+            {
+              "maximum": 300,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Graceperiodseconds"
+        },
+        "evictionTimeoutSeconds": {
+          "default": 120,
+          "maximum": 3600,
+          "minimum": 1,
+          "title": "Evictiontimeoutseconds",
+          "type": "integer"
+        },
+        "maxEvictions": {
+          "default": 20,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Maxevictions",
+          "type": "integer"
+        },
+        "deleteEmptyDirData": {
+          "default": false,
+          "title": "Deleteemptydirdata",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "NodeDrainFault",
+      "type": "object"
+    },
+    "NodeStopFault": {
+      "additionalProperties": false,
+      "description": "Stop the cloud VMs behind nodes through a provider adapter, and start them again.",
+      "properties": {
+        "type": {
+          "const": "node-stop",
+          "title": "Type",
+          "type": "string"
+        },
+        "provider": {
+          "const": "aws",
+          "title": "Provider",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "provider"
+      ],
+      "title": "NodeStopFault",
+      "type": "object"
+    },
+    "NodeTarget": {
+      "additionalProperties": false,
+      "description": "The nodes a node fault touches, named one by one. No selectors, no wildcards.",
+      "properties": {
+        "names": {
+          "items": {
+            "maxLength": 253,
+            "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+            "type": "string"
+          },
+          "maxItems": 3,
+          "minItems": 1,
+          "title": "Names",
+          "type": "array"
+        }
+      },
+      "required": [
+        "names"
+      ],
+      "title": "NodeTarget",
       "type": "object"
     },
     "PlatformDelivery": {
@@ -490,6 +684,14 @@
         "waitedSeconds": {
           "title": "Waitedseconds",
           "type": "number"
+        },
+        "manualActions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Manualactions",
+          "type": "array",
+          "x-tremor-sensitivity": "internal"
         }
       },
       "required": [
@@ -645,6 +847,27 @@
           ],
           "default": null,
           "title": "Takenat"
+        },
+        "nodes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Nodes",
+          "type": "array"
+        },
+        "readyNodes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Readynodes",
+          "type": "array"
+        },
+        "cordonedNodes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Cordonednodes",
+          "type": "array"
         }
       },
       "required": [

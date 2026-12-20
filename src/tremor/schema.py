@@ -33,6 +33,8 @@ API_VERSION = "tremor/v1alpha1"
 MAX_DURATION_SECONDS = 3600
 #: Hard ceiling on pods touched in one experiment. Deliberately small.
 MAX_PODS_CEILING = 10
+#: Hard ceiling on nodes touched in one experiment. The tool config can only lower it.
+MAX_NODES_CEILING = 3
 #: Namespaces Tremor refuses to target.
 PROTECTED_NAMESPACES = frozenset({"kube-system", "kube-public", "kube-node-lease"})
 
@@ -40,6 +42,11 @@ NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)
 DnsLabel = Annotated[
     str,
     StringConstraints(pattern=r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"),
+]
+
+NodeName = Annotated[
+    str,
+    StringConstraints(max_length=253, pattern=r"^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"),
 ]
 
 _HOST_RE = re.compile(r"[a-z0-9_.:\-]+")
@@ -167,8 +174,82 @@ class PodDeleteFault(_Model):
     grace_period_seconds: int | None = Field(default=None, ge=0, le=300)
 
 
-# A discriminated union with one member today; more fault types will join it.
-Fault = Annotated[PodDeleteFault, Field(discriminator="type")]
+class NodeCordonFault(_Model):
+    """Mark nodes unschedulable. Running pods stay where they are."""
+
+    type: Literal["node-cordon"]
+
+
+class NodeDrainFault(_Model):
+    """Cordon nodes, then evict their pods through the Eviction API.
+
+    Evictions respect PodDisruptionBudgets. DaemonSet pods, mirror pods and pods in
+    protected namespaces are left alone. A pod with no controller, or with emptyDir
+    data unless ``deleteEmptyDirData`` is set, stops the drain before anything changes.
+    """
+
+    type: Literal["node-drain"]
+    grace_period_seconds: int | None = Field(default=None, ge=0, le=300)
+    eviction_timeout_seconds: int = Field(default=120, ge=1, le=MAX_DURATION_SECONDS)
+    max_evictions: int = Field(default=20, ge=1, le=100)
+    delete_empty_dir_data: bool = False
+
+
+class NodeStopFault(_Model):
+    """Stop the cloud VMs behind nodes through a provider adapter, and start them again."""
+
+    type: Literal["node-stop"]
+    provider: Literal["aws"]
+
+
+_SIZE_RE = re.compile(r"^[0-9]+(B|KB|MB|GB|KiB|MiB|GiB)?$")
+
+
+class HostStressFault(_Model):
+    """CPU or memory stress on the node's host, through chaosd's HTTPS API."""
+
+    type: Literal["host-stress"]
+    stressor: Literal["cpu", "memory"]
+    workers: int = Field(ge=1, le=64)
+    #: CPU load per worker, percent. CPU only.
+    load: int | None = Field(default=None, ge=1, le=100)
+    #: Total memory across workers, such as 256MiB. Memory only.
+    size: str | None = None
+
+    @model_validator(mode="after")
+    def _fields_match_stressor(self) -> HostStressFault:
+        if self.stressor == "cpu":
+            if self.load is None:
+                raise ValueError("host-stress with stressor cpu needs load (1 to 100)")
+            if self.size is not None:
+                raise ValueError("size applies only to stressor memory")
+        else:
+            if self.size is None or not _SIZE_RE.fullmatch(self.size):
+                raise ValueError("host-stress with stressor memory needs size, such as 256MiB")
+            if self.load is not None:
+                raise ValueError("load applies only to stressor cpu")
+        return self
+
+
+Fault = Annotated[
+    PodDeleteFault | NodeCordonFault | NodeDrainFault | NodeStopFault | HostStressFault,
+    Field(discriminator="type"),
+]
+
+NODE_FAULT_TYPES = frozenset({"node-cordon", "node-drain", "node-stop", "host-stress"})
+
+
+class NodeTarget(_Model):
+    """The nodes a node fault touches, named one by one. No selectors, no wildcards."""
+
+    names: list[NodeName] = Field(min_length=1, max_length=MAX_NODES_CEILING)
+
+    @field_validator("names")
+    @classmethod
+    def _unique(cls, names: list[str]) -> list[str]:
+        if len(names) != len(set(names)):
+            raise ValueError("node names must be unique")
+        return names
 
 
 class BlastRadius(_Model):
@@ -223,6 +304,8 @@ class Experiment(_Model):
     steady_state: SteadyState = Field(default_factory=SteadyState)
     fault: Fault
     blast_radius: BlastRadius
+    #: Node faults only: the nodes to target, by name.
+    nodes: NodeTarget | None = None
     abort_conditions: list[AbortCondition] = Field(default_factory=list)
     restore: Restore = Field(default_factory=Restore)
     duration_seconds: int = Field(alias="duration")
@@ -233,12 +316,24 @@ class Experiment(_Model):
         return parse_duration(value)
 
     @model_validator(mode="after")
+    def _nodes_match_fault(self) -> Experiment:
+        if self.fault.type in NODE_FAULT_TYPES and self.nodes is None:
+            raise ValueError(f"fault {self.fault.type!r} needs nodes.names, listing each node")
+        if self.fault.type not in NODE_FAULT_TYPES and self.nodes is not None:
+            raise ValueError("nodes is only for node faults")
+        return self
+
+    @model_validator(mode="after")
     def _abort_conditions_reference_probes(self) -> Experiment:
         known = {p.name for p in self.steady_state.probes}
         for cond in self.abort_conditions:
             if cond.probe not in known:
                 raise ValueError(f"abort condition references unknown probe {cond.probe!r}")
         return self
+
+
+def is_node_fault(experiment: Experiment) -> bool:
+    return experiment.fault.type in NODE_FAULT_TYPES
 
 
 def parse_experiment(text: str) -> Experiment:

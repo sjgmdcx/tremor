@@ -51,3 +51,11 @@ def experiment_file(tmp_path: Path, valid_yaml: str) -> Path:
     path = tmp_path / "experiment.yaml"
     path.write_text(valid_yaml, encoding="utf-8")
     return path
+
+
+@pytest.fixture(autouse=True)
+def _no_user_tool_config(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Never read the developer's own tool config during tests."""
+    monkeypatch.setenv("TREMOR_CONFIG", str(tmp_path_factory.getbasetemp() / "no-config.yaml"))

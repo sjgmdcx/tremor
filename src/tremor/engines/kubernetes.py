@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from tremor.engines.base import EngineError, Injection, RestoreResult, TargetSnapshot
-from tremor.schema import Experiment
+from tremor.schema import Experiment, PodDeleteFault
 
 #: Default per-request timeout for Kubernetes API calls, in seconds.
 DEFAULT_REQUEST_TIMEOUT = 10.0
@@ -96,6 +96,9 @@ class KubernetesEngine:
         )
 
     def inject(self, experiment: Experiment, *, dry_run: bool = False) -> Injection:
+        fault = experiment.fault
+        if not isinstance(fault, PodDeleteFault):
+            raise EngineError(f"the {self.name} pod engine cannot run fault {fault.type!r}")
         br = experiment.blast_radius
         eligible = [p.metadata.name for p in self._list(experiment) if _is_eligible(p)]
         if not eligible:
@@ -104,7 +107,7 @@ class KubernetesEngine:
             )
         targets = sorted(self._rng.sample(eligible, k=min(br.max_pods, len(eligible))))
         started = datetime.now(timezone.utc)
-        grace = experiment.fault.grace_period_seconds
+        grace = fault.grace_period_seconds
         if not dry_run:
             for name in targets:
                 try:

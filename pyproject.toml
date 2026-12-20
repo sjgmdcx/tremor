@@ -65,4 +65,5 @@ addopts = "-ra --strict-markers"
 markers = [
     "kind: needs a running kind cluster (set TREMOR_KIND=1 to enable)",
     "chaos_mesh: needs kind with Chaos Mesh installed (set TREMOR_CHAOS_MESH=1 to enable)",
+    "kind_nodes: needs the two-worker kind cluster (set TREMOR_KIND_NODES=1 to enable)",
 ]

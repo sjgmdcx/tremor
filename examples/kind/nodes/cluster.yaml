@@ -1,0 +1,13 @@
+# kind cluster for node faults: one control plane and two workers. Node faults
+# refuse control-plane nodes and the last ready node, so at least two workers
+# are needed. NodePort 30090 is mapped to 127.0.0.1 on the host for the probe.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - containerPort: 30090
+        hostPort: 30090
+        listenAddress: 127.0.0.1
+  - role: worker
+  - role: worker

@@ -39,6 +39,10 @@ class TargetSnapshot(BaseModel):
     pods: list[str]
     ready: list[str]
     taken_at: datetime | None = None
+    #: Node faults only: the target nodes, which of them are Ready, and which are cordoned.
+    nodes: list[str] = Field(default_factory=list)
+    ready_nodes: list[str] = Field(default_factory=list)
+    cordoned_nodes: list[str] = Field(default_factory=list)
 
 
 class RestoreResult(BaseModel):
@@ -49,6 +53,8 @@ class RestoreResult(BaseModel):
     ok: bool
     detail: str = level(INTERNAL)
     waited_seconds: float
+    #: Steps a person must take because Tremor could not undo the fault itself.
+    manual_actions: list[str] = level(INTERNAL, default_factory=list)
 
 
 class Injection(BaseModel):
