@@ -208,3 +208,61 @@ def test_label_start_writes_file_and_context_for_later_steps(
         f"file={experiment_file.name}",
         f"context={CONTEXT}",
     ]
+
+
+def _tool_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> None:
+    path = tmp_path / "tool-config.yaml"
+    path.write_text(body, encoding="utf-8")
+    path.chmod(0o600)
+    monkeypatch.setenv("TREMOR_CONFIG", str(path))
+
+
+def test_allowed_contexts_fall_back_to_the_tool_config(
+    gh: FakeGitHubRuns, experiment_file: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    number = _requested(gh, experiment_file)
+    monkeypatch.delenv("TREMOR_ALLOWED_CONTEXTS", raising=False)
+    _tool_config(tmp_path, monkeypatch, f"allowedContexts: [{CONTEXT}]\n")
+    argv = _start_argv(number, experiment_file, file_hash(experiment_file))[:-2]
+
+    assert cli.main(argv) == 0
+
+
+def test_label_gate_approvers_fall_back_to_the_tool_config(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, experiment_file: Path
+) -> None:
+    from tests.unit.fake_github_runs import FakeLabelGate
+    from tremor.github_runs import APPROVE_LABEL
+
+    monkeypatch.chdir(tmp_path)
+    fake = FakeLabelGate()
+    monkeypatch.setattr(github_runs, "_default_transport", fake)
+    monkeypatch.setenv("TREMOR_GITHUB_TOKEN", "token")
+    monkeypatch.delenv("TREMOR_APPROVERS", raising=False)
+    monkeypatch.delenv("TREMOR_ALLOWED_CONTEXTS", raising=False)
+    _tool_config(
+        tmp_path, monkeypatch, f"allowedContexts: [{CONTEXT}]\napprovals:\n  approvers: [sam]\n"
+    )
+    runs = GitHubRuns(
+        GitHubRunConfig(repo=REPO, workflow=WORKFLOW, gate="label"), "token", transport=fake
+    )
+    number = runs.request_run(
+        experiment="demo",
+        file=experiment_file.name,
+        context=CONTEXT,
+        file_hash=file_hash(experiment_file),
+        requested_by="mcp",
+    ).number
+    fake.add_label(number, APPROVE_LABEL, "sam")
+
+    code = cli.main(
+        [
+            "github-run", "start", "--gate", "label",
+            "--repo", REPO,
+            "--request", str(number),
+            "--run-id", "4242",
+            "--approver", "sam",
+        ]
+    )  # fmt: skip
+
+    assert code == 0
