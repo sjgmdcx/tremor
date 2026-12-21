@@ -1,0 +1,44 @@
+# The volume run Jobs hand their reports to, and a pod that reads it back once the
+# Job has gone. The kind cluster's default storage class provides the volume.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: tremor-reports
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 100Mi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: reports-reader
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: reader
+      image: localhost/tremor-runner:ci
+      imagePullPolicy: Never
+      command: ["python3.13", "-c"]
+      args: ["import pathlib, sys; print(pathlib.Path(sys.argv[1]).read_text())"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      volumeMounts:
+        - name: reports
+          mountPath: /reports
+          readOnly: true
+  volumes:
+    - name: reports
+      persistentVolumeClaim:
+        claimName: tremor-reports

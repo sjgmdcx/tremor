@@ -2,6 +2,18 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## Report handoff from run Jobs
+
+**New**
+
+- `reports` in the tool config names a volume, an S3-compatible bucket or both. Each run Job hands its full, unredacted report to them before its pod goes. `reports.volume.retentionDays` removes old runs from the volume; a lifecycle rule does that for a bucket. See [Reports](runner.md#reports).
+- `status.reports` on an ExperimentApproval, and on the Experiment's `lastRun`, says where the report is.
+- `tremor config check` prints where reports go, and warns when a bucket has no credentials.
+
+**Changed behaviour**
+
+- None until you set `reports`. Once set, a run is refused before its fault starts if a store cannot take a report.
+
 ## Owner and API group in the Helm chart
 
 **New**

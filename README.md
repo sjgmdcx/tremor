@@ -154,6 +154,8 @@ The runner is a Deployment that watches for `Experiment` and `ExperimentApproval
 
 `tremor approve FILE --by NAME --as-resource` prints the approval resource. The Helm chart gives the Job no fault permissions until you list the namespaces, or enable the node faults, that it may act on. Control-plane faults cannot run from a pod. CI installs the chart on kind and runs one `pod-delete` experiment through it. The other faults have not been run from the runner on a real cluster.
 
+A Job's disk goes with its pod, so set `reports` in the [tool config](#tool-config) to hand each full report to [a volume or an S3-compatible bucket](docs/runner.md#reports). A run is refused before its fault starts if the report would have nowhere to go.
+
 See the [runner guide](docs/runner.md) for the flow and its limits, and the [chart README](deploy/helm/tremor/README.md) for installing it and what each account can do.
 
 ## Fault ledger and recovery
@@ -679,9 +681,12 @@ approvals:
   approvers: [alice, bob]              # who tremor approve --by may name; empty means anyone
 ledger:
   namespace: tremor-system             # fault ledger ConfigMaps; unset: runner pod's namespace, else default
+reports:                               # where in-cluster run Jobs hand the full report; one or both
+  volume: {claim: tremor-reports, retentionDays: 90}
+  bucket: {name: acme-chaos, region: eu-west-1}
 ```
 
-Unknown keys and wildcards are rejected. Credentials never go in this file: each sink and tracker reads its credential from the same environment variable as its flag, so a `token:` key is an error. Tremor refuses a config file that other users can write to, because anyone who can edit it can widen the allowlist, unless it sits on a read-only mount such as a ConfigMap volume. Keep it outside any path an agent can write to.
+Unknown keys and wildcards are rejected. Credentials never go in this file: each sink, tracker and reports bucket reads its credential from environment variables, so a `token:` key is an error. Tremor refuses a config file that other users can write to, because anyone who can edit it can widen the allowlist, unless it sits on a read-only mount such as a ConfigMap volume. Keep it outside any path an agent can write to.
 
 `tremor config check` validates the file offline. It reports every problem with its key, lists the credential variables the file needs and whether each is set (never the values), and exits 1 on an error. `--strict` also fails on warnings such as an unset variable, for checking the config where Tremor runs. `--json` prints the result for a pipeline.
 

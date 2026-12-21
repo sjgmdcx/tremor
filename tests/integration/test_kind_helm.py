@@ -138,8 +138,32 @@ def _approval_status(name: str) -> dict[str, Any]:
     return status
 
 
+def _read_stored_report(location: str, reader: dict[str, Any]) -> dict[str, Any]:
+    """Read ``report.json`` from the volume in a pod of its own, not the Job's."""
+    path = location.removeprefix("pvc/tremor-reports/")
+    reader["spec"]["containers"][0]["args"].append(f"/reports/{path}/report.json")
+    kubectl("-n", NS, "delete", "pod", "reports-reader", "--ignore-not-found")
+    kubectl("-n", NS, "apply", "-f", "-", stdin=yaml.safe_dump(reader))
+    kubectl(
+        "-n",
+        NS,
+        "wait",
+        "pod/reports-reader",
+        "--for=jsonpath={.status.phase}=Succeeded",
+        "--timeout=120s",
+    )
+    report: dict[str, Any] = json.loads(kubectl("-n", NS, "logs", "reports-reader"))
+    return report
+
+
 def test_a_basic_run_with_only_the_charts_permissions(tmp_path: Path) -> None:
-    """Experiment and approval in, Job out, the demo pod deleted and the run held."""
+    """Experiment and approval in, Job out, the demo pod deleted and the run held.
+
+    The full report is still readable from the volume once the Job and its pod are gone.
+    """
+    claim, reader = yaml.safe_load_all((HERE / "reports.yaml").read_text(encoding="utf-8"))
+    kubectl("-n", NS, "apply", "-f", "-", stdin=yaml.safe_dump(claim))
+
     experiment = yaml.safe_load((HERE / "demo-in-cluster.yaml").read_text(encoding="utf-8"))
     experiment["apiVersion"] = api_version()
     path = tmp_path / "experiment.yaml"
@@ -184,3 +208,11 @@ def test_a_basic_run_with_only_the_charts_permissions(tmp_path: Path) -> None:
     pod = json.loads(kubectl("-n", NS, "get", "pods", "-l", f"job-name={job}", "-o", "json"))
     (job_pod,) = pod["items"]
     assert job_pod["spec"]["serviceAccountName"] == "tremor-job"
+
+    (stored,) = status["reports"]
+    assert stored["delivered"] is True, stored
+    kubectl("-n", NS, "delete", "job", str(job), "--cascade=foreground", "--wait")
+    report = _read_stored_report(stored["location"], reader)
+    assert report["runId"] == status["runId"]
+    assert report["verdict"] == "held"
+    assert report["approvedBy"] == "ci"

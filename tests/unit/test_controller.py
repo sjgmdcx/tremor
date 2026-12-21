@@ -429,3 +429,70 @@ def test_one_broken_object_does_not_stop_the_others(
 
 def test_module_exposes_phases() -> None:
     assert frozenset({"Completed", "Failed", "Refused"}) == controller.TERMINAL_PHASES
+
+
+# --- report handoff ---------------------------------------------------------------------
+
+
+def _created_job(cluster: FakeCluster) -> dict[str, Any]:
+    (job,) = cluster.jobs.values()
+    return job
+
+
+def test_job_mounts_the_reports_volume_when_one_is_configured(
+    cluster: FakeCluster, manifest: dict[str, Any]
+) -> None:
+    config = ToolConfig.model_validate({"reports": {"volume": {"claim": "tremor-reports"}}})
+    _approve(cluster, manifest)
+    _reconcile(cluster, _ctx(config))
+    pod = _created_job(cluster)["spec"]["template"]["spec"]
+    assert {
+        "name": "reports",
+        "persistentVolumeClaim": {"claimName": "tremor-reports"},
+    } in pod["volumes"]
+    assert {"name": "reports", "mountPath": "/var/lib/tremor/reports"} in pod["containers"][0][
+        "volumeMounts"
+    ]
+    # The container is not root, so the volume must be given to its group.
+    assert pod["securityContext"]["fsGroup"] == 65532
+    assert pod["securityContext"]["fsGroupChangePolicy"] == "OnRootMismatch"
+
+
+@pytest.mark.parametrize("reports", [{}, {"bucket": {"name": "acme-chaos", "region": "eu-west-1"}}])
+def test_job_has_no_claim_without_a_reports_volume(
+    cluster: FakeCluster, manifest: dict[str, Any], reports: dict[str, Any]
+) -> None:
+    _approve(cluster, manifest)
+    _reconcile(cluster, _ctx(ToolConfig.model_validate({"reports": reports})))
+    pod = _created_job(cluster)["spec"]["template"]["spec"]
+    assert [v["name"] for v in pod["volumes"]] == ["config", "tmp"]
+    assert "fsGroup" not in pod["securityContext"]
+
+
+def _finish(cluster: FakeCluster, manifest: dict[str, Any], **summary: Any) -> dict[str, Any]:
+    _approve(cluster, manifest)
+    _reconcile(cluster)
+    (name,) = cluster.jobs
+    cluster.finish_job(name, succeeded=True, message=_summary(**summary))
+    _reconcile(cluster)
+    return _apr_status(cluster)
+
+
+def test_status_says_where_the_report_is(cluster: FakeCluster, manifest: dict[str, Any]) -> None:
+    reports = [{"store": "bucket", "delivered": True, "location": "s3://acme-chaos/r/demo/run"}]
+    status = _finish(cluster, manifest, reports=reports)
+    assert status["reports"] == reports
+    assert _exp_status(cluster)["lastRun"]["reports"] == reports
+
+
+def test_status_message_says_when_a_report_was_not_stored(
+    cluster: FakeCluster, manifest: dict[str, Any]
+) -> None:
+    status = _finish(
+        cluster,
+        manifest,
+        reports=[{"store": "bucket", "delivered": False, "error": "HTTP 403 AccessDenied"}],
+    )
+    assert status["phase"] == "Completed"
+    assert status["verdict"] == "held"
+    assert "report not stored in bucket: HTTP 403 AccessDenied" in status["message"]
