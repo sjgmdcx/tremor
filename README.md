@@ -620,7 +620,7 @@ make e2e-nodes                           # the end-to-end tests
 
 ## Runner image
 
-Tremor runs in a cluster from a distroless container image: the Wolfi Python 3.13 runtime and Tremor, with no shell, no package manager and a numeric non-root user (65532). It is built with [melange](https://github.com/chainguard-dev/melange) and [apko](https://github.com/chainguard-dev/apko) on [Wolfi](https://github.com/wolfi-dev). No container daemon is involved at any step: melange builds packages in bubblewrap, apko assembles the image from them, skopeo pushes it and cosign signs it. Images are built for `linux/amd64` and `linux/arm64`.
+Tremor runs in a cluster from a distroless container image: the Wolfi Python 3.13 runtime and Tremor, with no shell, no package manager and a numeric non-root user (65532). It is built with [melange](https://github.com/chainguard-dev/melange) and [apko](https://github.com/chainguard-dev/apko) on [Wolfi](https://github.com/wolfi-dev). No container daemon is involved at any step: melange builds packages in bubblewrap, apko assembles the image from them, skopeo pushes it and cosign signs it. Images are built for `linux/amd64` and `linux/arm64`, about 37 MB compressed and 141 MB on disk, more than a third of it the Kubernetes client.
 
 | File | What it is |
 | --- | --- |
