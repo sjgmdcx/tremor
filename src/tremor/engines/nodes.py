@@ -38,6 +38,7 @@ from tremor.engines.base import (
     EngineError,
     Injection,
     RestoreResult,
+    StopCheck,
     TargetSnapshot,
     UndoAction,
     UndoRecorder,
@@ -210,10 +211,18 @@ class NodeEngine:
         self._touched: set[str] = set()
         self._recorder: UndoRecorder | None = None
         self._run_id: str | None = None
+        self._stop_check: StopCheck | None = None
 
     def set_undo_recorder(self, recorder: UndoRecorder | None, run_id: str) -> None:
         self._recorder = recorder
         self._run_id = run_id
+
+    def set_stop_check(self, check: StopCheck | None) -> None:
+        self._stop_check = check
+
+    def _check_stop(self) -> None:
+        if self._stop_check is not None:
+            self._stop_check()
 
     @classmethod
     def from_kubeconfig(
@@ -318,6 +327,7 @@ class NodeEngine:
             details = {}
             if not dry_run:
                 for name in targets:
+                    self._check_stop()
                     self._cordon(name, experiment)
         elif isinstance(fault, NodeDrainFault):
             plan = self._plan_drain(list(targets), fault)
@@ -338,6 +348,7 @@ class NodeEngine:
             }
             if not dry_run:
                 for name, ref in refs.items():
+                    self._check_stop()
                     self._stop(name, ref)
         elif isinstance(fault, HostStressFault):
             hosts, client = self._plan_stress(targets)
@@ -345,6 +356,7 @@ class NodeEngine:
             details = {"stressor": fault.stressor, "attacks": attacks}
             if not dry_run:
                 for name, host in hosts.items():
+                    self._check_stop()
                     attacks[name] = self._stress(client, name, host, fault)
         else:
             raise EngineError(f"the node engine cannot run fault {fault.type!r}")
@@ -444,7 +456,43 @@ class NodeEngine:
                 f"draining would evict {len(plan.evict)} pods, more than maxEvictions="
                 f"{fault.max_evictions}"
             )
+        # A dry-run eviction passes through RBAC and admission, so a namespace that a
+        # policy protects is found before any node is cordoned. A 429 is a budget that
+        # may free up, which the drain itself waits for.
+        for pod in plan.evict:
+            self._request_eviction(pod, fault, dry_run=True)
         return plan
+
+    def _request_eviction(
+        self, pod: Any, fault: NodeDrainFault, *, dry_run: bool = False
+    ) -> int | None:
+        """Ask for an eviction. Returns None if accepted, else 404 or 429; raises on others."""
+        body: dict[str, Any] = {
+            "apiVersion": "policy/v1",
+            "kind": "Eviction",
+            "metadata": {"name": pod.metadata.name, "namespace": pod.metadata.namespace},
+        }
+        if fault.grace_period_seconds is not None:
+            body["deleteOptions"] = {"gracePeriodSeconds": fault.grace_period_seconds}
+        extra = {"dry_run": "All"} if dry_run else {}
+        try:
+            self._api.create_namespaced_pod_eviction(
+                pod.metadata.name,
+                pod.metadata.namespace,
+                body,
+                _request_timeout=self._timeout,
+                **extra,
+            )
+        except Exception as exc:
+            status = getattr(exc, "status", None)
+            if status in (404, 429):
+                return int(status)
+            if status == 403 and dry_run:
+                raise NodeGuardError(
+                    f"evicting {_key(pod)} is not allowed, so nothing was changed: {_describe(exc)}"
+                ) from exc
+            raise EngineError(f"evicting {_key(pod)} failed: {_describe(exc)}") from exc
+        return None
 
     def _evict(self, plan: _DrainPlan, fault: NodeDrainFault) -> None:
         deadline = self._clock() + fault.eviction_timeout_seconds
@@ -452,28 +500,9 @@ class NodeEngine:
         while pending:
             blocked: list[Any] = []
             for pod in pending:
-                body: dict[str, Any] = {
-                    "apiVersion": "policy/v1",
-                    "kind": "Eviction",
-                    "metadata": {"name": pod.metadata.name, "namespace": pod.metadata.namespace},
-                }
-                if fault.grace_period_seconds is not None:
-                    body["deleteOptions"] = {"gracePeriodSeconds": fault.grace_period_seconds}
-                try:
-                    self._api.create_namespaced_pod_eviction(
-                        pod.metadata.name,
-                        pod.metadata.namespace,
-                        body,
-                        _request_timeout=self._timeout,
-                    )
-                except Exception as exc:
-                    status = getattr(exc, "status", None)
-                    if status == 404:
-                        continue
-                    if status == 429:
-                        blocked.append(pod)
-                        continue
-                    raise EngineError(f"evicting {_key(pod)} failed: {_describe(exc)}") from exc
+                self._check_stop()
+                if self._request_eviction(pod, fault) == 429:
+                    blocked.append(pod)
             pending = blocked
             if not pending:
                 break
@@ -490,6 +519,7 @@ class NodeEngine:
     def _wait_evicted(self, plan: _DrainPlan, deadline: float, timeout: int) -> None:
         wanted = set(plan.origin.items())
         while True:
+            self._check_stop()
             left: list[str] = []
             for node in sorted({n for _, n in wanted}):
                 try:

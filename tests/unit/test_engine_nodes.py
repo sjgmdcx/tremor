@@ -323,7 +323,7 @@ def test_drain_refused_by_admission_changes_nothing(valid_yaml: str) -> None:
     """A policy limits evictions to labelled namespaces. Find out before the cordon."""
     api = _cluster()
     api.admission_denies = {"tremor-demo"}
-    with pytest.raises(NodeGuardError, match="demo-a.*not labelled for chaos"):
+    with pytest.raises(NodeGuardError, match=r"demo-a.*not labelled for chaos"):
         _engine(api).inject(_experiment(valid_yaml, DRAIN))
     assert api.patches == []
     assert api.evictions == []

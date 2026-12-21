@@ -24,6 +24,7 @@ from tremor.engines.base import (
     EngineError,
     Injection,
     RestoreResult,
+    StopCheck,
     TargetSnapshot,
     UndoAction,
     UndoRecorder,
@@ -140,6 +141,10 @@ class ChaosMeshEngine:
         self._active: set[tuple[str, str]] = set()
         self._recorder: UndoRecorder | None = None
         self._run_id: str | None = None
+        self._stop_check: StopCheck | None = None
+
+    def set_stop_check(self, check: StopCheck | None) -> None:
+        self._stop_check = check
 
     def set_undo_recorder(self, recorder: UndoRecorder | None, run_id: str) -> None:
         self._recorder = recorder
@@ -244,6 +249,8 @@ class ChaosMeshEngine:
     def _wait_injected(self, namespace: str, name: str) -> dict[str, Any]:
         start = self._clock()
         while True:
+            if self._stop_check is not None:
+                self._stop_check()
             try:
                 obj: dict[str, Any] = self._custom.get_namespaced_custom_object(
                     GROUP, VERSION, namespace, PLURAL, name, _request_timeout=self._timeout
