@@ -46,6 +46,11 @@ The experiment schema, two injection engines (a native one on the official Kuber
 - A ready-made GitHub Actions workflow that runs experiments on kind for every pull request.
 - A published package and a short demo.
 
+## Related repositories
+
+- [tremor-experiments](https://github.com/sjgmdcx/tremor-experiments): pre-built experiment files to copy, adapt and run with Tremor.
+- [tremor-test-infrastructure](https://github.com/sjgmdcx/tremor-test-infrastructure): infrastructure as code for non-production test targets, starting with the AWS FIS test resources in CloudFormation, Terraform and CDK.
+
 ## Quickstart (kind)
 
 Needs Python 3.10+, [uv](https://docs.astral.sh/uv/), Docker, [kind](https://kind.sigs.k8s.io/) v0.33+ and kubectl, on a host with cgroup v2.
