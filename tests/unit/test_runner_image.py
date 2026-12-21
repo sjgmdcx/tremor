@@ -170,7 +170,9 @@ def _layer(files: dict[str, bytes]) -> bytes:
     return gzip.compress(raw.getvalue(), mtime=0)
 
 
-def _layout(tmp_path: Path, files: dict[str, bytes], user: str = "65532") -> Path:
+def _layout(
+    tmp_path: Path, files: dict[str, bytes], user: str = "65532", flat: bool = False
+) -> Path:
     layout = tmp_path / "oci"
     layout.mkdir()
     manifests = []
@@ -214,7 +216,11 @@ def _layout(tmp_path: Path, files: dict[str, bytes], user: str = "65532") -> Pat
         json.dumps(
             {
                 "schemaVersion": 2,
-                "manifests": [{"mediaType": "application/vnd.oci.image.index.v1+json", **index}],
+                # apko also lists each image manifest next to the index.
+                "manifests": [
+                    {"mediaType": "application/vnd.oci.image.index.v1+json", **index},
+                    *(manifests if flat else []),
+                ],
             }
         )
     )
@@ -231,6 +237,12 @@ def test_clean_image_passes_and_reports_each_architecture(tmp_path: Path) -> Non
     assert {image.arch for image in result.images} == {"amd64", "arm64"}
     assert all(re.fullmatch(r"sha256:[0-9a-f]{64}", image.digest) for image in result.images)
     assert re.fullmatch(r"sha256:[0-9a-f]{64}", result.index_digest)
+
+
+def test_layout_listing_the_index_and_its_manifests_reads_the_index(tmp_path: Path) -> None:
+    result = inspect_image.inspect(_layout(tmp_path, CLEAN, flat=True), BUDGET)
+    assert result.ok, result.problems
+    assert len(result.images) == 2
 
 
 @pytest.mark.parametrize(
