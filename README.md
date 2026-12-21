@@ -42,10 +42,10 @@ A platform engineer or SRE on a small team that wants repeatable resilience chec
 Tremor does not try to out-feature Chaos Mesh, LitmusChaos, Gremlin or the cloud providers' fault injection services. Those tools are good at injecting faults. Tremor owns the part around the fault: the experiment definition, the safety limits, the steady-state checks, abort and restore, and the evidence.
 
 - **Bring your own fault injection tool.** The experiment file describes the fault, not the tool that injects it. Tremor injects through its own engines, Chaos Mesh or chaosd. For tools it does not drive, such as Gremlin or AWS Fault Injection Service, observe mode applies the same probes and verdict while the tool injects, but Tremor then cannot enforce the blast radius or restore.
-- **Safe by construction.** System namespaces are refused, a label selector is mandatory, pod counts, node counts and durations are capped, and the run always tries to restore before it reports. If the run itself is killed, `tremor recover` undoes what it left behind.
+- **Safe by construction.** System namespaces are refused, a label selector is mandatory, pod counts, node counts and durations are capped, and the run always tries to restore before it reports. If the run itself is killed, `tremor recover` undoes what it left behind. One [kill switch](#kill-switch) stops every run in a cluster, and in a cluster the API server itself refuses deletes outside namespaces labelled for chaos.
 - **A named person signs off.** An approval is bound to the exact bytes of the experiment, and `--approved` refuses to run anything else. An AI agent can read, plan and request a run, but cannot approve one through Tremor's tools.
 - **Evidence as a first-class output.** Every run, including aborted and failed ones, leaves a report. Findings from those reports can become tracked work.
-- **Testable abort paths.** `--expect aborted` passes only if the run aborted and the cluster recovered, which suits a CI gate.
+- **Testable abort paths.** `--expect aborted` passes only if an abort condition tripped and the cluster recovered, which suits a CI gate.
 
 Whether this gap matters to enough teams is an open question we are testing, not a settled fact.
 
@@ -53,7 +53,7 @@ Whether this gap matters to enough teams is an open question we are testing, not
 
 - **Running experiments:** the faults above, HTTP and Prometheus probes, abort, restore, and the [fault ledger](#fault-ledger-and-recovery) that lets `tremor recover` clean up after a killed run.
 - **Control:** [plan, approve and run](#staged-commands-and-approval) as separate steps, lifecycle states, and one [tool config](#tool-config) for an organisation's settings.
-- **In the cluster:** a [runner](#in-cluster-runner) that starts a Job for each approved `Experiment` resource, a [distroless image](#runner-image) and a Helm chart with separate permissions for each fault type.
+- **In the cluster:** a [runner](#in-cluster-runner) that starts a Job for each approved `Experiment` resource, a [distroless image](#runner-image) and a Helm chart with separate permissions for each fault type and [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces) that limit where they apply.
 - **Results:** [findings](#findings), a signed [webhook](#webhook-sink), [incident.io, PagerDuty and Komodor](#platform-sinks), [GitHub and Jira issues](#trackers), and [draft pull requests](#remediation-proposals-and-draft-prs) that propose a fix for a person to review.
 - **Agents and other tools:** an [MCP server](#mcp-server-read-tools), [GitHub-hosted runs](#github-hosted-runs), observe mode, and an [AWS FIS](#aws-fis-integration) trigger.
 
