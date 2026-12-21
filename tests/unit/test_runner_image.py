@@ -113,6 +113,15 @@ def test_the_unused_async_kubernetes_client_and_its_dependencies_are_left_out() 
     assert not (IMAGE / "melange" / "deps" / "tremor-py-aiohttp.yaml").exists()
 
 
+def test_packages_depend_on_the_minimal_python_runtime() -> None:
+    # python-3.13-base is the interpreter and standard library, without the extras
+    # (sqlite, readline, the bundled pip wheel) that python-3.13 adds.
+    assert recipes.PYTHON == "python-3.13-base"
+    for path in (IMAGE / "melange").rglob("*.yaml"):
+        runtime = yaml.safe_load(path.read_text())["package"]["dependencies"]["runtime"]
+        assert "python-3.13" not in runtime, path.name
+
+
 def test_pydantic_core_is_compiled_from_source_with_rust() -> None:
     recipe = _recipe("deps/tremor-py-pydantic-core")
     assert "rust" in recipe["environment"]["contents"]["packages"]
