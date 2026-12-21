@@ -1,0 +1,56 @@
+# Helm values for your fork's Tremor install.
+#
+# Copy this file to config/helm-values.yaml in your fork and edit the copy. Upstream
+# never ships config/helm-values.yaml, so merging upstream does not conflict with it.
+# Install from the fork's root:
+#
+#   kubectl create namespace tremor-system
+#   kubectl label namespace tremor-system pod-security.kubernetes.io/enforce=restricted
+#   helm upgrade --install tremor deploy/helm/tremor --namespace tremor-system \
+#     -f config/helm-values.yaml --set-file config.toolConfig=config/tremor.yaml
+#
+# Every key is listed in deploy/helm/tremor/values.yaml. Unknown keys are refused.
+#
+# API group: Experiments use the group set in src/tremor/resources.py. The upstream
+# value belongs to the upstream project. If you are not that project, change it to a
+# domain you control before your first install, then regenerate the CRDs (see
+# deploy/helm/tremor/README.md). Changing it later means migrating every Experiment.
+
+image:
+  repository: ghcr.io/your-org/tremor-runner
+  # The digest your fork's image workflow published and signed.
+  digest: ""
+
+# Sink and tracker credentials, in a Secret you create. Leave empty if you use none.
+credentials:
+  existingSecret: ""
+
+# Grant faults only where you run experiments. Nothing is granted by default.
+faults:
+  podDelete:
+    namespaces: []                # e.g. [shop, checkout]
+  podDeleteChaosMesh:
+    namespaces: []
+  nodeCordon:
+    enabled: false
+  nodeDrain:
+    enabled: false
+  nodeStop:
+    enabled: false
+  hostStress:
+    enabled: false
+
+networkPolicy:
+  job:
+    # One rule per probe host, sink and tracker your experiments call.
+    extraEgress: []
+    # - to:
+    #     - namespaceSelector:
+    #         matchLabels:
+    #           kubernetes.io/metadata.name: shop
+    #   ports:
+    #     - port: 8080
+    #       protocol: TCP
+    # - ports:                    # HTTPS sinks and trackers outside the cluster
+    #     - port: 443
+    #       protocol: TCP
