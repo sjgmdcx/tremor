@@ -197,7 +197,7 @@ def _bash(tmp_path: Path, script: str, *, failing: str = "") -> tuple[int, list[
         )
         stub.chmod(0o755)
     env = {"PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"}
-    done = subprocess.run(["bash", "-c", script], env=env, check=False)
+    done = subprocess.run(["bash", "-c", script], env=env, check=False)  # noqa: S603, S607
     return done.returncode, log.read_text(encoding="utf-8").splitlines()
 
 

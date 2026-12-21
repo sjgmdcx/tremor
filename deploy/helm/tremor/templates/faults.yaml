@@ -141,6 +141,23 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]
+---
+# runtime-outage: read nodes to check their runtime, opt-in label and address. The
+# outage itself is a chaosd call over mutual TLS, like host-stress.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-fault-runtime-outage
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: runtime-outage
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
 {{- range $f.podDelete.namespaces }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -193,7 +210,7 @@ subjects:
     name: {{ $runner }}
     namespace: {{ $ns }}
 {{- end }}
-{{- range $fault := list "node-cordon" "node-drain" "node-stop" "host-stress" }}
+{{- range $fault := list "node-cordon" "node-drain" "node-stop" "host-stress" "runtime-outage" }}
 {{- $key := $fault | camelcase | untitle }}
 {{- if (index $f $key).enabled }}
 ---

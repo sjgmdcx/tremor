@@ -41,6 +41,9 @@ MAX_PODS_CEILING = 10
 MAX_NODES_CEILING = 3
 #: Hard ceiling on a control-plane fault's window. The tool config can only lower it.
 MAX_CONTROL_PLANE_DURATION_SECONDS = 600
+#: Hard ceiling on a runtime outage. Below the 300 seconds after which Kubernetes by
+#: default evicts the pods of a node that is not ready.
+MAX_RUNTIME_OUTAGE_SECONDS = 240
 #: Namespaces Tremor refuses to target.
 PROTECTED_NAMESPACES = frozenset({"kube-system", "kube-public", "kube-node-lease"})
 
@@ -237,6 +240,20 @@ class HostStressFault(_Model):
         return self
 
 
+class RuntimeOutageFault(_Model):
+    """Stop or freeze the container runtime on the node's host, through chaosd.
+
+    Containers that are already running keep running. The kubelet cannot start,
+    stop or check any, so the node goes NotReady. The node brings the runtime back
+    by itself even if Tremor cannot reach it.
+    """
+
+    type: Literal["runtime-outage"]
+    runtime: Literal["containerd", "cri-o"]
+    #: stop models a runtime that is down; freeze one that hangs.
+    mode: Literal["stop", "freeze"] = "stop"
+
+
 #: Control-plane components Tremor refuses to stop, and why.
 REFUSED_COMPONENTS = {
     "kube-apiserver": (
@@ -272,11 +289,14 @@ Fault = Annotated[
     | NodeDrainFault
     | NodeStopFault
     | HostStressFault
+    | RuntimeOutageFault
     | ControlPlaneStopFault,
     Field(discriminator="type"),
 ]
 
-NODE_FAULT_TYPES = frozenset({"node-cordon", "node-drain", "node-stop", "host-stress"})
+NODE_FAULT_TYPES = frozenset(
+    {"node-cordon", "node-drain", "node-stop", "host-stress", "runtime-outage"}
+)
 CONTROL_PLANE_FAULT_TYPES = frozenset({"control-plane-stop"})
 
 
@@ -373,6 +393,17 @@ class Experiment(_Model):
             raise ValueError(
                 "control-plane faults must not run longer than "
                 f"{MAX_CONTROL_PLANE_DURATION_SECONDS} seconds"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _runtime_outage_duration(self) -> Experiment:
+        if (
+            self.fault.type == "runtime-outage"
+            and self.duration_seconds > MAX_RUNTIME_OUTAGE_SECONDS
+        ):
+            raise ValueError(
+                f"runtime-outage must not run longer than {MAX_RUNTIME_OUTAGE_SECONDS} seconds"
             )
         return self
 

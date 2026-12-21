@@ -84,6 +84,10 @@ faults:
   # Needs chaosd on the nodes and its TLS files; not available on Talos.
   hostStress:
     enabled: false
+  # Stops containerd or CRI-O on a node through chaosd, with mutual TLS. Each node
+  # also needs the label <API group>/chaos=allowed. Not available on Talos.
+  runtimeOutage:
+    enabled: false
 
 # Stops the runner and Jobs changing or deleting the tool config ConfigMap. They
 # need ConfigMap rights for the fault ledger, which RBAC cannot narrow by name.
