@@ -1,0 +1,85 @@
+{{- $group := include "tremor.apiGroup" . }}
+{{- $ns := .Release.Namespace }}
+# The runner reads Experiments and approvals, starts Jobs and keeps its leader Lease.
+# It never injects a fault: it cannot delete or create pods anywhere.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "tremor.runnerName" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [{{ $group | quote }}]
+    resources: ["experiments", "experimentapprovals"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [{{ $group | quote }}]
+    resources: ["experiments/status", "experimentapprovals/status"]
+    verbs: ["patch"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "watch", "create"]
+  # To read a finished Job pod's termination message.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  # Leader election and the blast-radius Leases.
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "create", "update", "delete"]
+  # The fault ledger: one ConfigMap per open fault, read and cleared by tremor recover.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "create", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "tremor.runnerName" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "tremor.runnerName" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "tremor.runnerName" . }}
+    namespace: {{ $ns }}
+---
+# What every run Job needs in the release namespace. The fault itself comes from the
+# opt-in fault roles in faults.yaml.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "tremor.jobName" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [{{ $group | quote }}]
+    resources: ["experiments", "experimentapprovals"]
+    verbs: ["get"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "create", "update", "delete"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "create", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "tremor.jobName" . }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "tremor.jobName" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "tremor.jobName" . }}
+    namespace: {{ $ns }}

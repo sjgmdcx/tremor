@@ -22,6 +22,8 @@ CHART = ROOT / "deploy" / "helm" / "tremor"
 NAMESPACE = "tremor-system"
 RELEASE = "tremor"
 DIGEST = "sha256:" + "a" * 64
+#: The oldest Kubernetes minor version CI tests the chart on.
+KUBE_VERSION = "1.35.0"
 
 
 def helm() -> str:
@@ -61,6 +63,8 @@ def render_raw(
             str(CHART),
             "--namespace",
             NAMESPACE,
+            "--kube-version",
+            KUBE_VERSION,
             "-f",
             str(path),
             *extra,

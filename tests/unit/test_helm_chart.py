@@ -16,6 +16,7 @@ from tremor.toolconfig import ToolConfig
 from .helm_chart import (
     CHART,
     JOB,
+    KUBE_VERSION,
     NAMESPACE,
     ROOT,
     RUNNER,
@@ -56,7 +57,18 @@ def test_chart_lints_strictly(tmp_path: Path) -> None:
     path = tmp_path / "values.yaml"
     path.write_text(yaml.safe_dump(base_values()), encoding="utf-8")
     result = subprocess.run(  # noqa: S603
-        [helm(), "lint", "--strict", str(CHART), "-f", str(path), "--namespace", NAMESPACE],
+        [
+            helm(),
+            "lint",
+            "--strict",
+            str(CHART),
+            "-f",
+            str(path),
+            "--namespace",
+            NAMESPACE,
+            "--kube-version",
+            KUBE_VERSION,
+        ],
         capture_output=True,
         text=True,
         check=False,
