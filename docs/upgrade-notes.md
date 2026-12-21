@@ -21,7 +21,7 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 
 **New**
 
-- Experiments can be Kubernetes resources: `apiVersion: tremor.sjgmdcx.github.io/v1alpha1`, `kind: Experiment`, the experiment body under `spec`. Flux or Argo CD can deliver them. Approvals are `ExperimentApproval` resources. CRDs are in `deploy/crds/`. The API group is provisional: change `GROUP` in `src/tremor/resources.py` before you adopt it.
+- Experiments can be Kubernetes resources: `apiVersion: tremor.sjgmdcx.github.io/v1alpha1`, `kind: Experiment`, the experiment body under `spec`. Flux or Argo CD can deliver them. Approvals are `ExperimentApproval` resources. CRDs are in `deploy/crds/`. The API group `tremor.sjgmdcx.github.io` belongs to the sjgmdcx project. Anyone who reuses Tremor must change `GROUP` in `src/tremor/resources.py` to a DNS name they control, regenerate `deploy/crds/`, and update `deploy/runner/rbac.yaml`.
 - `tremor convert FILE` rewrites an old `tremor/v1alpha1` file as a resource. `--in-place` overwrites it. YAML comments are not kept.
 - `tremor approve --as-resource` prints an `ExperimentApproval` for a resource, to commit where reviewers merge.
 - `tremor crds` prints the CRDs. `--write DIR` refreshes them.
