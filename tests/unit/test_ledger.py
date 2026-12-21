@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 import pytest
+
+from tremor.engines.base import UndoAction
 from tremor.ledger import (
     DATA_KEY,
     HEARTBEAT_ANNOTATION,
@@ -19,8 +22,6 @@ from tremor.ledger import (
     ledger_deadline_seconds,
     recover,
 )
-
-from tremor.engines.base import UndoAction
 from tremor.schema import Experiment, parse_experiment
 
 from .ledger_fakes import FakeConfigMapApi, MemoryStore
@@ -209,6 +210,14 @@ def test_recovered_entry_is_never_orphaned() -> None:
     assert not is_orphaned(stored, now=T0 + timedelta(days=1), stale_seconds=90)
 
 
+def _recording(calls: list[str]) -> Callable[[UndoAction], tuple[str, str]]:
+    def undo(action: UndoAction) -> tuple[str, str]:
+        calls.append(action.label)
+        return "undone", ""
+
+    return undo
+
+
 # --- recover -----------------------------------------------------------------------
 
 
@@ -326,7 +335,7 @@ def test_dry_run_changes_nothing() -> None:
     called: list[str] = []
     (report,) = recover(
         store,
-        {"uncordon": lambda a: called.append("x") or ("undone", "")},
+        {"uncordon": _recording(called)},
         by="t",
         now=LATER,
         dry_run=True,
@@ -346,9 +355,7 @@ def test_claim_conflict_skips_entry() -> None:
     store = Racing()
     store.create(_entry(actions=[_uncordon()]))
     called: list[str] = []
-    (report,) = recover(
-        store, {"uncordon": lambda a: called.append("x") or ("undone", "")}, by="t", now=LATER
-    )
+    (report,) = recover(store, {"uncordon": _recording(called)}, by="t", now=LATER)
     assert report.decision == "skipped-conflict"
     assert called == []
 
