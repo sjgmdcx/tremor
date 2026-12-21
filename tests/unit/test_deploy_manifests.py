@@ -60,7 +60,7 @@ def test_job_service_account_is_separate_from_runner() -> None:
 
 
 def test_job_pod_rights_are_namespace_scoped_examples() -> None:
-    roles = _kind(_docs("rbac.yaml"), "Role")
+    roles = _kind(_docs("rbac.yaml") + _docs("job-target-rbac.example.yaml"), "Role")
     pod_roles = [r for r in roles if any("pods" in rule["resources"] for rule in r["rules"])]
     assert {r["metadata"]["namespace"] for r in pod_roles} <= {"tremor-system", "tremor-demo"}
     assert all(r["metadata"]["namespace"] != "kube-system" for r in pod_roles)

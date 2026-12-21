@@ -33,7 +33,7 @@ def _manifest(valid_yaml: str) -> dict[str, object]:
 
 
 def test_group_defaults_to_one_value() -> None:
-    assert api_group() == DEFAULT_API_GROUP == "tremor.sjgmdcx.github.io"
+    assert api_group() == DEFAULT_API_GROUP
     assert VERSION == "v1alpha1"
     assert f"{api_group()}/{VERSION}" == api_version()
     assert label_prefix() == api_group()

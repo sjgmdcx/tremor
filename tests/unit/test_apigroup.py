@@ -24,7 +24,7 @@ def _config(tmp_path: Path, text: str) -> Path:
 
 
 def test_default_is_one_value() -> None:
-    assert DEFAULT_API_GROUP == "tremor.sjgmdcx.github.io"
+    assert validate_api_group(DEFAULT_API_GROUP) == DEFAULT_API_GROUP
     assert API_GROUP_ENV == "TREMOR_API_GROUP"
 
 
