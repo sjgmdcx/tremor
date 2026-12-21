@@ -1,0 +1,142 @@
+"""validate, convert and approve for Experiment resources and old flat files."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+import yaml
+
+from tremor import cli
+from tremor.resources import (
+    API_VERSION,
+    LEGACY_API_VERSION,
+    ExperimentApproval,
+    spec_hash,
+    to_manifest,
+)
+
+
+@pytest.fixture
+def resource_file(tmp_path: Path, valid_yaml: str) -> Path:
+    path = tmp_path / "exp.tremor.yaml"
+    path.write_text(yaml.safe_dump(to_manifest(yaml.safe_load(valid_yaml))), encoding="utf-8")
+    return path
+
+
+def test_validate_resource_has_no_warning(
+    resource_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["validate", str(resource_file)]) == 0
+    captured = capsys.readouterr()
+    assert "ok" in captured.out
+    assert captured.err == ""
+
+
+def test_validate_legacy_file_says_how_to_convert(
+    experiment_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["validate", str(experiment_file)]) == 0
+    err = capsys.readouterr().err
+    assert LEGACY_API_VERSION in err
+    assert f"tremor convert {experiment_file} --in-place" in err
+
+
+def test_convert_prints_the_resource(
+    experiment_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["convert", str(experiment_file)]) == 0
+    doc = yaml.safe_load(capsys.readouterr().out)
+    assert doc["apiVersion"] == API_VERSION
+    assert doc["spec"]["description"] == "One pod of the demo app is deleted."
+    # The file itself is untouched.
+    assert yaml.safe_load(experiment_file.read_text())["apiVersion"] == LEGACY_API_VERSION
+
+
+def test_convert_in_place_with_namespace(
+    experiment_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert (
+        cli.main(["convert", str(experiment_file), "--in-place", "--namespace", "tremor-system"])
+        == 0
+    )
+    doc = yaml.safe_load(experiment_file.read_text())
+    assert doc["apiVersion"] == API_VERSION
+    assert doc["metadata"]["namespace"] == "tremor-system"
+    assert "comments" in capsys.readouterr().err  # warns that YAML comments are dropped
+    assert cli.main(["validate", str(experiment_file)]) == 0
+
+
+def test_convert_leaves_a_resource_alone(
+    resource_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    before = resource_file.read_text()
+    assert cli.main(["convert", str(resource_file), "--in-place"]) == 0
+    assert resource_file.read_text() == before
+    assert "already" in capsys.readouterr().err
+
+
+def test_convert_refuses_an_invalid_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("apiVersion: tremor/v1alpha1\nkind: Experiment\n", encoding="utf-8")
+    assert cli.main(["convert", str(bad), "--in-place"]) == 2
+    assert "invalid" in capsys.readouterr().err.lower()
+
+
+def test_approve_as_resource_prints_an_approval(
+    resource_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = cli.main(
+        [
+            "approve",
+            str(resource_file),
+            "--by",
+            "alice",
+            "--as-resource",
+            "--approval-name",
+            "demo-run-1",
+            "--namespace",
+            "tremor-system",
+        ]
+    )
+    assert code == 0
+    doc = yaml.safe_load(capsys.readouterr().out)
+    approval = ExperimentApproval.from_resource(doc)
+    manifest = yaml.safe_load(resource_file.read_text())
+    assert approval.metadata.name == "demo-run-1"
+    assert approval.metadata.namespace == "tremor-system"
+    assert approval.spec.spec_hash == spec_hash("demo-survives-pod-loss", manifest["spec"])
+    assert approval.spec.approved_by == "alice"
+    assert approval.spec.approved_at is not None
+
+
+def test_approve_as_resource_names_the_approval_by_default(
+    resource_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["approve", str(resource_file), "--by", "alice", "--as-resource"]) == 0
+    name = yaml.safe_load(capsys.readouterr().out)["metadata"]["name"]
+    assert name.startswith("demo-survives-pod-loss-")
+    assert len(name) <= 63
+
+
+def test_approve_as_resource_refuses_a_legacy_file(
+    experiment_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["approve", str(experiment_file), "--by", "alice", "--as-resource"]) == 2
+    assert "tremor convert" in capsys.readouterr().err
+
+
+def test_approve_as_resource_checks_the_approver_list(
+    resource_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text("approvals:\n  approvers: [bob]\n", encoding="utf-8")
+    config.chmod(0o600)
+    monkeypatch.setenv("TREMOR_CONFIG", str(config))
+    assert cli.main(["approve", str(resource_file), "--by", "alice", "--as-resource"]) == 2
+    assert "approvers" in capsys.readouterr().err
