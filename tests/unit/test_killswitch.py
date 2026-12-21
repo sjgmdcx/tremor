@@ -29,7 +29,7 @@ FLAG = HaltFlag(reason="checkout is down", by="alice", at=AT)
 class ScriptedSwitch:
     """Returns each scripted value in turn, then the last one for ever."""
 
-    script: list[HaltFlag | None | Exception]
+    script: list[HaltFlag | Exception | None]
     location: str = "ConfigMap test/tremor-halt"
     reads: int = 0
     at: list[float] = field(default_factory=list)
@@ -134,6 +134,6 @@ def test_one_failed_read_is_retried() -> None:
 
 def test_a_switch_that_cannot_be_read_stops_the_run() -> None:
     clock = FakeClock()
-    with pytest.raises(KillSwitchEngaged, match="cannot be read.*blip"):
+    with pytest.raises(KillSwitchEngaged, match=r"cannot be read.*blip"):
         _watch(ScriptedSwitch([KillSwitchError("blip")]), clock).check()
     assert clock.now <= 5
