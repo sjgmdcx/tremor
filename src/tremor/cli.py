@@ -21,6 +21,7 @@ from tremor import (
     remediation_cli,
     resources_cli,
     run_resource,
+    runner_loop,
 )
 from tremor.approval import (
     Approval,
@@ -1446,6 +1447,7 @@ def _parser() -> argparse.ArgumentParser:
 
     resources_cli.add_parsers(sub)
     run_resource.add_parser(sub)
+    runner_loop.add_parser(sub)
 
     findings = sub.add_parser("findings", help="derive findings from past run reports")
     findings.add_argument("--report-dir", default=DEFAULT_REPORT_DIR, help="default: %(default)s")

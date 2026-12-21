@@ -45,39 +45,99 @@ def build_cluster_api() -> tuple[ClusterApi, LeaseApi]:
     from tremor.lease import KubeLeaseApi
 
     client = api_client(IN_CLUSTER)
-    return KubeClusterApi(client), KubeLeaseApi(client)  # type: ignore[return-value]
+    return KubeClusterApi(client), KubeLeaseApi(client)
 
 
 class KubeClusterApi:
-    """Experiments and approvals through the custom objects API."""
+    """Experiments, approvals and run Jobs through the Kubernetes API."""
 
     def __init__(self, api_client: Any) -> None:
         from kubernetes import client
 
         from tremor.resources import GROUP, VERSION
 
-        self._api: Any = client.CustomObjectsApi(api_client)
+        self._custom: Any = client.CustomObjectsApi(api_client)
+        self._batch: Any = client.BatchV1Api(api_client)
+        self._core: Any = client.CoreV1Api(api_client)
+        self._client = api_client
         self._group = GROUP
         self._version = VERSION
 
-    def _get(self, plural: str, namespace: str, name: str) -> dict[str, Any] | None:
-        from kubernetes.client.exceptions import ApiException
+    @staticmethod
+    def _status(exc: Exception) -> int | None:
+        status = getattr(exc, "status", None)
+        return status if isinstance(status, int) else None
 
+    def _list(self, plural: str, namespace: str) -> list[dict[str, Any]]:
+        out = self._custom.list_namespaced_custom_object(
+            self._group, self._version, namespace, plural
+        )
+        return [dict(item) for item in out.get("items", [])]
+
+    def _get(self, plural: str, namespace: str, name: str) -> dict[str, Any] | None:
         try:
-            obj = self._api.get_namespaced_custom_object(
+            obj = self._custom.get_namespaced_custom_object(
                 self._group, self._version, namespace, plural, name
             )
-        except ApiException as exc:
-            if exc.status == 404:
+        except Exception as exc:
+            if self._status(exc) == 404:
                 return None
             raise
         return dict(obj)
+
+    def _patch_status(self, plural: str, namespace: str, name: str, status: dict[str, Any]) -> None:
+        self._custom.patch_namespaced_custom_object_status(
+            self._group,
+            self._version,
+            namespace,
+            plural,
+            name,
+            {"status": status},
+            _content_type="application/merge-patch+json",
+        )
 
     def get_experiment(self, namespace: str, name: str) -> dict[str, Any] | None:
         return self._get("experiments", namespace, name)
 
     def get_approval(self, namespace: str, name: str) -> dict[str, Any] | None:
         return self._get("experimentapprovals", namespace, name)
+
+    def list_experiments(self, namespace: str) -> list[dict[str, Any]]:
+        return self._list("experiments", namespace)
+
+    def list_approvals(self, namespace: str) -> list[dict[str, Any]]:
+        return self._list("experimentapprovals", namespace)
+
+    def list_jobs(self, namespace: str) -> list[dict[str, Any]]:
+        from tremor.controller import MANAGED_BY
+
+        selector = ",".join(f"{k}={v}" for k, v in MANAGED_BY.items())
+        jobs = self._batch.list_namespaced_job(namespace, label_selector=selector)
+        return [dict(self._client.sanitize_for_serialization(j)) for j in jobs.items]
+
+    def create_job(self, namespace: str, body: dict[str, Any]) -> bool:
+        try:
+            self._batch.create_namespaced_job(namespace, body)
+        except Exception as exc:
+            if self._status(exc) == 409:
+                return False
+            raise
+        return True
+
+    def job_message(self, namespace: str, job_name: str) -> str | None:
+        pods = self._core.list_namespaced_pod(namespace, label_selector=f"job-name={job_name}")
+        for pod in pods.items:
+            for cs in pod.status.container_statuses or []:
+                terminated = cs.state.terminated if cs.state else None
+                if terminated and terminated.message:
+                    return str(terminated.message)
+        return None
+
+    def patch_experiment_status(self, namespace: str, name: str, status: dict[str, Any]) -> None:
+        self._patch_status("experiments", namespace, name, status)
+
+    def patch_approval_status(self, namespace: str, name: str, status: dict[str, Any]) -> None:
+        self._patch_status("experimentapprovals", namespace, name, status)
 
 
 def _write_termination(path: Path, summary: dict[str, Any]) -> None:

@@ -1,0 +1,149 @@
+"""``tremor runner``: the long-lived Deployment that schedules approved runs.
+
+Each replica tries to hold the leader Lease. Only the holder reconciles, so a
+rollout cannot start two Jobs for one approval. On start-up the leader runs
+``tremor recover`` to undo faults left open by an earlier pod, then reconciles
+every ``pollSeconds``. It recovers again every ``recoverEverySeconds`` if set.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import signal
+import socket
+import time
+from collections.abc import Callable
+from datetime import datetime, timezone
+from typing import Any
+
+from tremor.controller import ClusterApi, RunnerContext, reconcile_once
+from tremor.lease import LeaseApi, release, try_acquire
+from tremor.toolconfig import ToolConfig
+
+log = logging.getLogger("tremor.runner")
+
+LEADER_LEASE = "tremor-runner"
+LEASE_SECONDS = 30
+IMAGE_ENV = "TREMOR_RUNNER_IMAGE"
+
+
+def default_image_from_env() -> str | None:
+    value = os.environ.get(IMAGE_ENV, "").strip()
+    return value or None
+
+
+def holder_name() -> str:
+    return os.environ.get("HOSTNAME") or f"tremor-runner-{socket.gethostname()}-{os.getpid()}"
+
+
+def _recover(namespace: str) -> int:
+    """Run ``tremor recover`` for the namespace's ledger. Returns its exit code."""
+    from tremor import cli
+
+    return cli.main(["recover", "--ledger-namespace", namespace, "--by", "tremor-runner"])
+
+
+def serve(
+    api: ClusterApi,
+    leases: LeaseApi,
+    *,
+    namespace: str,
+    config: ToolConfig,
+    holder: str,
+    default_image: str | None,
+    clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+    sleep: Callable[[float], None] = time.sleep,
+    should_stop: Callable[[], bool] = lambda: False,
+) -> None:
+    """Run until ``should_stop`` returns True, then give up the leader Lease."""
+    settings = config.runner
+    ctx = RunnerContext(
+        namespace=namespace, config=config, holder=holder, default_image=default_image
+    )
+    recover_due = True
+    elapsed = 0.0
+    next_recover = float(settings.recover_every_seconds) or float("inf")
+    leading = False
+    try:
+        while not should_stop():
+            now = clock()
+            if recover_due:
+                _recover(namespace)
+                recover_due = False
+            held = try_acquire(
+                leases,
+                namespace,
+                LEADER_LEASE,
+                holder=holder,
+                duration_seconds=LEASE_SECONDS,
+                now=now,
+            )
+            if held.acquired:
+                if not leading:
+                    log.info("leading as %s", holder)
+                leading = True
+                result = reconcile_once(api, leases, ctx, now=now)
+                if result.needs_recover:
+                    recover_due = True
+            else:
+                if leading:
+                    log.warning("lost the leader Lease to %s", held.holder)
+                leading = False
+            if elapsed >= next_recover:
+                recover_due = True
+                next_recover = elapsed + settings.recover_every_seconds
+            sleep(settings.poll_seconds)
+            elapsed += settings.poll_seconds
+    finally:
+        release(leases, namespace, LEADER_LEASE, holder=holder)
+
+
+def run_forever(config: ToolConfig, namespace: str) -> int:
+    """The process entrypoint: the live cluster, stopping on SIGTERM."""
+    from tremor.run_resource import build_cluster_api
+
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    stopping = {"flag": False}
+
+    def _on_term(signum: int, frame: object) -> None:
+        stopping["flag"] = True
+
+    signal.signal(signal.SIGTERM, _on_term)
+    signal.signal(signal.SIGINT, _on_term)
+    api, leases = build_cluster_api()
+    serve(
+        api,
+        leases,
+        namespace=namespace,
+        config=config,
+        holder=holder_name(),
+        default_image=default_image_from_env(),
+        should_stop=lambda: stopping["flag"],
+    )
+    return 0
+
+
+def cmd_runner(args: Any) -> int:
+    from tremor.kube import pod_namespace
+    from tremor.toolconfig import ToolConfigError, load_tool_config
+
+    namespace = args.namespace or pod_namespace()
+    if not namespace:
+        print("tremor runner: no namespace; pass --namespace outside a pod")
+        return 2
+    try:
+        config = load_tool_config()
+    except ToolConfigError as exc:
+        print(f"tremor runner: {exc}")
+        return 2
+    return run_forever(config, namespace)
+
+
+def add_parser(sub: Any) -> None:
+    p = sub.add_parser(
+        "runner",
+        help="run the in-cluster runner: schedule one Job per approved Experiment",
+    )
+    p.add_argument("--namespace", help="namespace of the resources (default: the pod's)")
+    p.set_defaults(func=cmd_runner)
