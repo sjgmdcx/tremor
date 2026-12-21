@@ -26,7 +26,7 @@ from typing import Any, Literal
 import yaml
 from pydantic import ValidationError
 
-from tremor import github_runs
+from tremor import github_runs, s3
 from tremor.apigroup import API_GROUP_ENV, ApiGroupError, ResolvedGroup, resolve_api_group
 from tremor.jira import JIRA_EMAIL_ENV, JIRA_TOKEN_ENV
 from tremor.platforms import (
@@ -48,6 +48,8 @@ CREDENTIALS: dict[str, tuple[str, ...]] = {
     "trackers.github": (TRACKER_TOKEN_ENV,),
     "trackers.jira": (JIRA_EMAIL_ENV, JIRA_TOKEN_ENV),
     "githubRuns": (github_runs.TOKEN_ENV,),
+    # Not required: a Job can use workload identity instead. See _check_bucket.
+    "reports.bucket": (s3.ACCESS_KEY_ENV, s3.SECRET_KEY_ENV),
 }
 
 #: Key names that look like a credential. Matched after removing - and _ and lowering.
@@ -183,6 +185,20 @@ def _check_files(config: ToolConfig, report: CheckReport) -> None:
                     )
 
 
+def _check_bucket(config: ToolConfig, env: Mapping[str, str], report: CheckReport) -> None:
+    if config.reports.bucket is None or s3.has_workload_identity(env):
+        return
+    names = CREDENTIALS["reports.bucket"]
+    if not all(env.get(name) for name in names):
+        report.warnings.append(
+            Problem(
+                "reports.bucket",
+                f"needs {' and '.join(names)}, or workload identity on the run Jobs' service "
+                "account; neither is set here",
+            )
+        )
+
+
 def _check_api_group(path: Path, env: Mapping[str, str], report: CheckReport) -> None:
     try:
         report.owner = resolve_owner(environ=env, config_path=path)
@@ -284,6 +300,7 @@ def check_config(
             )
         )
     _check_files(config, report)
+    _check_bucket(config, env, report)
     for section in _configured_sections(config):
         for name in CREDENTIALS[section]:
             present = bool(env.get(name))
@@ -299,6 +316,18 @@ _GROUP_SOURCES = {
     "owner": "from owner",
     "default": "default",
 }
+
+
+def _reports_line(config: ToolConfig) -> str:
+    volume, bucket = config.reports.volume, config.reports.bucket
+    stores: list[str] = []
+    if volume is not None:
+        days = volume.retention_days
+        kept = f"{days} days" if days is not None else "until removed"
+        stores.append(f"volume {volume.claim} (kept {kept})")
+    if bucket is not None:
+        stores.append(f"bucket {bucket.name}")
+    return ", ".join(stores) or "none, so each run Job's report is lost with its pod"
 
 
 def summary(
@@ -329,6 +358,7 @@ def summary(
     if config.control_plane_faults.enabled:
         lines.append("control-plane faults: enabled")
     lines.append(f"fault ledger namespace: {config.ledger.namespace or 'default rules'}")
+    lines.append(f"reports: {_reports_line(config)}")
     return lines
 
 
