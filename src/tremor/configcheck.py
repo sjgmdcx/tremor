@@ -34,6 +34,7 @@ from tremor.platforms import (
     KOMODOR_API_KEY_ENV,
     PAGERDUTY_ROUTING_KEY_ENV,
 )
+from tremor.project import OWNER_ENV, OwnerError, ResolvedOwner, resolve_owner
 from tremor.sink import SINK_SECRET_ENV
 from tremor.toolconfig import CONFIG_ENV, ToolConfig, default_config_path, writable_by_others
 from tremor.tracker import TRACKER_TOKEN_ENV
@@ -79,6 +80,7 @@ class CheckReport:
     config: ToolConfig | None = None
     #: The group Tremor would use with this file and environment.
     api_group: ResolvedGroup | None = None
+    owner: ResolvedOwner | None = None
 
     @property
     def valid(self) -> bool:
@@ -182,6 +184,14 @@ def _check_files(config: ToolConfig, report: CheckReport) -> None:
 
 
 def _check_api_group(path: Path, env: Mapping[str, str], report: CheckReport) -> None:
+    try:
+        report.owner = resolve_owner(environ=env, config_path=path)
+    except OwnerError as exc:
+        message = str(exc)
+        key = f"${OWNER_ENV}" if message.startswith(f"${OWNER_ENV}") else "owner"
+        if not any(p.key == key for p in report.errors):
+            report.errors.append(Problem(key, message))
+        return
     try:
         report.api_group = resolve_api_group(environ=env, config_path=path)
     except ApiGroupError as exc:
@@ -291,9 +301,16 @@ _GROUP_SOURCES = {
 }
 
 
-def summary(config: ToolConfig, api_group: ResolvedGroup | None = None) -> list[str]:
+def summary(
+    config: ToolConfig,
+    api_group: ResolvedGroup | None = None,
+    owner: ResolvedOwner | None = None,
+) -> list[str]:
     """One line per area that the config switches on, for the text output."""
     lines: list[str] = []
+    if owner is not None:
+        where = {"env": f"from ${OWNER_ENV}", "config": "from owner", "default": "default"}
+        lines.append(f"owner: {owner.owner} ({where[owner.source]})")
     if api_group is not None:
         lines.append(f"API group: {api_group.group} ({_GROUP_SOURCES[api_group.source]})")
     lines.append(f"allowed contexts: {', '.join(config.allowed_contexts) or 'none'}")
@@ -324,7 +341,9 @@ def render_text(report: CheckReport) -> str:
     for e in report.env:
         lines.append(f"env      {e.name}: {'set' if e.present else 'not set'} ({e.section})")
     if report.config is not None and report.valid:
-        lines.extend(f"         {line}" for line in summary(report.config, report.api_group))
+        lines.extend(
+            f"         {line}" for line in summary(report.config, report.api_group, report.owner)
+        )
     verdict = "valid" if report.valid else "invalid"
     lines.append(f"{verdict}: {len(report.errors)} error(s), {len(report.warnings)} warning(s)")
     return "\n".join(lines)
