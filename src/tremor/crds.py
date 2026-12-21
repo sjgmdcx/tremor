@@ -2,7 +2,9 @@
 
 Generated from :mod:`tremor.resources` for the configured API group (see
 :mod:`tremor.apigroup`). ``tremor crds`` prints them. ``tremor manifests``
-refreshes the checked-in copies with every other file that names the group.
+refreshes the checked-in copies in deploy/crds and in the Helm chart's
+files/crds. The chart reads the API group from those files, so it never spells
+the group out itself.
 
 The Experiment schema checks only the top-level shape. Tremor validates the rest
 itself, with the same code ``tremor validate`` runs, and the runner reports any
@@ -173,7 +175,7 @@ def approval_crd(group: str | None = None) -> dict[str, Any]:
 
 
 def all_crds(group: str | None = None) -> dict[str, dict[str, Any]]:
-    """File name in deploy/crds to CRD."""
+    """File name in deploy/crds (and the chart's files/crds) to CRD."""
     return {
         f"{EXPERIMENT_PLURAL}.yaml": experiment_crd(group),
         f"{APPROVAL_PLURAL}.yaml": approval_crd(group),

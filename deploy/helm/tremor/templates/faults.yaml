@@ -1,0 +1,232 @@
+{{- /*
+One ClusterRole per fault type, always rendered so a cluster owner can read exactly
+what each fault may do. A ClusterRole grants nothing until it is bound. Namespaced
+faults are bound with a RoleBinding in each namespace listed in values, never with a
+ClusterRoleBinding. Node faults are cluster-scoped and bound only when enabled.
+
+Control-plane faults are not here: they stop components through docker exec on a
+kind node, which no pod can do, so the chart has no way to enable them.
+*/ -}}
+{{- $full := include "tremor.fullname" . }}
+{{- $job := include "tremor.jobName" . }}
+{{- $runner := include "tremor.runnerName" . }}
+{{- $ns := .Release.Namespace }}
+{{- $f := .Values.faults }}
+{{- include "tremor.checkNamespaces" (list . "podDelete" $f.podDelete.namespaces) }}
+{{- include "tremor.checkNamespaces" (list . "podDeleteChaosMesh" $f.podDeleteChaosMesh.namespaces) }}
+# pod-delete: find the target pods, delete them, wait for their replacements.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-fault-pod-delete
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: pod-delete
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "delete"]
+---
+# pod-delete through Chaos Mesh: create a PodChaos, watch it inject, delete it. Pods are
+# only read; Chaos Mesh kills them.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-fault-pod-delete-chaos-mesh
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: pod-delete-chaos-mesh
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: ["chaos-mesh.org"]
+    resources: ["podchaos"]
+    verbs: ["get", "create", "delete"]
+---
+# Recovery by the runner (tremor recover): delete a PodChaos that a dead Job left.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-recover-chaos-mesh
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: pod-delete-chaos-mesh
+rules:
+  - apiGroups: ["chaos-mesh.org"]
+    resources: ["podchaos"]
+    verbs: ["delete"]
+---
+# node-cordon: mark nodes unschedulable and back. Pods are read cluster-wide to check
+# the blast radius and to find the node the Job itself runs on.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-fault-node-cordon
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: node-cordon
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "patch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+# node-drain: cordon, then evict the node's pods through the Eviction API, which
+# honours PodDisruptionBudgets. Pods are never deleted directly.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-fault-node-drain
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: node-drain
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "patch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/eviction"]
+    verbs: ["create"]
+---
+# Recovery by the runner (tremor recover): uncordon a node a dead Job left cordoned.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-recover-nodes
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: node-cordon
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "patch"]
+---
+# node-stop: read nodes to find their cloud instances. Stopping and starting them
+# uses the cloud provider's API with the Job account's workload identity, which
+# this chart cannot see or limit.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-fault-node-stop
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: node-stop
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+# host-stress: read nodes to find their addresses. The stress itself is a chaosd call
+# over mutual TLS, allowed by networkPolicy.job.extraEgress.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-fault-host-stress
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: host-stress
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+{{- range $f.podDelete.namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $full }}-fault-pod-delete
+  namespace: {{ . }}
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $full }}-fault-pod-delete
+subjects:
+  - kind: ServiceAccount
+    name: {{ $job }}
+    namespace: {{ $ns }}
+{{- end }}
+{{- range $f.podDeleteChaosMesh.namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $full }}-fault-pod-delete-chaos-mesh
+  namespace: {{ . }}
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $full }}-fault-pod-delete-chaos-mesh
+subjects:
+  - kind: ServiceAccount
+    name: {{ $job }}
+    namespace: {{ $ns }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $full }}-recover-chaos-mesh
+  namespace: {{ . }}
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $full }}-recover-chaos-mesh
+subjects:
+  - kind: ServiceAccount
+    name: {{ $runner }}
+    namespace: {{ $ns }}
+{{- end }}
+{{- range $fault := list "node-cordon" "node-drain" "node-stop" "host-stress" }}
+{{- $key := $fault | camelcase | untitle }}
+{{- if (index $f $key).enabled }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $full }}-fault-{{ $fault }}
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $full }}-fault-{{ $fault }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $job }}
+    namespace: {{ $ns }}
+{{- end }}
+{{- end }}
+{{- if or $f.nodeCordon.enabled $f.nodeDrain.enabled }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $full }}-recover-nodes
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $full }}-recover-nodes
+subjects:
+  - kind: ServiceAccount
+    name: {{ $runner }}
+    namespace: {{ $ns }}
+{{- end }}

@@ -20,13 +20,20 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: ${{ matrix.python }}
+      - uses: azure/setup-helm@v4
+        with:
+          version: v4.3.3
       - run: uv sync --locked
+      - run: make helm-lint
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy
       # Every file that names the API group must match it.
       - run: uv run tremor manifests --check
       - run: uv run pytest
+        env:
+          # The chart tests fail rather than skip when helm is missing.
+          TREMOR_REQUIRE_HELM: "1"
 
   console:
     runs-on: ubuntu-24.04

@@ -6,7 +6,8 @@ CHAOS_MESH_VERSION ?= 2.8.10
 NODES_CLUSTER ?= tremor-nodes
 
 .PHONY: check psa-check kind-up demo-up chaos-mesh-up experiment experiment-chaos-mesh abort-demo e2e e2e-chaos-mesh kind-down \
-	kind-nodes-up nodes-demo-up e2e-nodes kind-nodes-down e2e-control-plane
+	kind-nodes-up nodes-demo-up e2e-nodes kind-nodes-down e2e-control-plane \
+	helm-lint helm-image helm-up e2e-helm crds
 
 check:
 	uv run ruff check .
@@ -80,3 +81,33 @@ e2e-nodes: nodes-demo-up
 
 kind-nodes-down:
 	kind delete cluster --name $(NODES_CLUSTER)
+
+# The Helm chart. helm-lint needs only helm; the rest need the kind cluster from kind-up.
+HELM_NAMESPACE ?= tremor-system
+# A docker-archive of the runner image tagged localhost/tremor-runner:ci, for example
+# from the image workflow's artifact: skopeo copy oci:out/oci:tremor-runner \
+#   docker-archive:runner.tar:localhost/tremor-runner:ci
+RUNNER_ARCHIVE ?= runner.tar
+
+helm-lint:
+	helm lint --strict deploy/helm/tremor --namespace $(HELM_NAMESPACE) \
+		--set image.repository=ghcr.io/example/tremor-runner --set image.tag=lint
+
+helm-image:
+	kind load image-archive $(RUNNER_ARCHIVE) --name $(CLUSTER)
+
+# Installs into a namespace that enforces Pod Security "restricted", as a fork should.
+helm-up: demo-up
+	kubectl --context kind-$(CLUSTER) create namespace $(HELM_NAMESPACE) --dry-run=client -o yaml | \
+		kubectl --context kind-$(CLUSTER) apply -f -
+	kubectl --context kind-$(CLUSTER) label namespace $(HELM_NAMESPACE) --overwrite \
+		pod-security.kubernetes.io/enforce=restricted pod-security.kubernetes.io/enforce-version=latest
+	helm upgrade --install tremor deploy/helm/tremor --kube-context kind-$(CLUSTER) \
+		--namespace $(HELM_NAMESPACE) -f tests/integration/helm/values-kind.yaml --wait --timeout 5m
+
+e2e-helm: helm-up
+	TREMOR_KIND_HELM=1 uv run pytest -m kind_helm -v
+
+# Regenerate the CRDs from src/tremor/resources.py, for kubectl and for the chart.
+crds:
+	uv run tremor manifests

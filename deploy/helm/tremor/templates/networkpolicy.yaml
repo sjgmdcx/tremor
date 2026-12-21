@@ -1,0 +1,46 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $np := .Values.networkPolicy }}
+{{- range $who := list "runner" "job" }}
+---
+# No ingress: neither the runner nor a run Job serves anything. Egress to DNS and the
+# Kubernetes API only, plus the fork's own rules.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ ternary (include "tremor.runnerName" $) (include "tremor.jobName" $) (eq $who "runner") }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- if eq $who "runner" }}
+      {{- include "tremor.runnerSelector" $ | nindent 6 }}
+      {{- else }}
+      {{- include "tremor.jobSelector" $ | nindent 6 }}
+      {{- end }}
+  policyTypes: ["Ingress", "Egress"]
+  ingress: []
+  egress:
+    {{- if $np.dns.enabled }}
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    {{- end }}
+    - to:
+        {{- range $np.apiServer.cidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        {{- range $np.apiServer.ports }}
+        - port: {{ . }}
+          protocol: TCP
+        {{- end }}
+    {{- with (index $np $who).extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- end }}

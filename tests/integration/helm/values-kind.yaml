@@ -1,0 +1,23 @@
+# Values for the chart's kind test (make e2e-helm). The image is the one the image
+# workflow built for this commit, loaded into kind under a local tag.
+image:
+  repository: localhost/tremor-runner
+  digest: ""
+  tag: ci
+  pullPolicy: Never
+
+faults:
+  podDelete:
+    namespaces: [tremor-demo]
+
+networkPolicy:
+  job:
+    extraEgress:
+      # The demo app's pods, which the experiment's probe calls through its Service.
+      - to:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: tremor-demo
+        ports:
+          - port: 80
+            protocol: TCP

@@ -1,11 +1,10 @@
 """Who owns this copy of Tremor, written down once.
 
 The owner is the GitHub user or organisation that publishes this copy: upstream,
-or a fork. Everything owner-bound defaults from it, so a fork sets one value:
-
-- the API group, ``tremor.<owner>.github.io`` (see :mod:`tremor.apigroup`)
-- the runner image, ``ghcr.io/<owner>/tremor-runner``
-- the source repository, ``https://github.com/<owner>/tremor``
+or a fork. The API group defaults from it, as ``tremor.<owner>.github.io`` (see
+:mod:`tremor.apigroup`). The image workflow and the run workflow templates take
+the owner from GitHub itself, and the Helm chart's image is a value, so none of
+them names it.
 
 The first found wins: ``$TREMOR_OWNER``, then ``owner`` in the tool config, then
 :data:`DEFAULT_OWNER`. The API group can still be set on its own, for a fork that
@@ -63,15 +62,6 @@ def validate_owner(owner: str) -> str:
 
 def default_api_group(owner: str) -> str:
     return f"{PROJECT}.{owner.lower()}.github.io"
-
-
-def image_repository(owner: str) -> str:
-    """Where the image workflow publishes the runner image for this owner."""
-    return f"ghcr.io/{owner.lower()}/{PROJECT}-runner"
-
-
-def source_repository(owner: str) -> str:
-    return f"https://github.com/{owner}/{PROJECT}"
 
 
 def read_config_keys(path: Path) -> dict[str, Any]:

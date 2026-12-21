@@ -78,8 +78,14 @@ def test_crds_can_be_built_for_any_group() -> None:
     assert crd["metadata"]["name"] == "experiments.tremor.acme.example"
 
 
+def _checked_in_group() -> str:
+    crd = yaml.safe_load((ROOT / "deploy/crds/experiments.yaml").read_text(encoding="utf-8"))
+    return str(crd["spec"]["group"])
+
+
 def test_checked_in_crds_are_current() -> None:
-    for filename, crd in crds.all_crds().items():
+    # For the group the files declare, so a fork that set its own group passes too.
+    for filename, crd in crds.all_crds(_checked_in_group()).items():
         path = ROOT / "deploy" / "crds" / filename
         assert path.exists(), f"missing {path}; run: uv run tremor manifests"
         on_disk = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -100,4 +106,4 @@ def test_cli_writes_the_crds(tmp_path: Path) -> None:
 def test_example_manifests_use_the_current_api_version() -> None:
     for path in (ROOT / "examples").rglob("*.tremor.yaml"):
         doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-        assert doc["apiVersion"] == api_version(), f"{path} still uses the old format"
+        assert doc["apiVersion"] == api_version(_checked_in_group()), f"{path} is stale"

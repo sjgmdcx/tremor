@@ -124,7 +124,6 @@ def cmd_manifests(args: argparse.Namespace) -> int:
     from tremor.apigroup import resolved_api_group
 
     root = Path(args.root)
-    out = Path(args.out) if args.out else None
     experiments = [Path(d) for d in args.experiments]
     resolved = resolved_api_group()
     where = {
@@ -136,7 +135,7 @@ def cmd_manifests(args: argparse.Namespace) -> int:
     print(f"API group: {resolved.group} (from {where[resolved.source]})")
     print(f"owner: {project.owner()}")
     if args.check:
-        stale = manifests.stale_files(root, out=out, experiments=experiments)
+        stale = manifests.stale_files(root, experiments=experiments)
         for rel in stale:
             print(f"stale    {rel}")
         if stale:
@@ -144,7 +143,7 @@ def cmd_manifests(args: argparse.Namespace) -> int:
             return 1
         print("all generated files match the API group")
         return EXIT_OK
-    for rel in manifests.write(root, out=out, experiments=experiments):
+    for rel in manifests.write(root, experiments=experiments):
         print(f"wrote    {rel}")
     return EXIT_OK
 
@@ -201,15 +200,9 @@ def add_parsers(sub: Any) -> None:
 
     gen = sub.add_parser(
         "manifests",
-        help="regenerate every file that names the API group: CRDs, RBAC and examples",
+        help="regenerate every file that names the API group: both CRD copies and the examples",
     )
     gen.add_argument("--root", default=".", help="repository root (default: %(default)s)")
-    gen.add_argument(
-        "--out",
-        metavar="DIR",
-        help="write the deploy files under DIR, relative to the root, instead of deploy/, "
-        "and leave upstream's examples alone. For a fork, such as config/deploy",
-    )
     gen.add_argument(
         "--experiments",
         metavar="DIR",

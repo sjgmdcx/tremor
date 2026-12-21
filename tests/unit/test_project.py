@@ -12,9 +12,7 @@ from tremor.project import (
     DEFAULT_OWNER,
     OWNER_ENV,
     default_api_group,
-    image_repository,
     resolve_owner,
-    source_repository,
     validate_owner,
 )
 
@@ -28,8 +26,6 @@ def _config(tmp_path: Path, text: str) -> Path:
 
 def test_defaults_derive_from_the_owner() -> None:
     assert default_api_group("Acme") == "tremor.acme.github.io"
-    assert image_repository("Acme") == "ghcr.io/acme/tremor-runner"
-    assert source_repository("Acme") == "https://github.com/Acme/tremor"
     assert default_api_group(DEFAULT_OWNER) == apigroup.DEFAULT_API_GROUP
 
 

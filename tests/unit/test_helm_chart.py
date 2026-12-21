@@ -1,0 +1,415 @@
+"""The Helm chart in deploy/helm/tremor: least privilege, Pod Security restricted, fork-friendly."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from tremor import crds
+from tremor.project import DEFAULT_OWNER
+from tremor.resources import api_group
+from tremor.toolconfig import ToolConfig
+
+from .helm_chart import (
+    CHART,
+    JOB,
+    KUBE_VERSION,
+    NAMESPACE,
+    ROOT,
+    RUNNER,
+    Rbac,
+    base_values,
+    helm,
+    named,
+    of_kind,
+    render,
+    render_raw,
+)
+from .psa import restricted_violations
+
+FAULT_ROLES = {
+    "pod-delete",
+    "pod-delete-chaos-mesh",
+    "node-cordon",
+    "node-drain",
+    "node-stop",
+    "host-stress",
+}
+
+
+def _deployment(docs: list[dict[str, Any]]) -> dict[str, Any]:
+    return named(docs, "Deployment", "tremor-runner")
+
+
+def _tool_config(docs: list[dict[str, Any]]) -> dict[str, Any]:
+    cm = named(docs, "ConfigMap", "tremor-config")
+    loaded: dict[str, Any] = yaml.safe_load(cm["data"]["config.yaml"])
+    return loaded
+
+
+# Lint and the shape of a default install
+
+
+def test_chart_lints_strictly(tmp_path: Path) -> None:
+    path = tmp_path / "values.yaml"
+    path.write_text(yaml.safe_dump(base_values()), encoding="utf-8")
+    result = subprocess.run(  # noqa: S603
+        [
+            helm(),
+            "lint",
+            "--strict",
+            str(CHART),
+            "-f",
+            str(path),
+            "--namespace",
+            NAMESPACE,
+            "--kube-version",
+            KUBE_VERSION,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_default_install_renders_crds_runner_and_two_service_accounts(tmp_path: Path) -> None:
+    docs = render(tmp_path)
+    assert {d["spec"]["names"]["plural"] for d in of_kind(docs, "CustomResourceDefinition")} == {
+        "experiments",
+        "experimentapprovals",
+    }
+    assert {d["metadata"]["name"] for d in of_kind(docs, "ServiceAccount")} == {
+        "tremor-runner",
+        "tremor-job",
+    }
+    deploy = _deployment(docs)
+    assert deploy["metadata"]["namespace"] == NAMESPACE
+    assert deploy["spec"]["template"]["spec"]["serviceAccountName"] == "tremor-runner"
+
+
+def test_crds_can_be_left_to_another_tool(tmp_path: Path) -> None:
+    docs = render(tmp_path, {"crds": {"install": False}})
+    assert of_kind(docs, "CustomResourceDefinition") == []
+
+
+def test_crds_survive_uninstall(tmp_path: Path) -> None:
+    for crd in of_kind(render(tmp_path), "CustomResourceDefinition"):
+        assert crd["metadata"]["annotations"]["helm.sh/resource-policy"] == "keep"
+
+
+def test_an_image_is_required(tmp_path: Path) -> None:
+    result = render_raw({}, tmp_path)
+    assert result.returncode != 0
+    assert "image" in result.stderr
+
+
+def test_image_is_pinned_by_digest_for_runner_and_jobs(tmp_path: Path) -> None:
+    deploy = _deployment(render(tmp_path))
+    (container,) = deploy["spec"]["template"]["spec"]["containers"]
+    ref = f"ghcr.io/example/tremor-runner@sha256:{'a' * 64}"
+    assert container["image"] == ref
+    env = {e["name"]: e.get("value") for e in container["env"]}
+    assert env["TREMOR_RUNNER_IMAGE"] == ref
+
+
+def test_a_tag_is_used_only_without_a_digest(tmp_path: Path) -> None:
+    values = {"image": {"repository": "localhost/tremor-runner", "digest": "", "tag": "ci"}}
+    deploy = _deployment(render(tmp_path, values))
+    assert deploy["spec"]["template"]["spec"]["containers"][0]["image"] == (
+        "localhost/tremor-runner:ci"
+    )
+
+
+def test_unknown_values_are_refused(tmp_path: Path) -> None:
+    """A typo in a fork's values file is an error, not a silently ignored key."""
+    result = render_raw({**base_values(), "faults": {"podDelte": {"namespaces": ["a"]}}}, tmp_path)
+    assert result.returncode != 0
+
+
+def test_control_plane_faults_cannot_be_enabled(tmp_path: Path) -> None:
+    """They stop components through docker exec on a kind node, which no pod can do."""
+    values = {**base_values(), "faults": {"controlPlaneStop": {"enabled": True}}}
+    assert render_raw(values, tmp_path).returncode != 0
+
+
+# Pod Security restricted
+
+
+def test_runner_pod_passes_pod_security_restricted(tmp_path: Path) -> None:
+    spec = _deployment(render(tmp_path))["spec"]["template"]["spec"]
+    assert restricted_violations(spec) == []
+
+
+def test_runner_has_a_read_only_root_filesystem_and_runs_as_non_root(tmp_path: Path) -> None:
+    spec = _deployment(render(tmp_path))["spec"]["template"]["spec"]
+    assert spec["securityContext"]["runAsNonRoot"] is True
+    assert spec["securityContext"]["runAsUser"] != 0
+    for c in spec["containers"]:
+        assert c["securityContext"]["readOnlyRootFilesystem"] is True
+    assert spec["enableServiceLinks"] is False
+
+
+def test_runner_is_not_a_single_point_of_failure(tmp_path: Path) -> None:
+    docs = render(tmp_path)
+    deploy = _deployment(docs)
+    assert deploy["spec"]["replicas"] >= 2
+    assert deploy["spec"]["strategy"]["rollingUpdate"]["maxUnavailable"] == 0
+    pdb = named(docs, "PodDisruptionBudget", "tremor-runner")
+    assert pdb["spec"]["minAvailable"] == 1
+
+
+# The API group comes from the code, through the generated CRDs
+
+
+def test_chart_crds_are_the_generated_ones() -> None:
+    # Compared for the group the chart's copy declares, so a fork's own group passes too.
+    on_disk = yaml.safe_load((CHART / "files/crds/experiments.yaml").read_text(encoding="utf-8"))
+    for filename, crd in crds.all_crds(on_disk["spec"]["group"]).items():
+        path = CHART / "files" / "crds" / filename
+        assert path.exists(), f"missing {path}; run: uv run tremor manifests"
+        assert yaml.safe_load(path.read_text(encoding="utf-8")) == crd, (
+            f"{path} is stale; run: uv run tremor manifests"
+        )
+
+
+def test_rbac_uses_the_api_group_from_the_crds(tmp_path: Path) -> None:
+    rbac = Rbac(render(tmp_path))
+    assert rbac.can(RUNNER, "list", "experiments", group=api_group(), namespace=NAMESPACE)
+    assert rbac.can(
+        RUNNER, "patch", "experimentapprovals/status", group=api_group(), namespace=NAMESPACE
+    )
+
+
+def test_no_chart_file_names_the_owner() -> None:
+    """Forks reuse the chart as it is: no file in it may name the upstream owner."""
+    owner = DEFAULT_OWNER
+    for path in CHART.rglob("*"):
+        if path.is_file() and not (
+            path.parent.name == "crds" and path.parent.parent.name == "files"
+        ):
+            assert owner not in path.read_text(encoding="utf-8"), path
+
+
+def test_no_template_or_value_spells_out_the_api_group() -> None:
+    """The group comes from the tool config through the CRDs, so a fork edits no template."""
+    for path in [*CHART.rglob("*.yaml"), *CHART.rglob("*.tpl"), *CHART.rglob("*.json")]:
+        if path.parent.name == "crds" and path.parent.parent.name == "files":
+            continue
+        assert api_group() not in path.read_text(encoding="utf-8"), path
+
+
+# Least privilege
+
+
+def test_no_wildcards_and_no_secrets_anywhere(tmp_path: Path) -> None:
+    every = {
+        "faults": {
+            "podDelete": {"namespaces": ["a"]},
+            "podDeleteChaosMesh": {"namespaces": ["b"]},
+            "nodeCordon": {"enabled": True},
+            "nodeDrain": {"enabled": True},
+            "nodeStop": {"enabled": True},
+            "hostStress": {"enabled": True},
+        }
+    }
+    docs = render(tmp_path, every)
+    for doc in [*of_kind(docs, "Role"), *of_kind(docs, "ClusterRole")]:
+        for rule in doc.get("rules") or []:
+            name = doc["metadata"]["name"]
+            for key in ("verbs", "resources", "apiGroups"):
+                assert "*" not in rule.get(key, []), name
+            assert "secrets" not in rule.get("resources", []), name
+            assert not {"escalate", "bind", "impersonate"} & set(rule["verbs"]), name
+
+
+def test_default_install_grants_no_fault_and_nothing_outside_its_namespace(tmp_path: Path) -> None:
+    docs = render(tmp_path)
+    rbac = Rbac(docs)
+    assert of_kind(docs, "ClusterRoleBinding") == []
+    assert {b["metadata"]["namespace"] for b in of_kind(docs, "RoleBinding")} == {NAMESPACE}
+    for who in (RUNNER, JOB):
+        assert not rbac.can(who, "delete", "pods", namespace="tremor-demo")
+        assert not rbac.can(who, "delete", "pods", namespace=NAMESPACE)
+        assert not rbac.can(who, "patch", "nodes")
+
+
+def test_every_fault_role_is_rendered_so_owners_can_read_it(tmp_path: Path) -> None:
+    names = {d["metadata"]["name"] for d in of_kind(render(tmp_path), "ClusterRole")}
+    assert {f"tremor-fault-{f}" for f in FAULT_ROLES} <= names
+
+
+def test_runner_reads_and_schedules_but_never_injects(tmp_path: Path) -> None:
+    rbac = Rbac(render(tmp_path, {"faults": {"podDelete": {"namespaces": ["tremor-demo"]}}}))
+    for ns in (NAMESPACE, "tremor-demo"):
+        assert not rbac.can(RUNNER, "delete", "pods", namespace=ns)
+        assert not rbac.can(RUNNER, "create", "pods", namespace=ns)
+    assert rbac.can(RUNNER, "create", "jobs", group="batch", namespace=NAMESPACE)
+    assert not rbac.can(RUNNER, "delete", "jobs", group="batch", namespace=NAMESPACE)
+    assert not rbac.can(RUNNER, "update", "experiments", group=api_group(), namespace=NAMESPACE)
+
+
+def test_job_cannot_change_experiments_or_approvals(tmp_path: Path) -> None:
+    rbac = Rbac(render(tmp_path))
+    for resource in ("experiments", "experimentapprovals"):
+        assert rbac.can(JOB, "get", resource, group=api_group(), namespace=NAMESPACE)
+        for verb in ("create", "update", "patch", "delete"):
+            assert not rbac.can(JOB, verb, resource, group=api_group(), namespace=NAMESPACE)
+
+
+def test_pod_delete_is_granted_only_in_listed_namespaces(tmp_path: Path) -> None:
+    rbac = Rbac(render(tmp_path, {"faults": {"podDelete": {"namespaces": ["shop", "cart"]}}}))
+    assert rbac.can(JOB, "delete", "pods", namespace="shop")
+    assert rbac.can(JOB, "delete", "pods", namespace="cart")
+    assert not rbac.can(JOB, "delete", "pods", namespace="default")
+    assert not rbac.can(JOB, "delete", "pods", namespace="kube-system")
+    assert not rbac.has_cluster_binding(JOB)
+
+
+def test_protected_namespaces_are_refused(tmp_path: Path) -> None:
+    for ns in ("kube-system", "kube-public", "kube-node-lease", NAMESPACE):
+        values = {**base_values(), "faults": {"podDelete": {"namespaces": [ns]}}}
+        result = render_raw(values, tmp_path)
+        assert result.returncode != 0, ns
+        assert ns in result.stderr
+
+
+def test_chaos_mesh_pod_delete_and_its_recovery(tmp_path: Path) -> None:
+    rbac = Rbac(render(tmp_path, {"faults": {"podDeleteChaosMesh": {"namespaces": ["shop"]}}}))
+    group = "chaos-mesh.org"
+    assert rbac.can(JOB, "create", "podchaos", group=group, namespace="shop")
+    assert not rbac.can(JOB, "create", "podchaos", group=group, namespace="default")
+    assert not rbac.can(JOB, "delete", "pods", namespace="shop")
+    # tremor recover runs in the runner, so it may delete a PodChaos a dead Job left.
+    assert rbac.can(RUNNER, "delete", "podchaos", group=group, namespace="shop")
+    assert not rbac.can(RUNNER, "create", "podchaos", group=group, namespace="shop")
+
+
+def test_node_faults_are_off_until_enabled_one_by_one(tmp_path: Path) -> None:
+    rbac = Rbac(render(tmp_path, {"faults": {"nodeCordon": {"enabled": True}}}))
+    assert rbac.can(JOB, "patch", "nodes")
+    assert not rbac.can(JOB, "create", "pods/eviction", namespace="shop")
+    # Uncordoning is the only node undo the runner can do.
+    assert rbac.can(RUNNER, "patch", "nodes")
+    assert not rbac.can(RUNNER, "create", "pods/eviction", namespace="shop")
+
+    rbac = Rbac(render(tmp_path, {"faults": {"nodeDrain": {"enabled": True}}}))
+    assert rbac.can(JOB, "create", "pods/eviction", namespace="shop")
+    assert rbac.can(JOB, "patch", "nodes")
+
+    rbac = Rbac(render(tmp_path, {"faults": {"nodeStop": {"enabled": True}}}))
+    assert rbac.can(JOB, "list", "nodes")
+    assert not rbac.can(JOB, "patch", "nodes")
+    assert not rbac.can(RUNNER, "patch", "nodes")
+
+
+def test_service_account_annotations_reach_the_job_account(tmp_path: Path) -> None:
+    """node-stop needs cloud credentials, which come from workload identity."""
+    note = {"eks.amazonaws.com/role-arn": "arn:aws:iam::111122223333:role/tremor-node-stop"}
+    docs = render(tmp_path, {"serviceAccounts": {"job": {"annotations": note}}})
+    assert named(docs, "ServiceAccount", "tremor-job")["metadata"]["annotations"] == note
+
+
+def test_the_tool_config_cannot_be_changed_by_tremor_itself(tmp_path: Path) -> None:
+    """Both accounts manage ledger ConfigMaps, so a policy keeps them off the tool config."""
+    docs = render(tmp_path)
+    (policy,) = of_kind(docs, "ValidatingAdmissionPolicy")
+    (binding,) = of_kind(docs, "ValidatingAdmissionPolicyBinding")
+    assert binding["spec"]["policyName"] == policy["metadata"]["name"]
+    assert binding["spec"]["validationActions"] == ["Deny"]
+    text = json.dumps(policy)
+    assert "tremor-config" in text
+    assert "system:serviceaccount:tremor-system:tremor-runner" in text
+    assert "system:serviceaccount:tremor-system:tremor-job" in text
+
+
+# The tool config
+
+
+def test_tool_config_from_the_fork_is_kept_and_wired_to_the_chart(tmp_path: Path) -> None:
+    fork = {"protectedNamespaces": ["payments"], "approvals": {"approvers": ["alice"]}}
+    docs = render(
+        tmp_path,
+        {
+            "config": {"toolConfig": yaml.safe_dump(fork)},
+            "credentials": {"existingSecret": "sinks"},
+        },
+    )
+    data = _tool_config(docs)
+    config = ToolConfig.model_validate(data)
+    assert config.protected_namespaces == ["payments"]
+    assert config.runner.job_service_account == "tremor-job"
+    assert config.runner.config_map == "tremor-config"
+    assert config.runner.credentials_secret == "sinks"  # noqa: S105
+    assert config.ledger.namespace == NAMESPACE
+
+
+def test_default_tool_config_passes_the_schema(tmp_path: Path) -> None:
+    ToolConfig.model_validate(_tool_config(render(tmp_path)))
+
+
+def test_a_fork_config_that_contradicts_the_chart_is_refused(tmp_path: Path) -> None:
+    fork = {"runner": {"jobServiceAccount": "someone-else"}}
+    values = {**base_values(), "config": {"toolConfig": yaml.safe_dump(fork)}}
+    result = render_raw(values, tmp_path)
+    assert result.returncode != 0
+    assert "jobServiceAccount" in result.stderr
+
+
+def test_config_changes_restart_the_runner(tmp_path: Path) -> None:
+    a = _deployment(render(tmp_path, {"config": {"toolConfig": "protectedNamespaces: [a]\n"}}))
+    b = _deployment(render(tmp_path, {"config": {"toolConfig": "protectedNamespaces: [b]\n"}}))
+    key = "checksum/config"
+    assert (
+        a["spec"]["template"]["metadata"]["annotations"][key]
+        != b["spec"]["template"]["metadata"]["annotations"][key]
+    )
+
+
+def test_the_example_values_for_forks_render(tmp_path: Path) -> None:
+    example = ROOT / "config" / "helm-values.example.yaml"
+    values = yaml.safe_load(example.read_text(encoding="utf-8"))
+    values["image"]["digest"] = "sha256:" + "b" * 64
+    render(tmp_path, values)
+
+
+# Network policy
+
+
+def test_network_policies_deny_ingress_and_limit_egress(tmp_path: Path) -> None:
+    docs = render(tmp_path)
+    policies = {p["metadata"]["name"]: p for p in of_kind(docs, "NetworkPolicy")}
+    assert set(policies) == {"tremor-runner", "tremor-job"}
+    for policy in policies.values():
+        spec = policy["spec"]
+        assert sorted(spec["policyTypes"]) == ["Egress", "Ingress"]
+        assert spec.get("ingress", []) == []
+        ports = {p.get("port") for rule in spec["egress"] for p in rule.get("ports", [])}
+        assert {53, 443, 6443} <= ports
+    assert policies["tremor-runner"]["spec"]["podSelector"]["matchLabels"] == {
+        "app.kubernetes.io/name": "tremor",
+        "app.kubernetes.io/component": "runner",
+    }
+    # The labels the runner puts on every run Job's pod (tremor.controller.MANAGED_BY).
+    assert policies["tremor-job"]["spec"]["podSelector"]["matchLabels"] == {
+        "app.kubernetes.io/name": "tremor",
+        "app.kubernetes.io/component": "run",
+    }
+
+
+def test_job_egress_for_probes_and_sinks_is_added_by_the_fork(tmp_path: Path) -> None:
+    rule = {
+        "to": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "shop"}}}],
+        "ports": [{"port": 8080, "protocol": "TCP"}],
+    }
+    docs = render(tmp_path, {"networkPolicy": {"job": {"extraEgress": [rule]}}})
+    assert rule in named(docs, "NetworkPolicy", "tremor-job")["spec"]["egress"]
+    assert rule not in named(docs, "NetworkPolicy", "tremor-runner")["spec"]["egress"]
+
+
+def test_network_policies_can_be_turned_off(tmp_path: Path) -> None:
+    assert of_kind(render(tmp_path, {"networkPolicy": {"enabled": False}}), "NetworkPolicy") == []

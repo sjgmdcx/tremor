@@ -15,7 +15,7 @@
 
 # API group of Tremor's Experiment and ExperimentApproval resources: a DNS name
 # your organisation controls. Set it once, before installing the CRDs, then run
-# `tremor manifests --out config/deploy --experiments experiments`. Unset means
+# `tremor manifests --experiments experiments`. Unset means
 # tremor.<owner>.github.io. $TREMOR_API_GROUP overrides it. See docs/fork-guide.md.
 # apiGroup: tremor.your-org.example
 
