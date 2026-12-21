@@ -49,7 +49,7 @@ def test_closure_is_runtime_only_for_the_image_python() -> None:
 def test_every_compiled_dependency_has_a_build_decision() -> None:
     lock = recipes.load_lock(ROOT / "uv.lock")
     for pkg in recipes.runtime_closure(lock):
-        if not pkg.has_pure_wheel:
+        if pkg.has_compiled_wheels:
             assert pkg.name in recipes.BUILD_DECISIONS, pkg.name
 
 
@@ -59,7 +59,7 @@ def test_a_new_compiled_dependency_without_a_decision_is_refused() -> None:
         version="1.0",
         sdist_url="https://files.pythonhosted.org/fastthing-1.0.tar.gz",
         sdist_sha256="0" * 64,
-        has_pure_wheel=False,
+        has_compiled_wheels=True,
         dependencies=(),
     )
     with pytest.raises(recipes.RecipeError, match="fastthing"):
@@ -72,7 +72,7 @@ def test_a_dependency_without_a_licence_is_refused() -> None:
         version="1.0",
         sdist_url="https://files.pythonhosted.org/unlicensed-1.0.tar.gz",
         sdist_sha256="0" * 64,
-        has_pure_wheel=True,
+        has_compiled_wheels=False,
         dependencies=(),
     )
     with pytest.raises(recipes.RecipeError, match="licence"):
@@ -141,7 +141,7 @@ def test_apko_image_has_no_shell_or_package_manager_and_runs_as_non_root() -> No
 
 
 def test_tremor_runs_as_a_module() -> None:
-    out = subprocess.run(  # noqa: S603
+    out = subprocess.run(
         [sys.executable, "-m", "tremor", "--version"],
         capture_output=True,
         text=True,
