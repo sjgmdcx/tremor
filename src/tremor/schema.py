@@ -1,6 +1,9 @@
-"""Experiment file schema (``tremor/v1alpha1``).
+"""Experiment schema.
 
-Experiment files are YAML, camelCase on disk, validated with Pydantic. The
+Experiment files are YAML, camelCase on disk, validated with Pydantic. A file is
+either an Experiment resource (``tremor.sjgmdcx.github.io/v1alpha1``, see
+:mod:`tremor.resources`) or the older flat ``tremor/v1alpha1`` document. Both are
+turned into the flat :class:`Experiment` model used everywhere inside Tremor. The
 schema is engine-neutral: nothing here names Kubernetes client calls or
 any vendor's attack types, so the same file can run on any engine that supports
 the fault.
@@ -25,6 +28,7 @@ from pydantic import (
 )
 from pydantic.alias_generators import to_camel
 
+from tremor.resources import ResourceError, document_format, to_flat
 from tremor.sensitivity import INTERNAL, level
 
 API_VERSION = "tremor/v1alpha1"
@@ -401,6 +405,20 @@ def parse_experiment(text: str) -> Experiment:
         raise ExperimentLoadError(f"not valid YAML: {exc}") from exc
     if not isinstance(data, dict):
         raise ExperimentLoadError("experiment file must be a YAML mapping")
+    return experiment_from_document(data)
+
+
+def experiment_from_document(data: dict[str, Any]) -> Experiment:
+    """Validate a parsed document in either format.
+
+    Raises :class:`ExperimentLoadError` for a resource with the wrong shape and
+    :class:`pydantic.ValidationError` for a body that breaks the schema.
+    """
+    if document_format(data) == "resource":
+        try:
+            data = to_flat(data)
+        except ResourceError as exc:
+            raise ExperimentLoadError(str(exc)) from exc
     return Experiment.model_validate(data)
 
 
