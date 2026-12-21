@@ -4,8 +4,11 @@ The runner creates one Job per approval and records its name on the approval
 before creating it. The Job checks everything again itself, because the runner
 is only a scheduler: the approval must still exist, name this experiment, name
 this Job, and match the Experiment's current spec hash. It must also be on the
-approvers list, its blast radius must be free and the kill switch must be off.
-Only then does it inject.
+approvers list, the kill switch must be off, its blast radius must be free, and
+every configured report store must accept a write. Only then does it inject.
+
+The pod's disk goes with the pod, so after the run the full report is handed to the
+stores under ``reports`` in the tool config (see :mod:`tremor.handoff`).
 
 Outcome is written to the pod's termination message as one JSON line, which the
 runner reads into the approval's status. Exit codes: 0 held, 1 not held (refuted,
@@ -21,6 +24,14 @@ from pathlib import Path
 from typing import Any
 
 from tremor.controller import JOB_DEADLINE_MARGIN_SECONDS, ClusterApi
+from tremor.handoff import (
+    VOLUME_DIR,
+    HandoffError,
+    RunReport,
+    build_stores,
+    check_stores,
+    hand_off,
+)
 from tremor.killswitch import ConfigMapSwitch, HaltFlag, KillSwitchError
 from tremor.kube import IN_CLUSTER
 from tremor.lease import LeaseApi, blast_radius_key, lease_name, release, try_acquire
@@ -35,6 +46,8 @@ EXIT_REFUSED = 2
 TERMINATION_LIMIT = 4096
 DEFAULT_REPORT_DIR = "/tmp/tremor-reports"  # noqa: S108 (an emptyDir in the Job)
 DEFAULT_TERMINATION_LOG = "/dev/termination-log"
+#: What is kept of an outcome too long for the termination message.
+_ESSENTIAL_KEYS = frozenset({"verdict", "status", "runId", "reports"})
 
 
 class Refused(Exception):
@@ -148,7 +161,7 @@ class KubeClusterApi:
 def _write_termination(path: Path, summary: dict[str, Any]) -> None:
     text = json.dumps(summary, separators=(",", ":"))
     if len(text.encode("utf-8")) > TERMINATION_LIMIT:
-        summary = {k: v for k, v in summary.items() if k in {"verdict", "status", "runId"}}
+        summary = {k: v for k, v in summary.items() if k in _ESSENTIAL_KEYS}
         text = json.dumps(summary, separators=(",", ":"))
     path.write_text(text + "\n", encoding="utf-8")
 
@@ -219,6 +232,15 @@ def run(args: argparse.Namespace) -> int:
         _write_termination(termination, {"refused": str(exc)})
         return EXIT_REFUSED
 
+    stores = build_stores(config, volume_dir=VOLUME_DIR)
+    try:
+        check_stores(stores)
+    except HandoffError as exc:
+        _write_termination(
+            termination, {"refused": f"the report could not be stored ({exc}); nothing was run"}
+        )
+        return EXIT_REFUSED
+
     key = blast_radius_key(exp)
     lease = lease_name(key)
     taken = try_acquire(
@@ -261,7 +283,13 @@ def run(args: argparse.Namespace) -> int:
     if summary is None:
         _write_termination(termination, {"refused": "tremor refused to start the run"})
         return EXIT_REFUSED
+    # Before the hand-off, so the outcome stands even if the pod is killed during it.
     _write_termination(termination, summary)
+    if stores:
+        report = RunReport.from_dir(Path(str(summary["reportJson"])).parent)
+        results = [r.to_json() for r in hand_off(stores, report)]
+        print(json.dumps({"reports": results}))
+        _write_termination(termination, {**summary, "reports": results})
     return EXIT_HELD if code == 0 else EXIT_NOT_HELD
 
 

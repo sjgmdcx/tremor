@@ -75,3 +75,16 @@ approvals:
 # --ledger-namespace override it.
 ledger: {}
 #   namespace: tremor-system
+
+# Where the in-cluster runner's Jobs hand the full report, which otherwise goes with
+# the Job's pod. Set either or both. The report is not redacted, so keep both private.
+# A run is refused before its fault starts if a store cannot take a report.
+reports: {}
+#   volume:                       # a PersistentVolumeClaim in the runner's namespace
+#     claim: tremor-reports       # you create it; see docs/runner.md
+#     retentionDays: 90           # unset keeps every report
+#   bucket:                       # S3-compatible; needs AWS_ACCESS_KEY_ID and
+#     name: your-org-chaos        # AWS_SECRET_ACCESS_KEY, or workload identity on EKS
+#     region: eu-west-1
+#     prefix: tremor-reports      # give each cluster its own if they share a bucket
+#     endpoint: https://minio.your-org.example   # only for stores other than Amazon S3

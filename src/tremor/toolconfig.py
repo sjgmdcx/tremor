@@ -44,8 +44,11 @@ the experiment. It lives at ``$TREMOR_CONFIG`` or ``~/.config/tremor/config.yaml
       jobServiceAccount: tremor-job
       configMap: tremor-config
       credentialsSecret: tremor-credentials
+    reports:                           # where run Jobs hand the full report; one or both
+      volume: {claim: tremor-reports, retentionDays: 90}   # unset retention keeps all
+      bucket: {name: acme-chaos, region: eu-west-1, prefix: tremor-reports}
 
-Credentials never go in this file. Each sink and tracker reads its credential from
+Credentials never go in this file. Each sink, tracker and bucket reads its credential from
 an environment variable, which a pod fills from a Secret. Unknown keys are refused,
 so a ``token`` key is an error rather than a silently stored secret.
 
@@ -64,6 +67,7 @@ import stat
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 import yaml
 from pydantic import (
@@ -329,6 +333,63 @@ class RunnerSettings(_Model):
         return value
 
 
+class VolumeReportSettings(_Model):
+    """A PersistentVolumeClaim in the runner's namespace, mounted into each run Job."""
+
+    claim: str = Field(max_length=253, pattern=_DNS_SUBDOMAIN.pattern)
+    #: Remove runs older than this before each new run. Unset keeps every report.
+    retention_days: int | None = Field(default=None, ge=1, le=36500)
+
+
+_PREFIX = re.compile(r"[A-Za-z0-9_.=-]+(/[A-Za-z0-9_.=-]+)*")
+
+
+class BucketReportSettings(_Model):
+    """An S3-compatible bucket. Retention is a lifecycle rule on the bucket itself."""
+
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
+    #: Required for Amazon S3. Other stores sign with it only, and most ignore it.
+    region: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
+    #: Base URL of a store other than Amazon S3, such as https://minio.example.
+    endpoint: HttpsUrl | None = None
+    #: Give each cluster its own when several share a bucket. Empty is the bucket's root.
+    prefix: str = Field(default="tremor-reports", max_length=512)
+
+    @field_validator("endpoint")
+    @classmethod
+    def _endpoint(cls, value: str | None) -> str | None:
+        if value is not None:
+            parts = urlsplit(value)
+            if parts.path not in {"", "/"} or parts.query or parts.fragment:
+                raise ValueError("endpoint must be a base URL, without a path or query")
+        return value
+
+    @field_validator("prefix")
+    @classmethod
+    def _prefix(cls, value: str) -> str:
+        if value and (
+            not _PREFIX.fullmatch(value) or any(p in {".", ".."} for p in value.split("/"))
+        ):
+            raise ValueError(
+                "prefix must be path segments of letters, digits, '_', '.', '=' and '-', "
+                "with no leading or trailing slash"
+            )
+        return value
+
+    @model_validator(mode="after")
+    def _located(self) -> BucketReportSettings:
+        if self.endpoint is None and self.region is None:
+            raise ValueError("set region for Amazon S3, or endpoint for another store")
+        return self
+
+
+class ReportSettings(_Model):
+    """Where run Jobs hand the full report. With neither, it is lost with the Job's pod."""
+
+    volume: VolumeReportSettings | None = None
+    bucket: BucketReportSettings | None = None
+
+
 class ToolConfig(_Model):
     #: API group of Tremor's custom resources. Unset: $TREMOR_API_GROUP, else the default.
     #: Set it once, before installing the CRDs; see tremor.apigroup.
@@ -347,6 +408,7 @@ class ToolConfig(_Model):
     approvals: ApprovalSettings = Field(default_factory=ApprovalSettings)
     ledger: LedgerSettings = Field(default_factory=LedgerSettings)
     runner: RunnerSettings = Field(default_factory=RunnerSettings)
+    reports: ReportSettings = Field(default_factory=ReportSettings)
 
     @field_validator("owner")
     @classmethod

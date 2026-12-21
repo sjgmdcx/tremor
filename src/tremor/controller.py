@@ -33,6 +33,7 @@ from typing import Any, Protocol
 from pydantic import ValidationError
 
 from tremor.apigroup import API_GROUP_ENV
+from tremor.handoff import VOLUME_DIR
 from tremor.killswitch import HaltFlag
 from tremor.lease import LeaseApi, blast_radius_key, holder_of, lease_name
 from tremor.resources import (
@@ -233,6 +234,23 @@ def build_job(
         container["envFrom"] = [
             {"secretRef": {"name": settings.credentials_secret, "optional": True}}
         ]
+    volumes: list[dict[str, Any]] = [
+        {"name": "config", "configMap": {"name": settings.config_map}},
+        {"name": "tmp", "emptyDir": {"sizeLimit": "256Mi"}},
+    ]
+    pod_security: dict[str, Any] = {
+        "runAsNonRoot": True,
+        "runAsUser": NONROOT_UID,
+        "runAsGroup": NONROOT_UID,
+        "seccompProfile": {"type": "RuntimeDefault"},
+    }
+    reports = ctx.config.reports.volume
+    if reports is not None:
+        volumes.append({"name": "reports", "persistentVolumeClaim": {"claimName": reports.claim}})
+        container["volumeMounts"].append({"name": "reports", "mountPath": VOLUME_DIR})
+        # A new volume belongs to root; this gives it to the container's group.
+        pod_security["fsGroup"] = NONROOT_UID
+        pod_security["fsGroupChangePolicy"] = "OnRootMismatch"
     return {
         "apiVersion": "batch/v1",
         "kind": "Job",
@@ -264,21 +282,22 @@ def build_job(
                     "automountServiceAccountToken": True,
                     "restartPolicy": "Never",
                     "enableServiceLinks": False,
-                    "securityContext": {
-                        "runAsNonRoot": True,
-                        "runAsUser": NONROOT_UID,
-                        "runAsGroup": NONROOT_UID,
-                        "seccompProfile": {"type": "RuntimeDefault"},
-                    },
+                    "securityContext": pod_security,
                     "containers": [container],
-                    "volumes": [
-                        {"name": "config", "configMap": {"name": settings.config_map}},
-                        {"name": "tmp", "emptyDir": {"sizeLimit": "256Mi"}},
-                    ],
+                    "volumes": volumes,
                 },
             },
         },
     }
+
+
+def _reports(body: dict[str, Any]) -> tuple[list[dict[str, Any]] | None, str]:
+    """Where the Job stored its report, and a note for people if a store failed."""
+    raw = body.get("reports")
+    reports = [r for r in raw if isinstance(r, dict)] if isinstance(raw, list) else []
+    failed = [r for r in reports if not r.get("delivered")]
+    notes = [f"; report not stored in {r.get('store')}: {r.get('error')}" for r in failed]
+    return reports or None, "".join(notes)
 
 
 def _outcome(message: str | None) -> dict[str, Any]:
@@ -291,6 +310,7 @@ def _outcome(message: str | None) -> dict[str, Any]:
         return {"phase": "Refused", "message": str(body["refused"])[:1000]}
     if isinstance(body, dict) and body.get("verdict"):
         detail = body.get("error") or body.get("abortReason")
+        reports, note = _reports(body)
         return {
             "phase": "Completed",
             "verdict": str(body["verdict"]),
@@ -298,7 +318,9 @@ def _outcome(message: str | None) -> dict[str, Any]:
             "runId": body.get("runId"),
             "restoreOk": body.get("restoreOk"),
             "message": f"run {body.get('status')}, verdict {body['verdict']}"
-            + (f": {detail}" if detail else ""),
+            + (f": {detail}" if detail else "")
+            + note,
+            "reports": reports,
         }
     return {
         "phase": "Failed",
@@ -527,6 +549,7 @@ class _Reconciler:
                     "phase": s.get("phase"),
                     "runId": s.get("runId"),
                     "verdict": s.get("verdict"),
+                    "reports": s.get("reports"),
                     "startedAt": s.get("startedAt"),
                     "finishedAt": s.get("finishedAt"),
                 }

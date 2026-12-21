@@ -460,6 +460,35 @@ def _approval_status(name: str) -> dict[str, Any]:
     return status
 
 
+@pytest.fixture
+def reports_reader() -> dict[str, Any]:
+    """Create the reports volume claim. Returns a pod that can read the volume.
+
+    values-kind.yaml sets reports.volume, so every run Job needs the claim.
+    """
+    claim, reader = yaml.safe_load_all((HERE / "reports.yaml").read_text(encoding="utf-8"))
+    kubectl("-n", NS, "apply", "-f", "-", stdin=yaml.safe_dump(claim))
+    return dict(reader)
+
+
+def _read_stored_report(location: str, reader: dict[str, Any]) -> dict[str, Any]:
+    """Read ``report.json`` from the volume in a pod of its own, not the Job's."""
+    path = location.removeprefix("pvc/tremor-reports/")
+    reader["spec"]["containers"][0]["args"].append(f"/reports/{path}/report.json")
+    kubectl("-n", NS, "delete", "pod", "reports-reader", "--ignore-not-found")
+    kubectl("-n", NS, "apply", "-f", "-", stdin=yaml.safe_dump(reader))
+    kubectl(
+        "-n",
+        NS,
+        "wait",
+        "pod/reports-reader",
+        "--for=jsonpath={.status.phase}=Succeeded",
+        "--timeout=120s",
+    )
+    report: dict[str, Any] = json.loads(kubectl("-n", NS, "logs", "reports-reader"))
+    return report
+
+
 def _start(tmp_path: Path, duration: str | None = None) -> str:
     """Apply the demo experiment and approve it. Returns the approval's name."""
     experiment = yaml.safe_load((HERE / "demo-in-cluster.yaml").read_text(encoding="utf-8"))
@@ -501,7 +530,9 @@ def _logs(job: str | None) -> str:
 FINISHED = {"Completed", "Failed", "Refused"}
 
 
-def test_a_run_in_an_unlabelled_namespace_changes_nothing(tmp_path: Path) -> None:
+def test_a_run_in_an_unlabelled_namespace_changes_nothing(
+    tmp_path: Path, reports_reader: dict[str, Any]
+) -> None:
     kubectl("label", "namespace", DEMO, chaos_label("-"))
     before = kubectl("-n", DEMO, "get", "pods", "-l", "app=demo", "-o", "name")
     name = _start(tmp_path)
@@ -511,8 +542,13 @@ def test_a_run_in_an_unlabelled_namespace_changes_nothing(tmp_path: Path) -> Non
     assert kubectl("-n", DEMO, "get", "pods", "-l", "app=demo", "-o", "name") == before
 
 
-def test_a_basic_run_with_only_the_charts_permissions(tmp_path: Path, demo_labelled: None) -> None:
-    """Experiment and approval in, Job out, the demo pod deleted and the run held."""
+def test_a_basic_run_with_only_the_charts_permissions(
+    tmp_path: Path, demo_labelled: None, reports_reader: dict[str, Any]
+) -> None:
+    """Experiment and approval in, Job out, the demo pod deleted and the run held.
+
+    The full report is still readable from the volume once the Job and its pod are gone.
+    """
     name = _start(tmp_path)
     status = _wait_for(name, FINISHED)
     job = status.get("job")
@@ -526,9 +562,17 @@ def test_a_basic_run_with_only_the_charts_permissions(tmp_path: Path, demo_label
     (job_pod,) = pod["items"]
     assert job_pod["spec"]["serviceAccountName"] == "tremor-job"
 
+    (stored,) = status["reports"]
+    assert stored["delivered"] is True, stored
+    kubectl("-n", NS, "delete", "job", str(job), "--cascade=foreground", "--wait")
+    report = _read_stored_report(stored["location"], reports_reader)
+    assert report["runId"] == status["runId"]
+    assert report["verdict"] == "held"
+    assert report["approvedBy"] == "ci"
+
 
 def test_the_kill_switch_stops_a_run_and_holds_the_next(
-    tmp_path: Path, demo_labelled: None
+    tmp_path: Path, demo_labelled: None, reports_reader: dict[str, Any]
 ) -> None:
     """A two-minute fault window is cut short, restored, and nothing starts until resume."""
     where = ["--context", CONTEXT, "--ledger-namespace", NS]
@@ -549,6 +593,8 @@ def test_the_kill_switch_stops_a_run_and_holds_the_next(
         assert status.get("verdict") == "inconclusive", detail
         assert status.get("restoreOk") is True, detail
         assert "ci drill" in status["message"], detail
+        # The evidence of a halted run reaches the volume like any other.
+        assert status["reports"][0]["delivered"] is True, detail
         (pod,) = json.loads(
             kubectl("-n", NS, "get", "pods", "-l", f"job-name={job}", "-o", "json")
         )["items"]
