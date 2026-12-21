@@ -196,6 +196,10 @@ jobs:
       - name: Install cosign
         run: go install "github.com/sigstore/cosign/v3/cmd/cosign@${COSIGN_VERSION}"
       - name: Push
+        # Without preserving digests, skopeo writes the index as an OCI index, which
+        # registries accept. apko's index is a non-OCI manifest list, and skopeo
+        # refuses to rewrite it while preserving digests. The digests the registry
+        # ends up with are read back below and are the ones signed and attested.
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -208,15 +212,22 @@ jobs:
           # The commit, plus the branch name (main) or the version tag.
           tags=("sha-${GITHUB_SHA::12}" "${GITHUB_REF_NAME}")
           for tag in "${tags[@]}"; do
-            skopeo copy --all --preserve-digests oci:out/oci:tremor-runner "docker://${repo}:${tag}"
+            skopeo copy --all oci:out/oci:tremor-runner "docker://${repo}:${tag}"
           done
+          # Read the index back by the first tag and digest the exact bytes it serves.
+          skopeo inspect --raw "docker://${repo}:${tags[0]}" > out/published-index.json
+          index="sha256:$(sha256sum out/published-index.json | cut -d' ' -f1)"
+          echo "PUBLISHED_INDEX=${index}" >> "$GITHUB_ENV"
+          echo "published index: ${index}"
       - name: Sign and attach the SBOMs
         run: |
           set -euo pipefail
-          index="$(jq -r .indexDigest out/summary.json)"
+          index="${PUBLISHED_INDEX}"
           cosign sign --yes --recursive "${REPO}@${index}"
           cosign attest --yes --type spdxjson --predicate out/sbom/sbom-index.spdx.json "${REPO}@${index}"
-          jq -r '.images[] | "\(.arch) \(.digest)"' out/summary.json | while read -r arch digest; do
+          # Each architecture's manifest, as published, with its own SBOM.
+          jq -r '.manifests[] | "\(.platform.architecture) \(.digest)"' out/published-index.json |
+          while read -r arch digest; do
             case "$arch" in amd64) apk=x86_64 ;; arm64) apk=aarch64 ;; *) apk="$arch" ;; esac
             cosign attest --yes --type spdxjson --predicate "out/sbom/sbom-${apk}.spdx.json" "${REPO}@${digest}"
           done
