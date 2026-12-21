@@ -48,7 +48,7 @@ The experiment schema, two injection engines (a native one on the official Kuber
 
 ## Related repositories
 
-- [tremor-experiments](https://github.com/sjgmdcx/tremor-experiments): pre-built experiment files to copy, adapt and run with Tremor.
+- [tremor-experiments](https://github.com/sjgmdcx/tremor-experiments): pre-built experiment files to copy, adapt and run with Tremor. It is empty for now.
 - [tremor-test-infrastructure](https://github.com/sjgmdcx/tremor-test-infrastructure): infrastructure as code for non-production test targets, starting with the AWS FIS test resources in CloudFormation, Terraform and CDK.
 
 ## Quickstart (kind)
