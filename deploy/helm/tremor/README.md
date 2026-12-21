@@ -79,9 +79,13 @@ Every fault ClusterRole is rendered whether or not it is used, so a cluster owne
 
 Node faults also need `allowedContexts: [in-cluster]` in the tool config. For `node-stop`, give the Job account workload identity through `serviceAccounts.job.annotations` (EKS IRSA or Pod Identity, GKE Workload Identity, AKS Workload Identity). Recovering a stopped VM runs in the runner, so it needs the same identity on `serviceAccounts.runner.annotations`. `host-stress` needs chaosd on the nodes, which Talos does not allow.
 
+## Reports
+
+A run Job's report goes with its pod unless `reports` in the tool config names a volume, a bucket or both. The chart passes that section through and does not create the PersistentVolumeClaim. See [Reports](../../../docs/runner.md#reports) for the claim, the bucket permissions and retention.
+
 ## Network policy
 
-Neither pod accepts any ingress. Both may reach DNS on port 53 and the Kubernetes API on ports 443 and 6443 (`networkPolicy.apiServer`). Run Jobs need more: the hosts their probes call, sinks, trackers and chaosd. Add one rule per destination in `networkPolicy.job.extraEgress`. Nothing else is allowed by default, so a probe that times out after install usually means a missing rule.
+Neither pod accepts any ingress. Both may reach DNS on port 53 and the Kubernetes API on ports 443 and 6443 (`networkPolicy.apiServer`). Run Jobs need more: the hosts their probes call, sinks, trackers, a reports bucket and chaosd. Add one rule per destination in `networkPolicy.job.extraEgress`. Nothing else is allowed by default, so a probe that times out after install usually means a missing rule.
 
 Policies only work where the CNI enforces them. kind's default CNI, Calico, Cilium and the managed CNIs on EKS (with network policy enabled), GKE Dataplane V2 and AKS do.
 
