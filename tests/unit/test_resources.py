@@ -9,9 +9,10 @@ import yaml
 from pydantic import ValidationError
 
 from tremor import resources
+from tremor.apigroup import API_GROUP_ENV, DEFAULT_API_GROUP, reset_cache
 from tremor.resources import (
-    API_VERSION,
-    GROUP,
+    api_version,
+    api_group,
     LEGACY_API_VERSION,
     VERSION,
     ExperimentApproval,
@@ -20,28 +21,71 @@ from tremor.resources import (
     document_format,
     spec_hash,
     to_flat,
+    label_prefix,
+    retarget,
     to_manifest,
 )
-from tremor.schema import PodDeleteFault, load_experiment, parse_experiment
+from tremor.schema import ExperimentLoadError, PodDeleteFault, load_experiment, parse_experiment
 
 
 def _manifest(valid_yaml: str) -> dict[str, object]:
     return to_manifest(yaml.safe_load(valid_yaml))
 
 
-def test_group_lives_in_one_place() -> None:
-    assert GROUP == "tremor.sjgmdcx.github.io"
+def test_group_defaults_to_one_value() -> None:
+    assert api_group() == DEFAULT_API_GROUP == "tremor.sjgmdcx.github.io"
     assert VERSION == "v1alpha1"
-    assert f"{GROUP}/{VERSION}" == API_VERSION
+    assert f"{api_group()}/{VERSION}" == api_version()
+    assert label_prefix() == api_group()
     assert LEGACY_API_VERSION == "tremor/v1alpha1"
-    # A CRD group must be a DNS name with at least one dot.
-    assert "." in GROUP
+
+
+@pytest.fixture
+def acme_group(monkeypatch: pytest.MonkeyPatch) -> str:
+    monkeypatch.setenv(API_GROUP_ENV, "chaos.acme.example")
+    reset_cache()
+    return "chaos.acme.example"
+
+
+def test_configured_group_is_used_everywhere(acme_group: str, valid_yaml: str) -> None:
+    assert api_version() == f"{acme_group}/v1alpha1"
+    assert label_prefix() == acme_group
+    manifest = _manifest(valid_yaml)
+    assert manifest["apiVersion"] == f"{acme_group}/v1alpha1"
+    assert document_format(manifest) == "resource"
+    approval = approval_manifest(manifest, approval_name="run-1", approved_by="alice")
+    assert approval["apiVersion"] == f"{acme_group}/v1alpha1"
+
+
+def test_resource_in_another_group_is_named_as_such(acme_group: str, valid_yaml: str) -> None:
+    manifest = _manifest(valid_yaml)
+    manifest["apiVersion"] = f"{DEFAULT_API_GROUP}/v1alpha1"
+    assert document_format(manifest) == "other-group"
+    with pytest.raises(ExperimentLoadError) as info:
+        parse_experiment(yaml.safe_dump(manifest))
+    message = str(info.value)
+    assert DEFAULT_API_GROUP in message
+    assert acme_group in message
+    assert API_GROUP_ENV in message
+    assert "tremor convert" in message
+
+
+def test_retarget_moves_a_resource_to_the_configured_group(
+    acme_group: str, valid_yaml: str
+) -> None:
+    manifest = _manifest(valid_yaml)
+    manifest["apiVersion"] = f"{DEFAULT_API_GROUP}/v1alpha1"
+    moved = retarget(manifest)
+    assert moved["apiVersion"] == f"{acme_group}/v1alpha1"
+    assert moved["spec"] == manifest["spec"]
+    with pytest.raises(ResourceError, match="v9"):
+        retarget({**manifest, "apiVersion": "other.example/v9"})
 
 
 def test_to_manifest_moves_body_under_spec(valid_yaml: str) -> None:
     manifest = _manifest(valid_yaml)
 
-    assert manifest["apiVersion"] == API_VERSION
+    assert manifest["apiVersion"] == api_version()
     assert manifest["kind"] == "Experiment"
     assert manifest["metadata"] == {"name": "demo-survives-pod-loss"}
     spec = manifest["spec"]
@@ -60,7 +104,7 @@ def test_to_manifest_can_set_namespace(valid_yaml: str) -> None:
 
 def test_to_manifest_refuses_non_legacy_input() -> None:
     with pytest.raises(ResourceError, match="tremor/v1alpha1"):
-        to_manifest({"apiVersion": API_VERSION, "kind": "Experiment"})
+        to_manifest({"apiVersion": api_version(), "kind": "Experiment"})
 
 
 def test_round_trip_parses_to_the_same_experiment(valid_yaml: str) -> None:
@@ -136,7 +180,7 @@ def test_wrong_kind_is_refused(valid_yaml: str) -> None:
 
 @pytest.mark.parametrize(
     ("api_version", "expected"),
-    [(API_VERSION, "resource"), (LEGACY_API_VERSION, "legacy"), ("tremor/v9", "unknown")],
+    [(api_version(), "resource"), (LEGACY_API_VERSION, "legacy"), ("tremor/v9", "unknown")],
 )
 def test_document_format(api_version: str, expected: str) -> None:
     assert document_format({"apiVersion": api_version}) == expected
@@ -198,7 +242,7 @@ def test_approval_manifest_is_valid(valid_yaml: str) -> None:
         note="reviewed in standup",
         namespace="tremor-system",
     )
-    assert doc["apiVersion"] == API_VERSION
+    assert doc["apiVersion"] == api_version()
     assert doc["kind"] == "ExperimentApproval"
     assert doc["metadata"] == {"name": "demo-survives-pod-loss-1", "namespace": "tremor-system"}
     approval = ExperimentApproval.from_resource(doc)
@@ -214,7 +258,7 @@ def test_approval_needs_a_sha256_hash() -> None:
     with pytest.raises(ResourceError):
         ExperimentApproval.from_resource(
             {
-                "apiVersion": API_VERSION,
+                "apiVersion": api_version(),
                 "kind": "ExperimentApproval",
                 "metadata": {"name": "a"},
                 "spec": {"experiment": "demo", "specHash": "md5:abc", "approvedBy": "alice"},
@@ -226,7 +270,7 @@ def test_approval_needs_an_approver() -> None:
     with pytest.raises(ResourceError):
         ExperimentApproval.from_resource(
             {
-                "apiVersion": API_VERSION,
+                "apiVersion": api_version(),
                 "kind": "ExperimentApproval",
                 "metadata": {"name": "a"},
                 "spec": {"experiment": "demo", "specHash": "sha256:" + "0" * 64, "approvedBy": " "},

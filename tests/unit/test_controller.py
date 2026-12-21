@@ -13,8 +13,9 @@ from tremor import controller
 from tremor.controller import RunnerContext, job_name_for, reconcile_once
 from tremor.lease import lease_name, try_acquire
 from tremor.resources import (
-    API_VERSION,
-    LABEL_PREFIX,
+    api_group,
+    api_version,
+    label_prefix,
     approval_manifest,
     to_manifest,
 )
@@ -169,11 +170,11 @@ def test_job_shape(cluster: FakeCluster, manifest: dict[str, Any]) -> None:
     name = job["metadata"]["name"]
     assert job["apiVersion"] == "batch/v1"
     labels = job["metadata"]["labels"]
-    assert labels[f"{LABEL_PREFIX}/experiment"] == "demo-survives-pod-loss"
-    assert labels[f"{LABEL_PREFIX}/approval"] == "run-1"
-    assert job["metadata"]["annotations"][f"{LABEL_PREFIX}/blast-radius"] == "namespace/tremor-demo"
+    assert labels[f"{label_prefix()}/experiment"] == "demo-survives-pod-loss"
+    assert labels[f"{label_prefix()}/approval"] == "run-1"
+    assert job["metadata"]["annotations"][f"{label_prefix()}/blast-radius"] == "namespace/tremor-demo"
     (owner,) = job["metadata"]["ownerReferences"]
-    assert owner["apiVersion"] == API_VERSION
+    assert owner["apiVersion"] == api_version()
     assert owner["kind"] == "Experiment"
     assert owner["blockOwnerDeletion"] is False
     spec = job["spec"]
@@ -197,6 +198,8 @@ def test_job_shape(cluster: FakeCluster, manifest: dict[str, Any]) -> None:
     ]
     env = {e["name"]: e.get("value") for e in container["env"]}
     assert env["TREMOR_CONFIG"] == "/etc/tremor/config.yaml"
+    # The Job uses the runner's group, whatever its own environment would resolve.
+    assert env["TREMOR_API_GROUP"] == api_group()
     assert container["envFrom"] == [{"secretRef": {"name": "tremor-credentials", "optional": True}}]
     mounts = {m["mountPath"]: m for m in container["volumeMounts"]}
     assert mounts["/etc/tremor"]["readOnly"] is True
@@ -411,7 +414,7 @@ def test_one_broken_object_does_not_stop_the_others(
     cluster: FakeCluster, manifest: dict[str, Any]
 ) -> None:
     cluster.approvals["garbage"] = {
-        "apiVersion": API_VERSION,
+        "apiVersion": api_version(),
         "kind": "ExperimentApproval",
         "metadata": {"name": "garbage", "uid": "u", "creationTimestamp": "2026-12-21T09:00:00Z"},
         "spec": {"experiment": "demo-survives-pod-loss"},

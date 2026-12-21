@@ -9,7 +9,7 @@ import yaml
 
 from tremor import cli
 from tremor.resources import (
-    API_VERSION,
+    api_version,
     LEGACY_API_VERSION,
     ExperimentApproval,
     spec_hash,
@@ -47,7 +47,7 @@ def test_convert_prints_the_resource(
 ) -> None:
     assert cli.main(["convert", str(experiment_file)]) == 0
     doc = yaml.safe_load(capsys.readouterr().out)
-    assert doc["apiVersion"] == API_VERSION
+    assert doc["apiVersion"] == api_version()
     assert doc["spec"]["description"] == "One pod of the demo app is deleted."
     # The file itself is untouched.
     assert yaml.safe_load(experiment_file.read_text())["apiVersion"] == LEGACY_API_VERSION
@@ -61,7 +61,7 @@ def test_convert_in_place_with_namespace(
         == 0
     )
     doc = yaml.safe_load(experiment_file.read_text())
-    assert doc["apiVersion"] == API_VERSION
+    assert doc["apiVersion"] == api_version()
     assert doc["metadata"]["namespace"] == "tremor-system"
     assert "comments" in capsys.readouterr().err  # warns that YAML comments are dropped
     assert cli.main(["validate", str(experiment_file)]) == 0
