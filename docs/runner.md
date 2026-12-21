@@ -19,7 +19,7 @@ Each approval runs once. A new run needs a new approval.
 - One run per blast radius, enforced by a Lease. Node faults share one cluster-wide key.
 - `tremor recover` runs on start-up, so a fault left open by a killed pod is undone before new runs.
 - Replicas elect a leader with a Lease. Only the leader starts Jobs.
-- Job pods pass Pod Security `restricted`: non-root, read-only root filesystem, no capabilities, RuntimeDefault seccomp.
+- Job pods are checked statically against Pod Security `restricted` (non-root, no capabilities, RuntimeDefault seccomp, read-only root filesystem). A kind admission test is not in CI yet.
 
 ## Install
 
@@ -39,5 +39,5 @@ ExperimentApproval: `phase` (Pending, Stale, Waiting, Starting, Running, Complet
 ## Limits
 
 - Control-plane faults and node faults run only where the tool config allows them. The runner does not change that.
-- The cluster is reached through the service account. Node faults on managed clusters are refused by the existing adapters.
+- The cluster is reached through the service account. Whether node faults on managed node groups are allowed is still an open decision.
 - kind tests of the real image in the cluster are not in CI yet.
