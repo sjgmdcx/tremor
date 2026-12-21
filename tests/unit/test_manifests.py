@@ -16,15 +16,9 @@ ROOT = Path(__file__).resolve().parents[2]
 #: The one place the default group is written down.
 SOURCE_OF_TRUTH = Path("src/tremor/apigroup.py")
 OWNER_SOURCE = Path("src/tremor/project.py")
-#: Documentation that says where upstream lives. Not configuration: a fork still
-#: merges from upstream and links to upstream's sibling repositories.
-UPSTREAM_LINKS = {
-    (
-        "README.md",
-        "- [tremor-experiments](https://github.com/sjgmdcx/tremor-experiments): pre-built "
-        "experiment files to copy, adapt and run with Tremor. It is empty for now.",
-    ),
-}
+#: Markdown may link to upstream on GitHub: that documents where upstream lives,
+#: which a fork still needs to merge from it. It is not configuration.
+UPSTREAM_LINK = "https://github.com/{owner}/"
 
 
 def _checked_in_group() -> str:
@@ -199,8 +193,10 @@ def test_owner_is_written_only_in_its_one_default() -> None:
             text = (ROOT / rel).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
+        if rel.suffix == ".md":
+            text = text.replace(UPSTREAM_LINK.format(owner=DEFAULT_OWNER), "")
         for number, line in enumerate(text.splitlines(), 1):
-            if DEFAULT_OWNER.lower() in line.lower() and (str(rel), line) not in UPSTREAM_LINKS:
+            if DEFAULT_OWNER.lower() in line.lower():
                 offenders.append(f"{rel}:{number}")
     assert offenders == [], (
         f"the owner is written literally at {offenders}; derive it from tremor.project.owner(), "
