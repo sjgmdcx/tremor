@@ -24,6 +24,8 @@ import yaml
 from tremor import cli
 from tremor.engines.control_plane import MANIFEST_DIR, PARKED_DIR
 
+from . import ledger_helpers as lh
+
 pytestmark = [
     pytest.mark.kind_control_plane,
     pytest.mark.skipif(
@@ -176,3 +178,42 @@ def test_backstop_restores_after_sigkill(tmp_path: Path, monkeypatch: pytest.Mon
     _wait(lambda: _manifest_in_place("kube-scheduler"), 180, "the backstop to move it back")
     _wait(lambda: _component_ready("kube-scheduler") is True, 120, "the scheduler Ready")
     assert _parked() == ""
+
+    # The ledger entry is still open. recover finds the manifest back and closes it.
+    (report,) = lh.recover(CONTEXT)["results"]
+    assert report["decision"] == "recovered"
+    assert [o["result"] for o in report["outcomes"]] == ["already-undone"]
+    lh.assert_clean(CONTEXT)
+
+
+def test_recover_restarts_component_after_sigkill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kill Tremor outright mid-fault and run recover before the backstop fires."""
+    lh.assert_clean(CONTEXT)
+    config = _config(tmp_path, monkeypatch, enabled=True)
+    data = yaml.safe_load((EXAMPLES / "stop-scheduler.tremor.yaml").read_text(encoding="utf-8"))
+    data["duration"] = "60s"
+    data["restore"] = {"timeoutSeconds": 30}
+    exp = tmp_path / "short.tremor.yaml"
+    exp.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    lh.kill_mid_fault(
+        exp,
+        CONTEXT,
+        tmp_path / "reports",
+        lambda: _component_ready("kube-scheduler") is None,
+        env={"TREMOR_CONFIG": str(config)},
+    )
+    assert not _manifest_in_place("kube-scheduler")
+    (open_entry,) = lh.entries(CONTEXT)
+    (action,) = open_entry.entry.actions
+    assert action.kind == "restore-manifest"
+
+    (report,) = lh.recover(CONTEXT)["results"]
+    assert report["decision"] == "recovered"
+    assert [o["result"] for o in report["outcomes"]] == ["undone"]
+    assert _manifest_in_place("kube-scheduler")
+    _wait(lambda: _component_ready("kube-scheduler") is True, 120, "the scheduler Ready")
+    assert _parked() == ""
+    lh.assert_clean(CONTEXT)

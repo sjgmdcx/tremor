@@ -18,7 +18,9 @@ import pytest
 import yaml
 
 from tremor import cli
-from tremor.engines.nodes import CORDON_ANNOTATION
+from tremor.engines.nodes import CORDON_ANNOTATION, RUN_ID_ANNOTATION
+
+from . import ledger_helpers as lh
 
 pytestmark = [
     pytest.mark.kind_nodes,
@@ -134,3 +136,33 @@ def test_control_plane_is_refused(allowlisted: Path, tmp_path: Path) -> None:
     assert data is not None
     assert "control-plane" in data["error"]
     _assert_uncordoned("tremor-nodes-control-plane")
+
+
+@pytest.mark.parametrize("file", ["cordon-worker.tremor.yaml", "drain-worker.tremor.yaml"])
+def test_recover_uncordons_after_sigkill(file: str, allowlisted: Path, tmp_path: Path) -> None:
+    """Kill Tremor outright once the worker is cordoned. recover uncordons it."""
+    lh.assert_clean(CONTEXT)
+    data = yaml.safe_load((EXAMPLES / file).read_text(encoding="utf-8"))
+    data["duration"] = "120s"
+    exp = tmp_path / "long.tremor.yaml"
+    exp.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    lh.kill_mid_fault(
+        exp,
+        CONTEXT,
+        tmp_path / "reports",
+        lambda: _node(WORKER).spec.unschedulable,
+        env={"TREMOR_CONFIG": str(allowlisted)},
+    )
+    node = _node(WORKER)
+    assert node.spec.unschedulable
+    (open_entry,) = lh.entries(CONTEXT)
+    assert node.metadata.annotations[RUN_ID_ANNOTATION] == open_entry.entry.run_id
+
+    result = lh.recover(CONTEXT)
+    (report,) = result["results"]
+    assert report["decision"] == "recovered"
+    assert [o["result"] for o in report["outcomes"]] == ["undone"]
+    _assert_uncordoned(WORKER)
+    assert RUN_ID_ANNOTATION not in (_node(WORKER).metadata.annotations or {})
+    lh.assert_clean(CONTEXT)
