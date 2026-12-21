@@ -158,3 +158,14 @@ def test_convert_moves_a_resource_to_the_configured_group(
     text = path.read_text(encoding="utf-8")
     assert text.startswith("# keep me\n")
     assert yaml.safe_load(text)["apiVersion"] == "chaos.acme.example/v1alpha1"
+
+
+def test_bad_api_group_is_a_clear_error_not_a_traceback(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tremor.apigroup import API_GROUP_ENV, reset_cache
+
+    monkeypatch.setenv(API_GROUP_ENV, "Not A Group")
+    reset_cache()
+    assert cli.main(["crds"]) == 2
+    assert API_GROUP_ENV in capsys.readouterr().err
