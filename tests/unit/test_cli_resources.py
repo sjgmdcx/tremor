@@ -9,9 +9,9 @@ import yaml
 
 from tremor import cli
 from tremor.resources import (
-    API_VERSION,
     LEGACY_API_VERSION,
     ExperimentApproval,
+    api_version,
     spec_hash,
     to_manifest,
 )
@@ -47,7 +47,7 @@ def test_convert_prints_the_resource(
 ) -> None:
     assert cli.main(["convert", str(experiment_file)]) == 0
     doc = yaml.safe_load(capsys.readouterr().out)
-    assert doc["apiVersion"] == API_VERSION
+    assert doc["apiVersion"] == api_version()
     assert doc["spec"]["description"] == "One pod of the demo app is deleted."
     # The file itself is untouched.
     assert yaml.safe_load(experiment_file.read_text())["apiVersion"] == LEGACY_API_VERSION
@@ -61,7 +61,7 @@ def test_convert_in_place_with_namespace(
         == 0
     )
     doc = yaml.safe_load(experiment_file.read_text())
-    assert doc["apiVersion"] == API_VERSION
+    assert doc["apiVersion"] == api_version()
     assert doc["metadata"]["namespace"] == "tremor-system"
     assert "comments" in capsys.readouterr().err  # warns that YAML comments are dropped
     assert cli.main(["validate", str(experiment_file)]) == 0
@@ -140,3 +140,32 @@ def test_approve_as_resource_checks_the_approver_list(
     monkeypatch.setenv("TREMOR_CONFIG", str(config))
     assert cli.main(["approve", str(resource_file), "--by", "alice", "--as-resource"]) == 2
     assert "approvers" in capsys.readouterr().err
+
+
+def test_convert_moves_a_resource_to_the_configured_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, valid_yaml: str
+) -> None:
+    from tremor.apigroup import API_GROUP_ENV, reset_cache
+    from tremor.resources import to_manifest
+
+    manifest = to_manifest(yaml.safe_load(valid_yaml))
+    path = tmp_path / "exp.yaml"
+    path.write_text("# keep me\n" + yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
+    monkeypatch.setenv(API_GROUP_ENV, "chaos.acme.example")
+    reset_cache()
+
+    assert cli.main(["convert", str(path), "--in-place"]) == 0
+    text = path.read_text(encoding="utf-8")
+    assert text.startswith("# keep me\n")
+    assert yaml.safe_load(text)["apiVersion"] == "chaos.acme.example/v1alpha1"
+
+
+def test_bad_api_group_is_a_clear_error_not_a_traceback(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tremor.apigroup import API_GROUP_ENV, reset_cache
+
+    monkeypatch.setenv(API_GROUP_ENV, "Not A Group")
+    reset_cache()
+    assert cli.main(["crds"]) == 2
+    assert API_GROUP_ENV in capsys.readouterr().err

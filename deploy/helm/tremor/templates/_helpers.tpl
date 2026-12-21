@@ -32,9 +32,9 @@ app.kubernetes.io/component: run
 {{- end -}}
 
 {{/*
-The Experiment API group, read from the generated CRDs in files/crds. It is set in
-src/tremor/resources.py and nowhere else: change it there and run
-`uv run tremor crds --write deploy/crds` and the same into files/crds.
+The Experiment API group, read from the generated CRDs in files/crds. It comes from
+owner or apiGroup in the tool config (see docs/fork-guide.md): set it there and run
+`uv run tremor manifests`, which regenerates files/crds.
 */}}
 {{- define "tremor.apiGroup" -}}
 {{- $crd := .Files.Get "files/crds/experiments.yaml" | fromYaml -}}

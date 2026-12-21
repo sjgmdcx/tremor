@@ -39,9 +39,9 @@ The chart has no default image. A fork builds and signs its own with the image w
 
 ### The API group must be yours
 
-The API group that upstream ships belongs to the upstream project. **If you are anyone else, change it to a domain you control before your first install.** It is set in one place, `GROUP` in `src/tremor/resources.py`. Then run `make crds`, which regenerates `deploy/crds/` and this chart's `files/crds/`, and build your image from that commit. The chart reads the group from those files, so no template or value names it. Changing the group after Experiments exist means re-creating them under the new group.
+The API group that upstream ships belongs to the upstream project. **If you are anyone else, set your own before your first install.** Set `owner` (giving `tremor.<owner>.github.io`) or `apiGroup` in `config/tremor.yaml`, then run `TREMOR_CONFIG=config/tremor.yaml uv run tremor manifests`, which regenerates `deploy/crds/` and this chart's `files/crds/`. Commit the result. The chart reads the group from those files, so no template or value names it, and the runner reads the same tool config, so the two agree. Changing the group after Experiments exist means migrating them; see [Changing the API group](../../../docs/fork-guide.md#changing-the-api-group).
 
-This is the one change a fork makes to an upstream path. Carry it as a single commit until upstream makes the group configurable.
+The generated CRD files are the only upstream paths a fork changes, and only through the generator. If a merge from upstream conflicts in one, run `tremor manifests` again.
 
 ## What each account can do
 

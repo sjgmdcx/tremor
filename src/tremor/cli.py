@@ -80,7 +80,7 @@ from tremor.readback import (
     write_status,
 )
 from tremor.report import write_report
-from tremor.resources import API_VERSION, LEGACY_API_VERSION
+from tremor.resources import LEGACY_API_VERSION, api_version
 from tremor.runner import RunResult, RunStatus, Verdict, handle_sigterm, run_experiment
 from tremor.schema import (
     ControlPlaneStopFault,
@@ -317,7 +317,7 @@ def _is_resource_file(path: str) -> bool:
         data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError):
         return False
-    return isinstance(data, dict) and data.get("apiVersion") == API_VERSION
+    return isinstance(data, dict) and data.get("apiVersion") == api_version()
 
 
 def _target_text(exp: Experiment) -> str:
@@ -1730,8 +1730,14 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    from tremor.project import ConfigValueError
+
     args = _parser().parse_args(argv)
-    code: int = args.func(args)
+    try:
+        code: int = args.func(args)
+    except ConfigValueError as exc:
+        print(f"tremor: {exc}", file=sys.stderr)
+        return 2
     return code
 
 

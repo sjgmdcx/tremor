@@ -21,7 +21,7 @@ import pytest
 import yaml
 
 from tremor import cli
-from tremor.resources import API_VERSION, APPROVAL_PLURAL, GROUP
+from tremor.resources import APPROVAL_PLURAL, api_group, api_version
 
 pytestmark = [
     pytest.mark.kind_helm,
@@ -73,11 +73,11 @@ def test_runner_is_available_under_pod_security_restricted() -> None:
         (JOB, "patch", "nodes", None, False),
         (JOB, "get", "secrets", NS, False),
         (JOB, "create", "pods", "tremor-demo", False),
-        (JOB, "patch", f"experiments.{GROUP}", NS, False),
+        (JOB, "patch", f"experiments.{api_group()}", NS, False),
         # The runner schedules and reads; it never injects and reads no Secrets.
         (RUNNER, "create", "jobs.batch", NS, True),
         (RUNNER, "create", "jobs.batch", "tremor-demo", False),
-        (RUNNER, "list", f"experiments.{GROUP}", NS, True),
+        (RUNNER, "list", f"experiments.{api_group()}", NS, True),
         (RUNNER, "delete", "pods", "tremor-demo", False),
         (RUNNER, "delete", "pods", NS, False),
         (RUNNER, "create", "pods", NS, False),
@@ -118,7 +118,7 @@ def test_tremor_accounts_cannot_change_the_tool_config() -> None:
 
 
 def _approval_status(name: str) -> dict[str, Any]:
-    out = kubectl("-n", NS, "get", f"{APPROVAL_PLURAL}.{GROUP}", name, "-o", "json")
+    out = kubectl("-n", NS, "get", f"{APPROVAL_PLURAL}.{api_group()}", name, "-o", "json")
     status: dict[str, Any] = json.loads(out).get("status") or {}
     return status
 
@@ -126,7 +126,7 @@ def _approval_status(name: str) -> dict[str, Any]:
 def test_a_basic_run_with_only_the_charts_permissions(tmp_path: Path) -> None:
     """Experiment and approval in, Job out, the demo pod deleted and the run held."""
     experiment = yaml.safe_load((HERE / "demo-in-cluster.yaml").read_text(encoding="utf-8"))
-    experiment["apiVersion"] = API_VERSION
+    experiment["apiVersion"] = api_version()
     path = tmp_path / "experiment.yaml"
     path.write_text(yaml.safe_dump(experiment), encoding="utf-8")
     kubectl("apply", "-f", str(path))

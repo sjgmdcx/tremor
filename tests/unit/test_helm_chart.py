@@ -10,7 +10,8 @@ from typing import Any
 import yaml
 
 from tremor import crds
-from tremor.resources import GROUP
+from tremor.project import DEFAULT_OWNER
+from tremor.resources import api_group
 from tremor.toolconfig import ToolConfig
 
 from .helm_chart import (
@@ -166,23 +167,27 @@ def test_runner_is_not_a_single_point_of_failure(tmp_path: Path) -> None:
 
 
 def test_chart_crds_are_the_generated_ones() -> None:
-    for filename, crd in crds.all_crds().items():
+    # Compared for the group the chart's copy declares, so a fork's own group passes too.
+    on_disk = yaml.safe_load((CHART / "files/crds/experiments.yaml").read_text(encoding="utf-8"))
+    for filename, crd in crds.all_crds(on_disk["spec"]["group"]).items():
         path = CHART / "files" / "crds" / filename
-        assert path.exists(), f"missing {path}; run: uv run tremor crds --write {path.parent}"
+        assert path.exists(), f"missing {path}; run: uv run tremor manifests"
         assert yaml.safe_load(path.read_text(encoding="utf-8")) == crd, (
-            f"{path} is stale; run: uv run tremor crds --write {path.parent}"
+            f"{path} is stale; run: uv run tremor manifests"
         )
 
 
 def test_rbac_uses_the_api_group_from_the_crds(tmp_path: Path) -> None:
     rbac = Rbac(render(tmp_path))
-    assert rbac.can(RUNNER, "list", "experiments", group=GROUP, namespace=NAMESPACE)
-    assert rbac.can(RUNNER, "patch", "experimentapprovals/status", group=GROUP, namespace=NAMESPACE)
+    assert rbac.can(RUNNER, "list", "experiments", group=api_group(), namespace=NAMESPACE)
+    assert rbac.can(
+        RUNNER, "patch", "experimentapprovals/status", group=api_group(), namespace=NAMESPACE
+    )
 
 
 def test_no_chart_file_names_the_owner() -> None:
     """Forks reuse the chart as it is: no file in it may name the upstream owner."""
-    owner = GROUP.split(".")[1]
+    owner = DEFAULT_OWNER
     for path in CHART.rglob("*"):
         if path.is_file() and not (
             path.parent.name == "crds" and path.parent.parent.name == "files"
@@ -191,11 +196,11 @@ def test_no_chart_file_names_the_owner() -> None:
 
 
 def test_no_template_or_value_spells_out_the_api_group() -> None:
-    """The group is set in tremor.resources and nowhere else, so a fork changes one line."""
+    """The group comes from the tool config through the CRDs, so a fork edits no template."""
     for path in [*CHART.rglob("*.yaml"), *CHART.rglob("*.tpl"), *CHART.rglob("*.json")]:
         if path.parent.name == "crds" and path.parent.parent.name == "files":
             continue
-        assert GROUP not in path.read_text(encoding="utf-8"), path
+        assert api_group() not in path.read_text(encoding="utf-8"), path
 
 
 # Least privilege
@@ -245,15 +250,15 @@ def test_runner_reads_and_schedules_but_never_injects(tmp_path: Path) -> None:
         assert not rbac.can(RUNNER, "create", "pods", namespace=ns)
     assert rbac.can(RUNNER, "create", "jobs", group="batch", namespace=NAMESPACE)
     assert not rbac.can(RUNNER, "delete", "jobs", group="batch", namespace=NAMESPACE)
-    assert not rbac.can(RUNNER, "update", "experiments", group=GROUP, namespace=NAMESPACE)
+    assert not rbac.can(RUNNER, "update", "experiments", group=api_group(), namespace=NAMESPACE)
 
 
 def test_job_cannot_change_experiments_or_approvals(tmp_path: Path) -> None:
     rbac = Rbac(render(tmp_path))
     for resource in ("experiments", "experimentapprovals"):
-        assert rbac.can(JOB, "get", resource, group=GROUP, namespace=NAMESPACE)
+        assert rbac.can(JOB, "get", resource, group=api_group(), namespace=NAMESPACE)
         for verb in ("create", "update", "patch", "delete"):
-            assert not rbac.can(JOB, verb, resource, group=GROUP, namespace=NAMESPACE)
+            assert not rbac.can(JOB, verb, resource, group=api_group(), namespace=NAMESPACE)
 
 
 def test_pod_delete_is_granted_only_in_listed_namespaces(tmp_path: Path) -> None:

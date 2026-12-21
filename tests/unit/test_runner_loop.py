@@ -213,3 +213,41 @@ class _Done:
     def __init__(self) -> None:
         self.jobs_created: list[str] = []
         self.needs_recover = False
+
+
+class _NotFound(Exception):
+    status = 404
+
+
+class _NoCrdCluster(FakeCluster):
+    def list_experiments(self, namespace: str) -> list[dict[str, Any]]:
+        raise _NotFound("the server could not find the requested resource")
+
+
+def test_preflight_passes_when_the_group_is_served(cluster: FakeCluster) -> None:
+    assert runner_loop.preflight(cluster, NS) is None
+
+
+def test_preflight_names_the_group_when_its_crds_are_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tremor.apigroup import API_GROUP_ENV, reset_cache
+
+    monkeypatch.setenv(API_GROUP_ENV, "chaos.acme.example")
+    reset_cache()
+    message = runner_loop.preflight(_NoCrdCluster(), NS)
+    assert message is not None
+    assert "chaos.acme.example" in message
+    assert "tremor manifests" in message
+    assert "fork-guide.md" in message
+
+
+def test_runner_refuses_a_bad_group(monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
+    from argparse import Namespace
+
+    monkeypatch.setenv("TREMOR_API_GROUP", "nodots")
+    from tremor.apigroup import reset_cache
+
+    reset_cache()
+    assert runner_loop.cmd_runner(Namespace(namespace=NS)) == 2
+    assert "TREMOR_API_GROUP" in capsys.readouterr().out

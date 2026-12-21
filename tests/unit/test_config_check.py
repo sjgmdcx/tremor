@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from tremor import cli
+from tremor.apigroup import API_GROUP_ENV, DEFAULT_API_GROUP
 from tremor.configcheck import check_config
 from tremor.jira import JIRA_EMAIL_ENV, JIRA_TOKEN_ENV
 from tremor.platforms import INCIDENT_IO_TOKEN_ENV
@@ -218,3 +219,48 @@ def test_shipped_example_config_is_valid() -> None:
     report = check_config(example, environ={})
     assert report.errors == []
     assert report.config is not None
+
+
+def test_effective_api_group_defaults(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    report = check_config(_write(tmp_path / "tremor.yaml", GOOD), environ={})
+    assert report.api_group is not None
+    assert (report.api_group.group, report.api_group.source) == (DEFAULT_API_GROUP, "default")
+
+    assert cli.main(["config", "check", str(tmp_path / "tremor.yaml")]) == 0
+    assert f"API group: {DEFAULT_API_GROUP} (default)" in capsys.readouterr().out
+
+
+def test_api_group_from_the_config_file(tmp_path: Path) -> None:
+    path = _write(tmp_path / "tremor.yaml", GOOD + "apiGroup: chaos.acme.example\n")
+    report = check_config(path, environ={})
+    assert report.api_group is not None
+    assert (report.api_group.group, report.api_group.source) == ("chaos.acme.example", "config")
+    assert report.to_json()["apiGroup"] == {"group": "chaos.acme.example", "source": "config"}
+
+
+def test_env_overriding_a_different_config_group_is_a_warning(tmp_path: Path) -> None:
+    path = _write(tmp_path / "tremor.yaml", GOOD + "apiGroup: chaos.acme.example\n")
+    report = check_config(path, environ={API_GROUP_ENV: "tremor.acme.example"})
+    assert report.api_group is not None
+    assert report.api_group.group == "tremor.acme.example"
+    assert any(w.key == "apiGroup" and API_GROUP_ENV in w.message for w in report.warnings)
+
+
+def test_bad_api_group_in_env_is_an_error(tmp_path: Path) -> None:
+    report = check_config(_write(tmp_path / "tremor.yaml", GOOD), environ={API_GROUP_ENV: "x"})
+    assert any(e.key == f"${API_GROUP_ENV}" for e in report.errors)
+
+
+def test_bad_api_group_in_config_is_an_error_with_its_key(tmp_path: Path) -> None:
+    report = check_config(_write(tmp_path / "tremor.yaml", "apiGroup: Tremor\n"), environ={})
+    assert any(e.key == "apiGroup" and "lower-case" in e.message for e in report.errors)
+
+
+def test_owner_is_shown_and_checked(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = _write(tmp_path / "tremor.yaml", GOOD + "owner: acme\n")
+    assert cli.main(["config", "check", str(path)]) == 0
+    out = capsys.readouterr().out
+    assert "owner: acme (from owner)" in out
+    assert "API group: tremor.acme.github.io (from owner)" in out
+    report = check_config(path, environ={"TREMOR_OWNER": "ac_me"})
+    assert any(e.key == "$TREMOR_OWNER" for e in report.errors)

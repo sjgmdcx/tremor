@@ -23,7 +23,7 @@ Each approval runs once. A new run needs a new approval.
 
 ## Install
 
-Use the Helm chart in `deploy/helm/tremor/`. Its README explains the values a fork sets, the RBAC each fault type gets and the network policy defaults:
+The API group comes from `owner` or `apiGroup` in the tool config; set it before installing, see [Choosing the API group](fork-guide.md#choosing-the-api-group). Use the Helm chart in `deploy/helm/tremor/`. Its README explains the values a fork sets, the RBAC each fault type gets and the network policy defaults:
 
     kubectl create namespace tremor-system
     kubectl label namespace tremor-system pod-security.kubernetes.io/enforce=restricted

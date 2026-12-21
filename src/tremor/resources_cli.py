@@ -12,11 +12,14 @@ import yaml
 from pydantic import ValidationError
 
 from tremor import crds
+from tremor.manifests import crd_text
 from tremor.resources import (
     LEGACY_API_VERSION,
     ResourceError,
+    api_version,
     approval_manifest,
     document_format,
+    retarget_text,
     spec_hash,
     to_manifest,
 )
@@ -32,8 +35,38 @@ def _dump(doc: dict[str, Any]) -> str:
 
 def _read_document(path: str) -> dict[str, Any] | None:
     try:
-        data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as exc:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError as exc:
+        print(f"{path}: cannot read: {exc}", file=sys.stderr)
+        return None
+    return _read_text_document(path, text)
+
+
+def legacy_hint(path: str) -> str:
+    return (
+        f"{path}: uses the old apiVersion {LEGACY_API_VERSION}, which the in-cluster runner "
+        f"does not accept. Convert it with: tremor convert {path} --in-place"
+    )
+
+
+def _move_group(args: argparse.Namespace) -> int:
+    """Rewrite the apiVersion of a resource from another group, keeping comments."""
+    path = Path(args.file)
+    text = retarget_text(path.read_text(encoding="utf-8"))
+    if _read_text_document(args.file, text) is None:
+        return EXIT_USAGE
+    if args.in_place:
+        path.write_text(text, encoding="utf-8")
+        print(f"{args.file}: moved to {api_version()}", file=sys.stderr)
+    else:
+        sys.stdout.write(text)
+    return EXIT_OK
+
+
+def _read_text_document(path: str, text: str) -> dict[str, Any] | None:
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
         print(f"{path}: cannot read: {exc}", file=sys.stderr)
         return None
     if not isinstance(data, dict):
@@ -47,14 +80,13 @@ def _read_document(path: str) -> dict[str, Any] | None:
     return data
 
 
-def legacy_hint(path: str) -> str:
-    return (
-        f"{path}: uses the old apiVersion {LEGACY_API_VERSION}, which the in-cluster runner "
-        f"does not accept. Convert it with: tremor convert {path} --in-place"
-    )
-
-
 def cmd_convert(args: argparse.Namespace) -> int:
+    try:
+        raw = yaml.safe_load(Path(args.file).read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        raw = None
+    if isinstance(raw, dict) and document_format(raw) == "other-group":
+        return _move_group(args)
     data = _read_document(args.file)
     if data is None:
         return EXIT_USAGE
@@ -80,10 +112,39 @@ def cmd_crds(args: argparse.Namespace) -> int:
         out = Path(args.write)
         out.mkdir(parents=True, exist_ok=True)
         for name, doc in docs.items():
-            (out / name).write_text(_dump(doc), encoding="utf-8")
+            (out / name).write_text(crd_text(doc), encoding="utf-8")
             print(out / name)
         return EXIT_OK
     sys.stdout.write("---\n".join(_dump(doc) for doc in docs.values()))
+    return EXIT_OK
+
+
+def cmd_manifests(args: argparse.Namespace) -> int:
+    from tremor import manifests, project
+    from tremor.apigroup import resolved_api_group
+
+    root = Path(args.root)
+    experiments = [Path(d) for d in args.experiments]
+    resolved = resolved_api_group()
+    where = {
+        "env": "$TREMOR_API_GROUP",
+        "config": "apiGroup",
+        "owner": "owner",
+        "default": "the default",
+    }
+    print(f"API group: {resolved.group} (from {where[resolved.source]})")
+    print(f"owner: {project.owner()}")
+    if args.check:
+        stale = manifests.stale_files(root, experiments=experiments)
+        for rel in stale:
+            print(f"stale    {rel}")
+        if stale:
+            print("run: tremor manifests")
+            return 1
+        print("all generated files match the API group")
+        return EXIT_OK
+    for rel in manifests.write(root, experiments=experiments):
+        print(f"wrote    {rel}")
     return EXIT_OK
 
 
@@ -125,7 +186,8 @@ def approve_as_resource(args: argparse.Namespace) -> int:
 def add_parsers(sub: Any) -> None:
     convert = sub.add_parser(
         "convert",
-        help=f"rewrite an old {LEGACY_API_VERSION} file as an Experiment resource",
+        help=f"rewrite an old {LEGACY_API_VERSION} file as an Experiment resource, or move a "
+        "resource from another API group to the configured one",
     )
     convert.add_argument("file")
     convert.add_argument("--in-place", action="store_true", help="overwrite the file")
@@ -135,3 +197,20 @@ def add_parsers(sub: Any) -> None:
     crd = sub.add_parser("crds", help="print the CustomResourceDefinitions Tremor uses")
     crd.add_argument("--write", metavar="DIR", help="write one file per CRD into DIR")
     crd.set_defaults(func=cmd_crds)
+
+    gen = sub.add_parser(
+        "manifests",
+        help="regenerate every file that names the API group: both CRD copies and the examples",
+    )
+    gen.add_argument("--root", default=".", help="repository root (default: %(default)s)")
+    gen.add_argument(
+        "--experiments",
+        metavar="DIR",
+        action="append",
+        default=[],
+        help="move the Tremor resources in DIR to the group as well (repeatable)",
+    )
+    gen.add_argument(
+        "--check", action="store_true", help="change nothing; exit 1 if any file is stale"
+    )
+    gen.set_defaults(func=cmd_manifests)

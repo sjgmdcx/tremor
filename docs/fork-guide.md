@@ -16,7 +16,7 @@ Every path is owned by one side. A fork that edits only its own paths can merge 
 | `experiments/` | Fork | The organisation's experiment files |
 | `.github/workflows/fork-*.yml` | Fork | The fork's own CI. Prefix the name with `fork-` so it never collides with an upstream workflow |
 
-One upstream path is changed on purpose: the Experiment API group, `GROUP` in `src/tremor/resources.py`, with the CRDs `make crds` regenerates. The upstream group belongs to the upstream project, so a fork sets one on a domain it controls. See `deploy/helm/tremor/README.md`.
+The only upstream files a fork changes are the ones `tremor manifests` generates for its API group: `deploy/crds/`, the chart's `files/crds/` and the examples. The fork never edits them by hand; see [Choosing the API group](#choosing-the-api-group).
 
 If any other change can only be made by editing an upstream path, that is a gap in Tremor. Raise it upstream rather than carrying a patch.
 
@@ -48,6 +48,65 @@ Three sources were weighed: a file, environment variables, and reading a ConfigM
 
 So: one file, mounted from a ConfigMap in a cluster, with credentials in environment variables from a Secret.
 
+## Setting the owner
+
+The owner is the GitHub user or organisation that publishes your copy of Tremor. Set it once and the owner-bound values follow it:
+
+```yaml
+# config/tremor.yaml
+owner: acme
+```
+
+| Follows the owner | Value for `owner: acme` | Override on its own |
+| --- | --- | --- |
+| API group | `tremor.acme.github.io` | `apiGroup`, `$TREMOR_API_GROUP` |
+| Runner image, published by the image workflow | `ghcr.io/acme/tremor-runner` | `image.repository` in the Helm values |
+| Tremor source in the run workflows | `git+https://github.com/acme/tremor@main` | the `TREMOR_SOURCE` repository variable |
+
+The image workflow and the run workflow templates take the owner from GitHub (`github.repository_owner`), so they need no edit. The chart has no default image: set `image.repository` and `image.digest` in `config/helm-values.yaml` to what your image workflow published.
+
+`$TREMOR_OWNER` overrides the file. Upstream's owner is written once, as `DEFAULT_OWNER` in `src/tremor/project.py`, and nowhere else: a test fails if it appears in any other file except the generated ones and Markdown links to upstream. The project name, `tremor`, stays fixed.
+
+## Choosing the API group
+
+Experiments and approvals are Kubernetes custom resources, and their API group must be a DNS name the owner controls. With only `owner` set, the group is `tremor.<owner>.github.io`, which suits a GitHub organisation. A fork that owns a domain can set the group directly, such as `tremor.acme.example`:
+
+```yaml
+# config/tremor.yaml
+apiGroup: tremor.acme.example
+```
+
+`$TREMOR_API_GROUP` overrides the file, for a one-off or a test cluster. Nothing else names the group. The runner, run Jobs, `tremor validate`, `tremor convert`, `tremor approve --as-resource`, labels on Jobs and the CRDs all derive from the effective value. `tremor config check` prints it and where it came from.
+
+The group must be lower case, contain a dot, and not end in `k8s.io` or `kubernetes.io`, which Kubernetes reserves.
+
+Then regenerate the files that carry the group:
+
+```sh
+TREMOR_CONFIG=config/tremor.yaml uv run tremor manifests --experiments experiments
+```
+
+That rewrites `deploy/crds/`, the chart's `deploy/helm/tremor/files/crds/` and the examples for the fork's group, and moves the Tremor resources in `experiments/` to it, keeping comments. The chart reads the group from its `files/crds/`, so its templates and values never name it. Commit the result. Add the same command with `--check` to the fork's CI (below) so a stale copy fails the build.
+
+These are the only upstream paths a fork changes, and only through the generator. When a merge from upstream conflicts in one of them, take either side and run `tremor manifests` again.
+
+### Set it once, before installing
+
+Kubernetes treats a different group as a different resource. Change the group after the CRDs are installed and the runner stops seeing the existing Experiments and approvals: they stay in the cluster under the old group, orphaned, and the runner stops at start-up if the new group's CRDs are missing. Annotations on run Jobs are prefixed with the group too, so a runner on the new group does not see an old Job as busy. The blast-radius Leases and the fault ledger do not depend on the group, so they still guard against overlapping runs and open faults.
+
+### Changing the API group
+
+If you must move an installed Tremor to a new group:
+
+1. Stop new runs: let running Jobs finish, then scale the runner to zero. Run `tremor recover` and check the fault ledger is empty.
+2. Set `apiGroup` (or `owner`) to the new value and run `tremor manifests --experiments experiments`. Commit the result.
+3. Upgrade the Helm release. It installs the new CRDs beside the old ones and points the RBAC at the new group.
+4. Apply the moved Experiments. Approvals are single use, so create new `ExperimentApproval`s for any run still wanted. The spec hash does not include the group, so a reviewer's approval of the same spec gives the same hash.
+5. Start the runner. Its log names the group it uses.
+6. When nothing references the old group, delete its CRDs. That deletes every old Experiment and approval with them, including their status history, so export any you want to keep first (`kubectl get experiments.<old-group> -A -o yaml`).
+
+With Flux or Argo CD, let the GitOps tool prune the old objects once the files in git use the new group.
+
 ## Setting up a fork
 
 ```sh
@@ -74,6 +133,14 @@ Add a workflow such as `.github/workflows/fork-config.yml` with this step after 
 - run: uv run tremor config check config/tremor.yaml
 ```
 
+Add a second step so the generated manifests never drift from the group:
+
+```yaml
+- run: uv run tremor manifests --experiments experiments --check
+  env:
+    TREMOR_CONFIG: config/tremor.yaml
+```
+
 `tremor config check` reports every problem with its key, such as `sinks.webhook.url: sink URL must use https`, and exits 1 if any is an error. Missing credential variables and certificate files are warnings offline, because CI has no Secrets.
 
 ### Building the runner image
@@ -82,7 +149,7 @@ Add a workflow such as `.github/workflows/fork-config.yml` with this step after 
 
 ### In a cluster
 
-A Helm chart is planned and will template this. Until then, the shape is:
+Install with the Helm chart in `deploy/helm/tremor/` (see its README), which does all of this. The shape underneath is:
 
 ```sh
 kubectl -n tremor create configmap tremor-config --from-file=config.yaml=config/tremor.yaml
@@ -121,9 +188,10 @@ git remote add upstream https://github.com/sjgmdcx/tremor.git   # once
 git fetch upstream
 git merge upstream/main
 uv run tremor config check config/tremor.yaml
+TREMOR_CONFIG=config/tremor.yaml uv run tremor manifests --experiments experiments
 uv run pytest
 ```
 
 Merge, do not rebase, so the fork's history stays intact and repeat merges stay cheap. Then read [upgrade-notes.md](upgrade-notes.md) for anything that changed in the tool config or in behaviour. `tremor config check` names any key that a change has made unknown or invalid.
 
-If the merge conflicts, a fork-owned rule above was broken. Resolve it by taking upstream's version of the upstream path and moving the fork's change into a fork-owned path or an upstream pull request.
+If the merge conflicts in a file `tremor manifests` writes, run it again and commit. Any other conflict means a fork-owned rule above was broken. Resolve it by taking upstream's version of the upstream path and moving the fork's change into a fork-owned path or an upstream pull request.

@@ -162,3 +162,15 @@ def test_github_runs_gate_is_checked(tmp_path: Path) -> None:
         load_tool_config(
             _write(tmp_path / "config.yaml", "githubRuns: {repo: a/b, gate: anyone}\n")
         )
+
+
+def test_api_group_is_unset_by_default() -> None:
+    assert ToolConfig().api_group is None
+
+
+def test_api_group_is_read_and_checked(tmp_path: Path) -> None:
+    good = _write(tmp_path / "good.yaml", "apiGroup: chaos.acme.example\n")
+    assert load_tool_config(good).api_group == "chaos.acme.example"
+    bad = _write(tmp_path / "bad.yaml", "apiGroup: chaos.k8s.io\n")
+    with pytest.raises(ToolConfigError, match="reserved"):
+        load_tool_config(bad)

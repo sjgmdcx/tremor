@@ -13,6 +13,7 @@ check:
 	uv run ruff check .
 	uv run ruff format --check .
 	uv run mypy
+	uv run tremor manifests --check
 	uv run pytest
 
 kind-up:
@@ -109,5 +110,4 @@ e2e-helm: helm-up
 
 # Regenerate the CRDs from src/tremor/resources.py, for kubectl and for the chart.
 crds:
-	uv run tremor crds --write deploy/crds
-	uv run tremor crds --write deploy/helm/tremor/files/crds
+	uv run tremor manifests
