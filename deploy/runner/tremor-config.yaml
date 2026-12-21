@@ -1,0 +1,15 @@
+# The fork's tool config. Start from config/tremor.example.yaml in the repository.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tremor-config
+  namespace: tremor-system
+data:
+  config.yaml: |
+    allowedContexts: [in-cluster]
+    runner:
+      jobServiceAccount: tremor-job
+      configMap: tremor-config
+      credentialsSecret: tremor-credentials
+    ledger:
+      namespace: tremor-system
