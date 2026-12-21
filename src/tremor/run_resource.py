@@ -54,13 +54,13 @@ class KubeClusterApi:
     def __init__(self, api_client: Any) -> None:
         from kubernetes import client
 
-        from tremor.resources import GROUP, VERSION
+        from tremor.resources import VERSION, api_group
 
         self._custom: Any = client.CustomObjectsApi(api_client)
         self._batch: Any = client.BatchV1Api(api_client)
         self._core: Any = client.CoreV1Api(api_client)
         self._client = api_client
-        self._group = GROUP
+        self._group = api_group()
         self._version = VERSION
 
     @staticmethod

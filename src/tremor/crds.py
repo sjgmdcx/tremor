@@ -1,8 +1,8 @@
 """CustomResourceDefinitions for Experiment and ExperimentApproval.
 
-Generated from :mod:`tremor.resources` so the API group lives in one place.
-``tremor crds`` prints them and ``tremor crds --write deploy/crds`` refreshes the
-checked-in copies, which a test keeps current.
+Generated from :mod:`tremor.resources` for the configured API group (see
+:mod:`tremor.apigroup`). ``tremor crds`` prints them. ``tremor manifests``
+refreshes the checked-in copies with every other file that names the group.
 
 The Experiment schema checks only the top-level shape. Tremor validates the rest
 itself, with the same code ``tremor validate`` runs, and the runner reports any
@@ -20,8 +20,8 @@ from tremor.resources import (
     APPROVAL_PLURAL,
     EXPERIMENT_KIND,
     EXPERIMENT_PLURAL,
-    GROUP,
     VERSION,
+    api_group,
 )
 
 _OPEN = {"type": "object", "x-kubernetes-preserve-unknown-fields": True}
@@ -50,13 +50,15 @@ def _crd(
     short: list[str],
     schema: dict[str, Any],
     columns: list[dict[str, Any]],
+    group: str | None,
 ) -> dict[str, Any]:
+    group = group or api_group()
     return {
         "apiVersion": "apiextensions.k8s.io/v1",
         "kind": "CustomResourceDefinition",
-        "metadata": {"name": f"{plural}.{GROUP}"},
+        "metadata": {"name": f"{plural}.{group}"},
         "spec": {
-            "group": GROUP,
+            "group": group,
             "scope": "Namespaced",
             "names": {
                 "kind": kind,
@@ -80,7 +82,7 @@ def _crd(
     }
 
 
-def experiment_crd() -> dict[str, Any]:
+def experiment_crd(group: str | None = None) -> dict[str, Any]:
     spec = {
         **_OPEN,
         "description": "The experiment: the same fields as a tremor/v1alpha1 file's body.",
@@ -123,10 +125,10 @@ def experiment_crd() -> dict[str, Any]:
         {"name": "Verdict", "type": "string", "jsonPath": ".status.lastRun.verdict"},
         {"name": "Age", "type": "date", "jsonPath": ".metadata.creationTimestamp"},
     ]
-    return _crd(EXPERIMENT_KIND, EXPERIMENT_PLURAL, ["texp"], schema, columns)
+    return _crd(EXPERIMENT_KIND, EXPERIMENT_PLURAL, ["texp"], schema, columns, group)
 
 
-def approval_crd() -> dict[str, Any]:
+def approval_crd(group: str | None = None) -> dict[str, Any]:
     spec = {
         "type": "object",
         "required": ["experiment", "specHash", "approvedBy"],
@@ -167,12 +169,12 @@ def approval_crd() -> dict[str, Any]:
         {"name": "Phase", "type": "string", "jsonPath": ".status.phase"},
         {"name": "Age", "type": "date", "jsonPath": ".metadata.creationTimestamp"},
     ]
-    return _crd(APPROVAL_KIND, APPROVAL_PLURAL, ["tapr"], schema, columns)
+    return _crd(APPROVAL_KIND, APPROVAL_PLURAL, ["tapr"], schema, columns, group)
 
 
-def all_crds() -> dict[str, dict[str, Any]]:
+def all_crds(group: str | None = None) -> dict[str, dict[str, Any]]:
     """File name in deploy/crds to CRD."""
     return {
-        f"{EXPERIMENT_PLURAL}.yaml": experiment_crd(),
-        f"{APPROVAL_PLURAL}.yaml": approval_crd(),
+        f"{EXPERIMENT_PLURAL}.yaml": experiment_crd(group),
+        f"{APPROVAL_PLURAL}.yaml": approval_crd(group),
     }

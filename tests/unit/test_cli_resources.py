@@ -9,9 +9,9 @@ import yaml
 
 from tremor import cli
 from tremor.resources import (
-    api_version,
     LEGACY_API_VERSION,
     ExperimentApproval,
+    api_version,
     spec_hash,
     to_manifest,
 )
@@ -140,3 +140,21 @@ def test_approve_as_resource_checks_the_approver_list(
     monkeypatch.setenv("TREMOR_CONFIG", str(config))
     assert cli.main(["approve", str(resource_file), "--by", "alice", "--as-resource"]) == 2
     assert "approvers" in capsys.readouterr().err
+
+
+def test_convert_moves_a_resource_to_the_configured_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, valid_yaml: str
+) -> None:
+    from tremor.apigroup import API_GROUP_ENV, reset_cache
+    from tremor.resources import to_manifest
+
+    manifest = to_manifest(yaml.safe_load(valid_yaml))
+    path = tmp_path / "exp.yaml"
+    path.write_text("# keep me\n" + yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
+    monkeypatch.setenv(API_GROUP_ENV, "chaos.acme.example")
+    reset_cache()
+
+    assert cli.main(["convert", str(path), "--in-place"]) == 0
+    text = path.read_text(encoding="utf-8")
+    assert text.startswith("# keep me\n")
+    assert yaml.safe_load(text)["apiVersion"] == "chaos.acme.example/v1alpha1"

@@ -5,7 +5,7 @@ deliver it like any other manifest:
 
 .. code-block:: yaml
 
-    apiVersion: tremor.sjgmdcx.github.io/v1alpha1
+    apiVersion: <api group>/v1alpha1
     kind: Experiment
     metadata:
       name: demo-survives-pod-loss
@@ -26,8 +26,9 @@ covers the experiment's name and its spec as JSON with sorted keys, so it is the
 same whether it is worked out from a file or from the object the API server
 returns.
 
-The API group is set here and nowhere else. Change :data:`GROUP` and run
-``tremor crds --write`` to regenerate the CRD manifests.
+The API group comes from :mod:`tremor.apigroup`: ``$TREMOR_API_GROUP``, else
+``apiGroup`` in the tool config, else the default. Nothing else names it. After
+changing it, ``tremor manifests`` regenerates every file that depends on it.
 """
 
 from __future__ import annotations
@@ -39,13 +40,15 @@ import re
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
+import yaml
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 from pydantic.alias_generators import to_camel
 
-#: The API group for Tremor's custom resources. Needs confirming before release.
-GROUP = "tremor.sjgmdcx.github.io"
+from tremor.apigroup import API_GROUP_ENV
+from tremor.apigroup import DEFAULT_API_GROUP as DEFAULT_API_GROUP
+from tremor.apigroup import api_group as api_group
+
 VERSION = "v1alpha1"
-API_VERSION = f"{GROUP}/{VERSION}"
 #: The flat file format from before experiments were resources.
 LEGACY_API_VERSION = "tremor/v1alpha1"
 
@@ -54,12 +57,21 @@ EXPERIMENT_PLURAL = "experiments"
 APPROVAL_KIND = "ExperimentApproval"
 APPROVAL_PLURAL = "experimentapprovals"
 
-#: Label and annotation prefix on objects the runner creates.
-LABEL_PREFIX = GROUP
+
+def api_version(group: str | None = None) -> str:
+    """``<group>/v1alpha1`` for the configured group, or for ``group`` if given."""
+    return f"{group or api_group()}/{VERSION}"
+
+
+def label_prefix() -> str:
+    """Label and annotation prefix on objects the runner creates: the API group."""
+    return api_group()
+
 
 _DNS_LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
 
-DocumentFormat = Literal["resource", "legacy", "unknown"]
+DocumentFormat = Literal["resource", "legacy", "other-group", "unknown"]
+_KINDS = ("Experiment", "ExperimentApproval")
 
 
 class ResourceError(ValueError):
@@ -67,12 +79,67 @@ class ResourceError(ValueError):
 
 
 def document_format(data: dict[str, Any]) -> DocumentFormat:
-    api_version = data.get("apiVersion")
-    if api_version == API_VERSION:
+    """``other-group`` is a Tremor resource whose apiVersion names another group."""
+    value = data.get("apiVersion")
+    if value == api_version():
         return "resource"
-    if api_version == LEGACY_API_VERSION:
+    if value == LEGACY_API_VERSION:
         return "legacy"
+    if _other_group(data) is not None:
+        return "other-group"
     return "unknown"
+
+
+def _other_group(data: dict[str, Any]) -> str | None:
+    value = data.get("apiVersion")
+    if not isinstance(value, str) or data.get("kind") not in _KINDS:
+        return None
+    group, _, version = value.rpartition("/")
+    if version != VERSION or "." not in group or group == api_group():
+        return None
+    return group
+
+
+def other_group_message(data: dict[str, Any]) -> str:
+    """Why a resource from another group is refused, and the two ways out."""
+    return (
+        f"apiVersion {data.get('apiVersion')} is in API group {_other_group(data)}, but this "
+        f"Tremor uses {api_group()} (from ${API_GROUP_ENV}, else apiGroup in the tool config). "
+        f"Set the group to match, or run tremor convert to move the file to {api_group()}"
+    )
+
+
+def retarget(manifest: dict[str, Any]) -> dict[str, Any]:
+    """The same resource with its apiVersion moved to the configured group."""
+    if _other_group(manifest) is None:
+        raise ResourceError(
+            f"only Tremor {VERSION} resources from another group can be moved, "
+            f"not {manifest.get('apiVersion')!r}"
+        )
+    return {**manifest, "apiVersion": api_version()}
+
+
+def retarget_text(text: str, group: str | None = None) -> str:
+    """Move every Tremor resource in a YAML text to ``group`` (default: the configured one).
+
+    Only the ``apiVersion`` lines change, so comments and layout are kept.
+    """
+    target = api_version(group)
+    others = set()
+    for doc in yaml.safe_load_all(text):
+        if isinstance(doc, dict) and doc.get("kind") in _KINDS:
+            value = doc.get("apiVersion")
+            if (
+                isinstance(value, str)
+                and value != target
+                and value.endswith(f"/{VERSION}")
+                and "." in value.rpartition("/")[0]
+            ):
+                others.add(value)
+    for value in sorted(others):
+        pattern = re.compile(rf"^apiVersion:[ \t]*([\"']?){re.escape(value)}\1[ \t]*$", re.M)
+        text = pattern.sub(f"apiVersion: {target}", text)
+    return text
 
 
 def _mapping(value: object, where: str) -> dict[str, Any]:
@@ -131,7 +198,7 @@ def to_manifest(flat: dict[str, Any], *, namespace: str | None = None) -> dict[s
         spec["description"] = old_meta["description"]
     spec.update(body)
     return {
-        "apiVersion": API_VERSION,
+        "apiVersion": api_version(),
         "kind": EXPERIMENT_KIND,
         "metadata": metadata,
         "spec": spec,
@@ -235,6 +302,6 @@ def approval_manifest(
     meta: dict[str, Any] = {"name": approval_name}
     if namespace:
         meta["namespace"] = namespace
-    doc = {"apiVersion": API_VERSION, "kind": APPROVAL_KIND, "metadata": meta, "spec": body}
+    doc = {"apiVersion": api_version(), "kind": APPROVAL_KIND, "metadata": meta, "spec": body}
     ExperimentApproval.from_resource(doc)
     return doc

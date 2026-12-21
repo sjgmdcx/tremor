@@ -15,8 +15,10 @@ from tremor import crds
 from tremor.resources import (
     LEGACY_API_VERSION,
     ResourceError,
+    api_version,
     approval_manifest,
     document_format,
+    retarget_text,
     spec_hash,
     to_manifest,
 )
@@ -32,8 +34,38 @@ def _dump(doc: dict[str, Any]) -> str:
 
 def _read_document(path: str) -> dict[str, Any] | None:
     try:
-        data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as exc:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError as exc:
+        print(f"{path}: cannot read: {exc}", file=sys.stderr)
+        return None
+    return _read_text_document(path, text)
+
+
+def legacy_hint(path: str) -> str:
+    return (
+        f"{path}: uses the old apiVersion {LEGACY_API_VERSION}, which the in-cluster runner "
+        f"does not accept. Convert it with: tremor convert {path} --in-place"
+    )
+
+
+def _move_group(args: argparse.Namespace) -> int:
+    """Rewrite the apiVersion of a resource from another group, keeping comments."""
+    path = Path(args.file)
+    text = retarget_text(path.read_text(encoding="utf-8"))
+    if _read_text_document(args.file, text) is None:
+        return EXIT_USAGE
+    if args.in_place:
+        path.write_text(text, encoding="utf-8")
+        print(f"{args.file}: moved to {api_version()}", file=sys.stderr)
+    else:
+        sys.stdout.write(text)
+    return EXIT_OK
+
+
+def _read_text_document(path: str, text: str) -> dict[str, Any] | None:
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
         print(f"{path}: cannot read: {exc}", file=sys.stderr)
         return None
     if not isinstance(data, dict):
@@ -47,14 +79,13 @@ def _read_document(path: str) -> dict[str, Any] | None:
     return data
 
 
-def legacy_hint(path: str) -> str:
-    return (
-        f"{path}: uses the old apiVersion {LEGACY_API_VERSION}, which the in-cluster runner "
-        f"does not accept. Convert it with: tremor convert {path} --in-place"
-    )
-
-
 def cmd_convert(args: argparse.Namespace) -> int:
+    try:
+        raw = yaml.safe_load(Path(args.file).read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        raw = None
+    if isinstance(raw, dict) and document_format(raw) == "other-group":
+        return _move_group(args)
     data = _read_document(args.file)
     if data is None:
         return EXIT_USAGE
@@ -125,7 +156,8 @@ def approve_as_resource(args: argparse.Namespace) -> int:
 def add_parsers(sub: Any) -> None:
     convert = sub.add_parser(
         "convert",
-        help=f"rewrite an old {LEGACY_API_VERSION} file as an Experiment resource",
+        help=f"rewrite an old {LEGACY_API_VERSION} file as an Experiment resource, or move a "
+        "resource from another API group to the configured one",
     )
     convert.add_argument("file")
     convert.add_argument("--in-place", action="store_true", help="overwrite the file")

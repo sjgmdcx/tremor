@@ -32,13 +32,15 @@ from typing import Any, Protocol
 
 from pydantic import ValidationError
 
+from tremor.apigroup import API_GROUP_ENV
 from tremor.lease import LeaseApi, blast_radius_key, holder_of, lease_name
 from tremor.resources import (
-    API_VERSION,
     EXPERIMENT_KIND,
-    LABEL_PREFIX,
     ExperimentApproval,
     ResourceError,
+    api_group,
+    api_version,
+    label_prefix,
     spec_hash,
 )
 from tremor.schema import Experiment, ExperimentLoadError, experiment_from_document
@@ -49,9 +51,6 @@ log = logging.getLogger("tremor.runner")
 TERMINAL_PHASES = frozenset({"Completed", "Failed", "Refused"})
 IN_FLIGHT_PHASES = frozenset({"Starting", "Running"})
 
-EXPERIMENT_LABEL = f"{LABEL_PREFIX}/experiment"
-APPROVAL_LABEL = f"{LABEL_PREFIX}/approval"
-BLAST_RADIUS_ANNOTATION = f"{LABEL_PREFIX}/blast-radius"
 MANAGED_BY = {"app.kubernetes.io/name": "tremor", "app.kubernetes.io/component": "run"}
 #: Kept free for restore and the report after the fault window ends.
 JOB_DEADLINE_MARGIN_SECONDS = 600
@@ -59,6 +58,18 @@ CONFIG_DIR = "/etc/tremor"
 NONROOT_UID = 65532
 #: The Job's only writable path: an emptyDir, since the root filesystem is read-only.
 TMP_DIR = "/tmp"  # noqa: S108
+
+
+def experiment_label() -> str:
+    return f"{label_prefix()}/experiment"
+
+
+def approval_label() -> str:
+    return f"{label_prefix()}/approval"
+
+
+def blast_radius_annotation() -> str:
+    return f"{label_prefix()}/blast-radius"
 
 
 class ClusterApi(Protocol):
@@ -171,7 +182,7 @@ def build_job(
     settings = ctx.config.runner
     exp_name = exp_obj["metadata"]["name"]
     apr_name = approval["metadata"]["name"]
-    labels = {**MANAGED_BY, EXPERIMENT_LABEL: exp_name, APPROVAL_LABEL: apr_name}
+    labels = {**MANAGED_BY, experiment_label(): exp_name, approval_label(): apr_name}
     deadline = (
         experiment.duration_seconds
         + experiment.restore.timeout_seconds
@@ -192,6 +203,8 @@ def build_job(
         ],
         "env": [
             {"name": "TREMOR_CONFIG", "value": f"{CONFIG_DIR}/config.yaml"},
+            # The runner's own group, so a Job never resolves a different one.
+            {"name": API_GROUP_ENV, "value": api_group()},
             {"name": "TREMOR_STARTED_BY", "value": f"tremor-runner (approval {apr_name})"},
             {"name": "HOME", "value": TMP_DIR},
         ],
@@ -224,10 +237,10 @@ def build_job(
             "name": job_name,
             "namespace": ctx.namespace,
             "labels": labels,
-            "annotations": {BLAST_RADIUS_ANNOTATION: key},
+            "annotations": {blast_radius_annotation(): key},
             "ownerReferences": [
                 {
-                    "apiVersion": API_VERSION,
+                    "apiVersion": api_version(),
                     "kind": EXPERIMENT_KIND,
                     "name": exp_name,
                     "uid": exp_obj["metadata"]["uid"],
@@ -305,7 +318,7 @@ class _Reconciler:
         self.approvals = sorted(api.list_approvals(ns), key=_created)
         self.jobs = {str(j["metadata"]["name"]): j for j in api.list_jobs(ns)}
         self.busy_keys = {
-            ((j.get("metadata") or {}).get("annotations") or {}).get(BLAST_RADIUS_ANNOTATION)
+            ((j.get("metadata") or {}).get("annotations") or {}).get(blast_radius_annotation())
             for j in self.jobs.values()
             if not _job_finished(j)
         } - {None}

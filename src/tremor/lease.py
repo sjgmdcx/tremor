@@ -22,10 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 
-from tremor.resources import LABEL_PREFIX
 from tremor.schema import Experiment, is_control_plane_fault, is_node_fault
-
-KEY_ANNOTATION = f"{LABEL_PREFIX}/blast-radius"
 
 
 class LeaseError(Exception):

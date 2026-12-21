@@ -1,7 +1,7 @@
 """Experiment schema.
 
 Experiment files are YAML, camelCase on disk, validated with Pydantic. A file is
-either an Experiment resource (``tremor.sjgmdcx.github.io/v1alpha1``, see
+either an Experiment resource (``<api group>/v1alpha1``, see
 :mod:`tremor.resources`) or the older flat ``tremor/v1alpha1`` document. Both are
 turned into the flat :class:`Experiment` model used everywhere inside Tremor. The
 schema is engine-neutral: nothing here names Kubernetes client calls or
@@ -28,7 +28,7 @@ from pydantic import (
 )
 from pydantic.alias_generators import to_camel
 
-from tremor.resources import ResourceError, document_format, to_flat
+from tremor.resources import ResourceError, document_format, other_group_message, to_flat
 from tremor.sensitivity import INTERNAL, level
 
 API_VERSION = "tremor/v1alpha1"
@@ -414,7 +414,10 @@ def experiment_from_document(data: dict[str, Any]) -> Experiment:
     Raises :class:`ExperimentLoadError` for a resource with the wrong shape and
     :class:`pydantic.ValidationError` for a body that breaks the schema.
     """
-    if document_format(data) == "resource":
+    fmt = document_format(data)
+    if fmt == "other-group":
+        raise ExperimentLoadError(other_group_message(data))
+    if fmt == "resource":
         try:
             data = to_flat(data)
         except ResourceError as exc:

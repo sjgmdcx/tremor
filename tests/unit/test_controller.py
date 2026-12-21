@@ -15,8 +15,8 @@ from tremor.lease import lease_name, try_acquire
 from tremor.resources import (
     api_group,
     api_version,
-    label_prefix,
     approval_manifest,
+    label_prefix,
     to_manifest,
 )
 from tremor.toolconfig import ToolConfig
@@ -172,7 +172,9 @@ def test_job_shape(cluster: FakeCluster, manifest: dict[str, Any]) -> None:
     labels = job["metadata"]["labels"]
     assert labels[f"{label_prefix()}/experiment"] == "demo-survives-pod-loss"
     assert labels[f"{label_prefix()}/approval"] == "run-1"
-    assert job["metadata"]["annotations"][f"{label_prefix()}/blast-radius"] == "namespace/tremor-demo"
+    assert (
+        job["metadata"]["annotations"][f"{label_prefix()}/blast-radius"] == "namespace/tremor-demo"
+    )
     (owner,) = job["metadata"]["ownerReferences"]
     assert owner["apiVersion"] == api_version()
     assert owner["kind"] == "Experiment"
