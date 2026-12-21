@@ -6,7 +6,7 @@ CHAOS_MESH_VERSION ?= 2.8.10
 NODES_CLUSTER ?= tremor-nodes
 
 .PHONY: check psa-check kind-up demo-up chaos-mesh-up experiment experiment-chaos-mesh abort-demo e2e e2e-chaos-mesh kind-down \
-	kind-nodes-up nodes-demo-up e2e-nodes kind-nodes-down e2e-control-plane \
+	kind-nodes-up nodes-demo-up e2e-nodes e2e-runtime kind-nodes-down e2e-control-plane \
 	helm-lint helm-image helm-up e2e-helm crds
 
 check:
@@ -78,6 +78,21 @@ nodes-demo-up:
 
 e2e-nodes: nodes-demo-up
 	TREMOR_KIND_NODES=1 uv run pytest -m kind_nodes -v
+
+# Runtime outage against a real containerd, through chaosd on a worker of the same
+# cluster. chaosd is built from the tag below, statically so it runs on the node.
+# Needs Docker, Go and openssl.
+CHAOSD_VERSION ?= v1.7.0
+CHAOSD_BIN ?= $(CURDIR)/.chaosd/chaosd
+
+$(CHAOSD_BIN):
+	rm -rf $(dir $(CHAOSD_BIN))src
+	git clone --depth 1 --branch $(CHAOSD_VERSION) https://github.com/chaos-mesh/chaosd $(dir $(CHAOSD_BIN))src
+	cd $(dir $(CHAOSD_BIN))src && CGO_ENABLED=1 GOTOOLCHAIN=auto go build -tags netgo,osusergo \
+		-ldflags '-s -w -linkmode external -extldflags -static' -o $(CHAOSD_BIN) ./cmd
+
+e2e-runtime: nodes-demo-up $(CHAOSD_BIN)
+	TREMOR_KIND_RUNTIME=1 TREMOR_CHAOSD_BIN=$(CHAOSD_BIN) uv run pytest -m kind_runtime -v
 
 kind-nodes-down:
 	kind delete cluster --name $(NODES_CLUSTER)
