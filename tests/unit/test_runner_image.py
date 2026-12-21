@@ -295,8 +295,9 @@ def test_workflow_checks_the_image_before_publishing_and_signs_keyless() -> None
 
 
 def test_example_pod_meets_pod_security_restricted() -> None:
-    docs = list(yaml.safe_load_all((ROOT / "examples" / "runner" / "pod.yaml").read_text()))
-    namespace, pod = docs
+    namespace = yaml.safe_load((ROOT / "examples" / "runner" / "namespace.yaml").read_text())
+    pod = yaml.safe_load((ROOT / "examples" / "runner" / "pod.yaml").read_text())
+    assert pod["metadata"]["namespace"] == namespace["metadata"]["name"]
     assert namespace["metadata"]["labels"]["pod-security.kubernetes.io/enforce"] == "restricted"
     spec = pod["spec"]
     assert spec["securityContext"]["runAsNonRoot"] is True
