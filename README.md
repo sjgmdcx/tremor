@@ -166,13 +166,13 @@ kubectl -n tremor-system create configmap tremor-halt
 kubectl -n tremor-system delete configmap tremor-halt
 ```
 
-**How fast.** A run reads the switch just before it injects, then every `intervalSeconds`, and at least every 10 seconds if the interval is longer. A probe already waiting for an answer finishes first, so a probe whose `timeoutSeconds` is longer than the interval can add that much. Drains and Chaos Mesh injections check it while they wait. Restoring then takes as long as the fault needs.
+**How fast.** A run reads the switch just before it injects, then every `intervalSeconds`, and at least every 10 seconds if the interval is longer. A probe already waiting for an answer finishes first, so a probe whose `timeoutSeconds` is longer than the interval can add that much. Drains and Chaos Mesh injections check it while they wait, and the other node faults check it before each node. Restoring then takes as long as the fault needs.
 
 **It fails closed.** A run that cannot read the switch does not inject. If it can no longer read it during a fault, it tries three times in a few seconds, then stops and restores.
 
 **Where it lives.** In the same namespace as the [fault ledger](#fault-ledger-and-recovery), found by the same rules. It covers the runs whose ledger is there, so give every Tremor in a cluster the same `ledger.namespace`. `tremor halt` lists the runs it is stopping and warns if it finds none, which usually means the wrong namespace.
 
-**What it does not do.** It does not stop faults that another tool injects while Tremor observes them (`tremor observe`, `tremor fis`), and it does not reach a run whose process is already dead: that is what `tremor recover` is for, and the runner still recovers while the switch is on. An approval whose run was stopped is spent. Approvals that were waiting start when you resume, so delete any you no longer want first.
+**What it does not do.** It does not stop faults that another tool injects while Tremor observes them (`tremor observe`, `tremor fis`), and it does not reach a run whose process is already dead: that is what `tremor recover` is for, and the runner still recovers while the switch is on. If a run dies during a [runtime outage](#runtime-outage), the switch cannot reach the node, and the node's own timer ends the outage. An approval whose run was stopped is spent. Approvals that were waiting start when you resume, so delete any you no longer want first.
 
 ## In-cluster runner
 
@@ -609,7 +609,7 @@ It needs:
 - chaosd running as a service on the host, not in a container, with `--CA` so that only your client certificate is accepted. These commands run as root, so Tremor refuses without `certFile` and `keyFile`. It cannot tell whether chaosd was started with `--CA`, and without it chaosd lets anyone who can reach the port run commands.
 - A CA certificate with a key usage extension (`keyCertSign`). Python 3.13 verifies strictly and refuses one without it.
 - A node with systemd, bash, and `containerd.service` or `crio.service` plus `kubelet.service`. k3s and other distributions that embed the runtime are refused when the node checks its units.
-- The label `<API group>/chaos=allowed` on each node. The chart's admission policies cannot see this fault, because it makes no Kubernetes write, so the label is checked by Tremor itself.
+- The label `<API group>/chaos=allowed` on each node. The chart's admission policies cannot see this fault, because it makes no Kubernetes write, so the label is checked by Tremor itself, not by the API server. The [kill switch](#kill-switch) does stop it.
 
 **Talos is not supported.** It has no systemd or shell, and its API can restart the kubelet and stop extension services but not the runtime (read from the Talos source, December 2026).
 

@@ -83,7 +83,9 @@ The key is your API group followed by `/chaos`. Tremor's accounts cannot label n
 
 A node drain evicts pods from every namespace on the node, so each of those namespaces needs the label. Tremor asks the API server about every eviction as a dry run first and refuses the drain before it cordons anything.
 
-Cordoning, stopping and stressing a node are not pod deletes, so no namespace label limits them. They stay off until enabled under `faults`.
+Cordoning, stopping and stressing a node, and a runtime outage, are not pod deletes, so no namespace label limits them and these policies do not see them. They stay off until enabled under `faults`. A runtime outage also needs the same label on the node, but Tremor checks that one, not the API server: the outage is a chaosd call, and the client certificate chaosd accepts is what limits who can make it. Whoever can patch nodes can add the label, and that includes `tremor-job` when `node-cordon` or `node-drain` is enabled.
+
+Run Jobs do not mount chaosd's certificate files yet, and the job guard refuses a Secret volume, so run `host-stress` and `runtime-outage` from outside the cluster for now. The kill switch stops them there too.
 
 `guardRails.enabled: false` removes the first three policies, for clusters where Kyverno, Gatekeeper or similar enforces the same. `configGuard.enabled: false` removes the last.
 

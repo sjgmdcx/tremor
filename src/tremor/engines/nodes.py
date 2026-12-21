@@ -372,6 +372,7 @@ class NodeEngine:
             }
             if not dry_run:
                 for name, host in hosts.items():
+                    self._check_stop()
                     attacks[name] = self._take_down(client, name, host, fault, restart_after)
         elif isinstance(fault, HostStressFault):
             hosts, client = self._plan_stress(targets)
