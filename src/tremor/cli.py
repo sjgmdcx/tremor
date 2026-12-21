@@ -20,6 +20,7 @@ from tremor import (
     mcp_server,
     remediation_cli,
     resources_cli,
+    run_resource,
 )
 from tremor.approval import (
     Approval,
@@ -1444,6 +1445,7 @@ def _parser() -> argparse.ArgumentParser:
     approve.set_defaults(func=_cmd_approve)
 
     resources_cli.add_parsers(sub)
+    run_resource.add_parser(sub)
 
     findings = sub.add_parser("findings", help="derive findings from past run reports")
     findings.add_argument("--report-dir", default=DEFAULT_REPORT_DIR, help="default: %(default)s")

@@ -39,9 +39,9 @@ def cluster(manifest: dict[str, Any]) -> FakeCluster:
 
 @pytest.fixture
 def engine(cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
-    seen: dict[str, Any] = {"engine": FakeEngine(), "contexts": []}
+    seen: dict[str, Any] = {"engine": FakeEngine(), "contexts": []}  # noqa: F841
 
-    def build_engine(context: str | None, name: str = "kubernetes") -> FakeEngine:
+    def build_engine(context: str | None, name: str = "kubernetes") -> object:
         seen["contexts"].append(context)
         seen["engine_name"] = name
         return seen["engine"]
@@ -51,7 +51,15 @@ def engine(cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     monkeypatch.setattr(cli, "_clock", clock)
     monkeypatch.setattr(cli, "build_engine", build_engine)
     monkeypatch.setattr(cli, "build_prober", lambda: FakeProber())
-    monkeypatch.setattr(cli, "_ledger_preflight", lambda context, namespace, config: None)
+    from tremor.ledger import Ledger
+
+    from .ledger_fakes import MemoryStore
+
+    monkeypatch.setattr(
+        cli,
+        "_ledger_preflight",
+        lambda context, namespace, config: Ledger(MemoryStore(), heartbeat_seconds=1),
+    )
     monkeypatch.setattr(run_resource, "build_cluster_api", lambda: (cluster, cluster.leases))
     monkeypatch.setattr(run_resource, "DEFAULT_REPORT_DIR", str(tmp_path / "reports"))
     return seen
