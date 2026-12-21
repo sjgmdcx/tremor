@@ -512,10 +512,9 @@ def test_cli_repo_and_jira_are_exclusive(tmp_path: Path) -> None:
     assert info.value.code == 2
 
 
-def test_cli_needs_a_tracker(tmp_path: Path) -> None:
-    with pytest.raises(SystemExit) as info:
-        cli.main(["track", "--findings-dir", str(_findings_dir(tmp_path)), "--dry-run"])
-    assert info.value.code == 2
+def test_cli_needs_a_tracker(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["track", "--findings-dir", str(_findings_dir(tmp_path)), "--dry-run"]) == 2
+    assert "no tracker" in capsys.readouterr().err
 
 
 def test_cli_jira_creates_items_through_the_adapter(
