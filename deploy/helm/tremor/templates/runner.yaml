@@ -61,6 +61,14 @@ spec:
               value: {{ $image }}
             - name: HOME
               value: /tmp
+            # The runner passes the group to every Job; the owner reaches Jobs through
+            # the tool config.
+            - name: TREMOR_API_GROUP
+              value: {{ include "tremor.apiGroup" . | quote }}
+            {{- with include "tremor.owner" . }}
+            - name: TREMOR_OWNER
+              value: {{ . | quote }}
+            {{- end }}
           volumeMounts:
             - name: config
               mountPath: /etc/tremor

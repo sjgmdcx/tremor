@@ -1,5 +1,9 @@
 # Values for the chart's kind test (make e2e-helm). The image is the one the image
 # workflow built for this commit, loaded into kind under a local tag.
+# A fork's own owner, so the run proves the runner and its Jobs follow a group
+# other than upstream's. make e2e-helm sets TREMOR_OWNER to match for the test.
+owner: tremor-ci
+
 image:
   repository: localhost/tremor-runner
   digest: ""
