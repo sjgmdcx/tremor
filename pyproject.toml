@@ -67,6 +67,7 @@ markers = [
     "kind: needs a running kind cluster (set TREMOR_KIND=1 to enable)",
     "chaos_mesh: needs kind with Chaos Mesh installed (set TREMOR_CHAOS_MESH=1 to enable)",
     "kind_nodes: needs the two-worker kind cluster (set TREMOR_KIND_NODES=1 to enable)",
+    "kind_helm: needs kind with the Helm chart installed by make helm-up (set TREMOR_KIND_HELM=1)",
     "kind_control_plane: stops kind control-plane components (set TREMOR_KIND_CONTROL_PLANE=1)",
     "live_github: calls the real GitHub API on a private throwaway repository (set TREMOR_LIVE_GITHUB_TOKEN and TREMOR_LIVE_GITHUB_REPO)",
 ]
