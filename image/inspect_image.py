@@ -1,0 +1,172 @@
+"""Check a built runner image before it is published.
+
+Reads the OCI layout that `apko build` writes and checks every architecture: no shell or
+package manager, a numeric non-root user, and a size within image/budget.json.
+
+    python -m image.inspect_image out/oci --budget image/budget.json [--json summary.json]
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import json
+import sys
+import tarfile
+from dataclasses import asdict, dataclass, field
+from pathlib import Path, PurePosixPath
+from typing import IO, Any
+
+# Paths whose presence means the image is no longer distroless. Python's own `pip` is a
+# package manager as far as a running container is concerned.
+FORBIDDEN_NAMES = frozenset(
+    {"sh", "ash", "bash", "dash", "zsh", "busybox", "apk", "pip", "su", "sudo"}
+)
+FORBIDDEN_PREFIXES = ("pip3",)
+BIN_DIRS = frozenset({"bin", "sbin", "usr/bin", "usr/sbin", "usr/local/bin", "usr/local/sbin"})
+
+INDEX_TYPES = frozenset(
+    {
+        "application/vnd.oci.image.index.v1+json",
+        "application/vnd.docker.distribution.manifest.list.v2+json",
+    }
+)
+
+
+@dataclass
+class ImageSummary:
+    arch: str
+    digest: str
+    user: str
+    compressed_bytes: int
+    uncompressed_bytes: int
+    files: int
+
+
+@dataclass
+class Result:
+    index_digest: str
+    images: list[ImageSummary] = field(default_factory=list)
+    problems: list[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return not self.problems
+
+
+def _blob(layout: Path, digest: str) -> Path:
+    algo, _, hexdigest = digest.partition(":")
+    return layout / "blobs" / algo / hexdigest
+
+
+def _json(layout: Path, digest: str) -> dict[str, Any]:
+    data: dict[str, Any] = json.loads(_blob(layout, digest).read_text(encoding="utf-8"))
+    return data
+
+
+def _forbidden(name: str) -> bool:
+    path = PurePosixPath(name.lstrip("./"))
+    if str(path.parent) not in BIN_DIRS:
+        return False
+    return path.name in FORBIDDEN_NAMES or path.name.startswith(FORBIDDEN_PREFIXES)
+
+
+def _non_root(user: str) -> bool:
+    uid, _, gid = user.partition(":")
+    if not uid.isdigit() or int(uid) == 0:
+        return False
+    return not gid or (gid.isdigit() and int(gid) != 0)
+
+
+class _Counter:
+    def __init__(self, raw: IO[bytes]) -> None:
+        self.raw = raw
+        self.count = 0
+
+    def read(self, size: int = -1) -> bytes:
+        data = self.raw.read(size)
+        self.count += len(data)
+        return data
+
+
+def _scan_layer(path: Path) -> tuple[int, list[str], int]:
+    """Uncompressed size, forbidden paths and file count of one gzip layer."""
+    bad: list[str] = []
+    files = 0
+    with gzip.open(path, "rb") as raw:
+        counter = _Counter(raw)
+        with tarfile.open(fileobj=counter, mode="r|") as tar:  # type: ignore[call-overload]
+            for member in tar:
+                files += 1
+                if _forbidden(member.name):
+                    bad.append(member.name.lstrip("./"))
+        while counter.read(1 << 20):
+            pass
+    return counter.count, bad, files
+
+
+def inspect(layout: Path, budget: dict[str, int]) -> Result:
+    top = json.loads((layout / "index.json").read_text(encoding="utf-8"))
+    (entry,) = top["manifests"]
+    if entry["mediaType"] not in INDEX_TYPES:
+        raise ValueError("expected a multi-architecture image index")
+    result = Result(index_digest=entry["digest"])
+    for ref in _json(layout, entry["digest"])["manifests"]:
+        arch = ref.get("platform", {}).get("architecture", "unknown")
+        manifest = _json(layout, ref["digest"])
+        config = _json(layout, manifest["config"]["digest"]).get("config", {})
+        user = str(config.get("User", ""))
+        compressed = sum(int(layer["size"]) for layer in manifest["layers"])
+        uncompressed = 0
+        files = 0
+        for layer in manifest["layers"]:
+            size, bad, count = _scan_layer(_blob(layout, layer["digest"]))
+            uncompressed += size
+            files += count
+            result.problems.extend(f"{arch}: forbidden path {p}" for p in bad)
+        if not _non_root(user):
+            result.problems.append(f"{arch}: user {user!r} is not a numeric non-root uid")
+        for key, actual in (("compressedBytes", compressed), ("uncompressedBytes", uncompressed)):
+            if actual > budget[key]:
+                result.problems.append(
+                    f"{arch}: {key} {actual} is over the budget of {budget[key]} "
+                    "(image/budget.json)"
+                )
+        result.images.append(
+            ImageSummary(arch, ref["digest"], user, compressed, uncompressed, files)
+        )
+    return result
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m image.inspect_image", description=__doc__)
+    parser.add_argument("layout", type=Path, help="OCI layout directory written by apko build")
+    parser.add_argument("--budget", type=Path, required=True)
+    parser.add_argument("--json", type=Path, help="write a summary for later workflow steps")
+    args = parser.parse_args(argv)
+    budget = json.loads(args.budget.read_text(encoding="utf-8"))
+    result = inspect(args.layout, budget)
+    for image in result.images:
+        print(
+            f"{image.arch}: {image.compressed_bytes / 1e6:.1f} MB compressed, "
+            f"{image.uncompressed_bytes / 1e6:.1f} MB uncompressed, {image.files} files, "
+            f"user {image.user}, {image.digest}"
+        )
+    print(
+        f"budget: {budget['compressedBytes'] / 1e6:.1f} MB compressed, "
+        f"{budget['uncompressedBytes'] / 1e6:.1f} MB uncompressed"
+    )
+    if args.json:
+        summary = {
+            "indexDigest": result.index_digest,
+            "images": [asdict(image) for image in result.images],
+            "problems": result.problems,
+        }
+        args.json.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    for problem in result.problems:
+        print(f"error: {problem}", file=sys.stderr)
+    return 0 if result.ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
