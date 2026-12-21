@@ -1,6 +1,6 @@
 # The demo pod-delete experiment as the in-cluster runner sees it: applied to the
 # runner's namespace, probing the demo Service by its cluster DNS name.
-apiVersion: tremor.sjgmdcx.github.io/v1alpha1
+# apiVersion is filled in by the test from tremor.resources, so no owner is named here.
 kind: Experiment
 metadata:
   name: demo-in-cluster

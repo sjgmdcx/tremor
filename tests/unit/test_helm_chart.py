@@ -180,6 +180,16 @@ def test_rbac_uses_the_api_group_from_the_crds(tmp_path: Path) -> None:
     assert rbac.can(RUNNER, "patch", "experimentapprovals/status", group=GROUP, namespace=NAMESPACE)
 
 
+def test_no_chart_file_names_the_owner() -> None:
+    """Forks reuse the chart as it is: no file in it may name the upstream owner."""
+    owner = GROUP.split(".")[1]
+    for path in CHART.rglob("*"):
+        if path.is_file() and not (
+            path.parent.name == "crds" and path.parent.parent.name == "files"
+        ):
+            assert owner not in path.read_text(encoding="utf-8"), path
+
+
 def test_no_template_or_value_spells_out_the_api_group() -> None:
     """The group is set in tremor.resources and nowhere else, so a fork changes one line."""
     for path in [*CHART.rglob("*.yaml"), *CHART.rglob("*.tpl"), *CHART.rglob("*.json")]:
