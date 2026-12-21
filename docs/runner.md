@@ -68,7 +68,7 @@ With `retentionDays` set, each Job removes older runs before it starts. Nothing 
 
 ### Bucket
 
-Any store that accepts S3 requests over HTTPS with a publicly trusted certificate works: Amazon S3, or MinIO, Ceph, Cloudflare R2 and Google Cloud Storage (with HMAC keys) by setting `endpoint`. Azure Blob Storage has no S3 endpoint, so use a volume there.
+The store must accept S3 requests signed with Signature Version 4, over HTTPS with a publicly trusted certificate: Amazon S3, or MinIO, Ceph, Cloudflare R2 and Google Cloud Storage (with HMAC keys) by setting `endpoint`. Azure Blob Storage has no S3 endpoint, so use a volume there.
 
 The Job's identity needs `s3:PutObject` on `<bucket>/<prefix>/*` and nothing else. It gets credentials from, in order:
 
