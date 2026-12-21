@@ -318,7 +318,7 @@ def test_the_tool_config_cannot_be_changed_by_tremor_itself(tmp_path: Path) -> N
     """Both accounts manage ledger ConfigMaps, so a policy keeps them off the tool config."""
     docs = render(tmp_path)
     policy = named(docs, "ValidatingAdmissionPolicy", f"tremor-{NAMESPACE}-config-guard")
-    (binding,) = of_kind(docs, "ValidatingAdmissionPolicyBinding")
+    binding = named(docs, "ValidatingAdmissionPolicyBinding", f"tremor-{NAMESPACE}-config-guard")
     assert binding["spec"]["policyName"] == policy["metadata"]["name"]
     assert binding["spec"]["validationActions"] == ["Deny"]
     text = json.dumps(policy)
