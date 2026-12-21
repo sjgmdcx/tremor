@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import json
 import sys
 import tarfile
@@ -105,15 +106,52 @@ def _scan_layer(path: Path) -> tuple[int, list[str], int]:
     return counter.count, bad, files
 
 
+def _index(layout: Path) -> tuple[str, dict[str, Any]]:
+    """Digest and content of the multi-architecture index.
+
+    apko writes the index itself as index.json. After `wrap`, index.json points at it.
+    """
+    raw = (layout / "index.json").read_bytes()
+    top: dict[str, Any] = json.loads(raw)
+    entries = top["manifests"]
+    if len(entries) == 1 and entries[0].get("mediaType") in INDEX_TYPES:
+        digest = entries[0]["digest"]
+        return digest, _json(layout, digest)
+    return "sha256:" + hashlib.sha256(raw).hexdigest(), top
+
+
+def wrap(layout: Path, ref_name: str) -> None:
+    """Store apko's index as a blob and point index.json at it under `ref_name`.
+
+    skopeo then copies every architecture with `--all oci:<layout>:<ref_name>` and the
+    pushed index keeps the digest that was checked.
+    """
+    raw = (layout / "index.json").read_bytes()
+    top = json.loads(raw)
+    if len(top["manifests"]) == 1 and top["manifests"][0].get("mediaType") in INDEX_TYPES:
+        return
+    digest = hashlib.sha256(raw).hexdigest()
+    (layout / "blobs" / "sha256").mkdir(parents=True, exist_ok=True)
+    (layout / "blobs" / "sha256" / digest).write_bytes(raw)
+    wrapped = {
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.index.v1+json",
+        "manifests": [
+            {
+                "mediaType": top.get("mediaType", "application/vnd.oci.image.index.v1+json"),
+                "digest": f"sha256:{digest}",
+                "size": len(raw),
+                "annotations": {"org.opencontainers.image.ref.name": ref_name},
+            }
+        ],
+    }
+    (layout / "index.json").write_text(json.dumps(wrapped), encoding="utf-8")
+
+
 def inspect(layout: Path, budget: dict[str, int]) -> Result:
-    top = json.loads((layout / "index.json").read_text(encoding="utf-8"))
-    # apko lists the multi-architecture index and, next to it, each image manifest.
-    indexes = [m for m in top["manifests"] if m.get("mediaType") in INDEX_TYPES]
-    if len(indexes) != 1:
-        raise ValueError(f"expected one multi-architecture image index, found {len(indexes)}")
-    (entry,) = indexes
-    result = Result(index_digest=entry["digest"])
-    for ref in _json(layout, entry["digest"])["manifests"]:
+    index_digest, index = _index(layout)
+    result = Result(index_digest=index_digest)
+    for ref in index["manifests"]:
         arch = ref.get("platform", {}).get("architecture", "unknown")
         manifest = _json(layout, ref["digest"])
         config = _json(layout, manifest["config"]["digest"]).get("config", {})
@@ -145,9 +183,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("layout", type=Path, help="OCI layout directory written by apko build")
     parser.add_argument("--budget", type=Path, required=True)
     parser.add_argument("--json", type=Path, help="write a summary for later workflow steps")
+    parser.add_argument("--wrap", metavar="REF", help="name the index REF for skopeo afterwards")
     args = parser.parse_args(argv)
     budget = json.loads(args.budget.read_text(encoding="utf-8"))
     result = inspect(args.layout, budget)
+    if args.wrap:
+        wrap(args.layout, args.wrap)
     for image in result.images:
         print(
             f"{image.arch}: {image.compressed_bytes / 1e6:.1f} MB compressed, "

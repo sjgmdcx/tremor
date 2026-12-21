@@ -141,13 +141,13 @@ jobs:
         with:
           python-version: "3.13"
       - name: No shell, non-root, within the size budget
-        run: uv run --locked python -m image.inspect_image out/oci --budget image/budget.json --json out/summary.json
+        run: uv run --locked python -m image.inspect_image out/oci --budget image/budget.json --json out/summary.json --wrap tremor-runner
       - name: Smoke test under restricted settings with Podman
         # The same limits as Pod Security "restricted": non-root, no capabilities, no
         # privilege escalation, plus a read-only root filesystem.
         run: |
           set -euo pipefail
-          skopeo copy oci:out/oci containers-storage:localhost/tremor-runner:build
+          skopeo copy oci:out/oci:tremor-runner containers-storage:localhost/tremor-runner:build
           run=(podman run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges
                --user 65532:65532 -v "$PWD/examples:/examples:ro")
           "${run[@]}" localhost/tremor-runner:build --version
@@ -206,7 +206,7 @@ jobs:
           # The commit, plus the branch name (main) or the version tag.
           tags=("sha-${GITHUB_SHA::12}" "${GITHUB_REF_NAME}")
           for tag in "${tags[@]}"; do
-            skopeo copy --all --preserve-digests oci:out/oci "docker://${repo}:${tag}"
+            skopeo copy --all --preserve-digests oci:out/oci:tremor-runner "docker://${repo}:${tag}"
           done
       - name: Sign and attach the SBOMs
         run: |
