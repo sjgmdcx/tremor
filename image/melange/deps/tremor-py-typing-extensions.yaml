@@ -9,7 +9,7 @@ package:
   - license: PSF-2.0
   dependencies:
     runtime:
-    - python-3.13
+    - python-3.13-base
 environment:
   contents:
     repositories:

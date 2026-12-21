@@ -9,7 +9,7 @@ package:
   - license: BSD-3-Clause
   dependencies:
     runtime:
-    - python-3.13
+    - python-3.13-base
 environment:
   contents:
     repositories:

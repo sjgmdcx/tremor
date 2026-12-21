@@ -9,7 +9,7 @@ package:
   - license: Apache-2.0
   dependencies:
     runtime:
-    - python-3.13
+    - python-3.13-base
     - tremor-py-kubernetes=37.0.3-r0
     - tremor-py-pydantic=2.14.4-r0
     - tremor-py-pyyaml=6.0.5-r0

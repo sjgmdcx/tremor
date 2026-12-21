@@ -9,7 +9,7 @@ package:
   - license: ISC
   dependencies:
     runtime:
-    - python-3.13
+    - python-3.13-base
     - tremor-py-oauthlib=4.0.1-r0
     - tremor-py-requests=2.34.2-r0
 environment:

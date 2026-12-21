@@ -9,7 +9,7 @@ package:
   - license: MIT
   dependencies:
     runtime:
-    - python-3.13
+    - python-3.13-base
 environment:
   contents:
     repositories:
