@@ -1,8 +1,10 @@
-"""Every checked-in file that names the API group, generated from it.
+"""Every checked-in file that names the API group or the owner, generated from them.
 
 The group is set once (see :mod:`tremor.apigroup`) and these files follow it:
 
 - ``deploy/crds/*.yaml``: the CRDs, from :mod:`tremor.crds`.
+- ``deploy/runner/runner.yaml``: only its image lines, which follow the owner
+  (see :mod:`tremor.project`).
 - ``deploy/runner/rbac.yaml``: the runner's and run Jobs' RBAC, from the template
   below. Per-namespace Job rights live in a hand-edited file next to it, because
   they name no group.
@@ -21,6 +23,7 @@ literally anywhere else. To make another file follow the group, add it to
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from pathlib import Path
 from string import Template
@@ -28,6 +31,7 @@ from string import Template
 import yaml
 
 from tremor import crds
+from tremor.project import PROJECT, image_repository
 from tremor.resources import retarget_text
 
 GENERATED = (
@@ -35,6 +39,8 @@ GENERATED = (
     "# change the group (apiGroup or $$TREMOR_API_GROUP) and run tremor manifests again.\n"
 )
 EXAMPLE_GLOB = "examples/**/*.tremor.yaml"
+RUNNER_PATH = Path("deploy/runner/runner.yaml")
+_IMAGE_LINE = re.compile(rf"^(\s*(?:image|value):\s*)\S+/{PROJECT}-runner(@\S+)\s*$", re.M)
 
 _RBAC = Template(
     GENERATED
@@ -135,6 +141,11 @@ def runner_rbac(group: str) -> str:
     return _RBAC.substitute(group=group)
 
 
+def runner_deployment(source: str, owner: str) -> str:
+    """The runner Deployment with its image lines pointing at ``owner``'s registry."""
+    return _IMAGE_LINE.sub(lambda m: f"{m[1]}{image_repository(owner)}{m[2]}", source)
+
+
 def crd_text(doc: dict[str, object]) -> str:
     header = GENERATED.replace("$$", "$")
     return header + str(yaml.safe_dump(doc, sort_keys=False, allow_unicode=True))
@@ -162,6 +173,7 @@ def generated_files(
     *,
     out: Path | None = None,
     experiments: Sequence[Path] = (),
+    owner: str | None = None,
 ) -> dict[Path, str]:
     """Path to the text it should hold for ``group`` (default: the configured group).
 
@@ -171,13 +183,17 @@ def generated_files(
     resources move to the group in place; other YAML files there are untouched.
     """
     from tremor.apigroup import api_group
+    from tremor.project import owner as configured_owner
 
     group = group or api_group()
+    owner = owner or configured_owner()
     deploy = Path(out) if out is not None else Path("deploy")
     files: dict[Path, str] = {}
     for name, doc in crds.all_crds(group).items():
         files[deploy / "crds" / name] = crd_text(doc)
     files[deploy / "runner" / "rbac.yaml"] = runner_rbac(group)
+    runner_source = (root / RUNNER_PATH).read_text(encoding="utf-8")
+    files[deploy / "runner" / "runner.yaml"] = runner_deployment(runner_source, owner)
     sources = (
         [] if out is not None else sorted(p.relative_to(root) for p in root.glob(EXAMPLE_GLOB))
     )
@@ -199,10 +215,13 @@ def stale_files(
     *,
     out: Path | None = None,
     experiments: Sequence[Path] = (),
+    owner: str | None = None,
 ) -> list[Path]:
     """Files that are missing or differ from what ``group`` needs."""
     stale = []
-    for rel, text in generated_files(root, group, out=out, experiments=experiments).items():
+    for rel, text in generated_files(
+        root, group, out=out, experiments=experiments, owner=owner
+    ).items():
         path = root / rel
         if not path.exists() or path.read_text(encoding="utf-8") != text:
             stale.append(rel)
@@ -215,10 +234,13 @@ def write(
     *,
     out: Path | None = None,
     experiments: Sequence[Path] = (),
+    owner: str | None = None,
 ) -> list[Path]:
     """Rewrite the stale files and return them."""
     changed = []
-    for rel, text in generated_files(root, group, out=out, experiments=experiments).items():
+    for rel, text in generated_files(
+        root, group, out=out, experiments=experiments, owner=owner
+    ).items():
         path = root / rel
         if path.exists() and path.read_text(encoding="utf-8") == text:
             continue

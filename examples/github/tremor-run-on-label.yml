@@ -52,8 +52,9 @@ jobs:
       PROJECT_OWNER: ${{ vars.TREMOR_PROJECT_OWNER }}
       PROJECT_NUMBER: ${{ vars.TREMOR_PROJECT_NUMBER }}
       PROJECT_OWNER_TYPE: ${{ vars.TREMOR_PROJECT_OWNER_TYPE }}
-      # Pin Tremor to a reviewed commit.
-      TREMOR_SOURCE: git+https://github.com/sjgmdcx/tremor@main
+      # Pin Tremor to a reviewed commit: set the TREMOR_SOURCE variable, such as
+      # git+https://github.com/<owner>/tremor@<sha>. Default: this owner's fork, main.
+      TREMOR_SOURCE: ${{ vars.TREMOR_SOURCE || format('git+https://github.com/{0}/tremor@main', github.repository_owner) }}
     steps:
       - uses: actions/checkout@v4
         with:

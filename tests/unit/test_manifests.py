@@ -108,7 +108,8 @@ def test_write_moves_every_dependent_file_to_a_new_group(tmp_path: Path) -> None
     for rel in manifests.generated_paths(root):
         text = (root / rel).read_text(encoding="utf-8")
         assert DEFAULT_API_GROUP not in text, rel
-        assert "chaos.acme.example" in text, rel
+        if rel.name != "runner.yaml":  # it names the owner's image, not the group
+            assert "chaos.acme.example" in text, rel
     crd = yaml.safe_load((root / "deploy/crds/experiments.yaml").read_text(encoding="utf-8"))
     assert crd["metadata"]["name"] == "experiments.chaos.acme.example"
 
@@ -154,6 +155,7 @@ def test_fork_output_goes_to_a_fork_owned_directory(tmp_path: Path) -> None:
         "config/deploy/crds/experiments.yaml",
         "config/deploy/crds/experimentapprovals.yaml",
         "config/deploy/runner/rbac.yaml",
+        "config/deploy/runner/runner.yaml",
         "experiments/checkout.yaml",
     }
     assert {rel: (root / rel).read_bytes() for rel in upstream_before} == upstream_before

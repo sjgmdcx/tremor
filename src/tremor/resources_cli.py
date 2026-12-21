@@ -120,7 +120,7 @@ def cmd_crds(args: argparse.Namespace) -> int:
 
 
 def cmd_manifests(args: argparse.Namespace) -> int:
-    from tremor import manifests
+    from tremor import manifests, project
     from tremor.apigroup import resolved_api_group
 
     root = Path(args.root)
@@ -134,6 +134,7 @@ def cmd_manifests(args: argparse.Namespace) -> int:
         "default": "the default",
     }
     print(f"API group: {resolved.group} (from {where[resolved.source]})")
+    print(f"owner: {project.owner()}")
     if args.check:
         stale = manifests.stale_files(root, out=out, experiments=experiments)
         for rel in stale:
