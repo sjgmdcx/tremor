@@ -266,3 +266,74 @@ def test_recover_when_the_ledger_is_unreachable(
     memory_ledger.fail_list = True
     assert cli.main(["recover"]) == 1
     assert "fault ledger" in capsys.readouterr().err
+
+
+# --- tool config ---------------------------------------------------------------------
+
+
+def _write_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> None:
+    path = tmp_path / "tremor.yaml"
+    path.write_text(body, encoding="utf-8")
+    path.chmod(0o600)
+    monkeypatch.setenv("TREMOR_CONFIG", str(path))
+
+
+def test_ledger_namespace_from_tool_config(
+    experiment_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("TREMOR_LEDGER_NAMESPACE", raising=False)
+    _write_config(tmp_path, monkeypatch, "ledger:\n  namespace: tremor-system\n")
+    seen: list[str] = []
+    store = MemoryStore()
+
+    def build(context: str | None, namespace: str) -> MemoryStore:
+        seen.append(namespace)
+        return store
+
+    monkeypatch.setattr(cli, "build_ledger_store", build)
+    cli.main(["run", str(experiment_file), "--report-dir", str(tmp_path / "r"), "--yes"])
+    cli.main(["recover"])
+    assert seen == ["tremor-system", "tremor-system"]
+
+
+def test_flag_and_env_override_tool_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write_config(tmp_path, monkeypatch, "ledger:\n  namespace: from-config\n")
+    seen: list[str] = []
+    monkeypatch.setattr(
+        cli,
+        "build_ledger_store",
+        lambda context, namespace: seen.append(namespace) or MemoryStore(),
+    )
+    monkeypatch.setenv("TREMOR_LEDGER_NAMESPACE", "from-env")
+    cli.main(["recover"])
+    cli.main(["recover", "--ledger-namespace", "from-flag"])
+    assert seen == ["from-env", "from-flag"]
+
+
+def test_recover_still_works_with_a_broken_tool_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("TREMOR_LEDGER_NAMESPACE", raising=False)
+    _write_config(tmp_path, monkeypatch, "notAKey: 1\n")
+    assert cli.main(["recover"]) == 0
+    err = capsys.readouterr().err
+    assert "tool config" in err
+
+
+def test_invalid_ledger_namespace_is_refused(tmp_path: Path) -> None:
+    from tremor.toolconfig import ToolConfigError, load_tool_config
+
+    path = tmp_path / "tremor.yaml"
+    path.write_text("ledger:\n  namespace: Not_A_Namespace\n", encoding="utf-8")
+    path.chmod(0o600)
+    with pytest.raises(ToolConfigError):
+        load_tool_config(path)
+
+
+def test_config_check_shows_ledger_namespace(tmp_path: Path) -> None:
+    from tremor.configcheck import summary
+    from tremor.toolconfig import ToolConfig
+
+    config = ToolConfig.model_validate({"ledger": {"namespace": "tremor-system"}})
+    assert "fault ledger namespace: tremor-system" in summary(config)
+    assert "fault ledger namespace: default rules" in summary(ToolConfig())
