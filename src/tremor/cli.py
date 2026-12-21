@@ -13,7 +13,14 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from tremor import __version__, github_runs_cli, mcp_http, mcp_server, remediation_cli
+from tremor import (
+    __version__,
+    github_runs_cli,
+    mcp_http,
+    mcp_server,
+    remediation_cli,
+    resources_cli,
+)
 from tremor.approval import (
     Approval,
     ApprovalError,
@@ -71,6 +78,7 @@ from tremor.readback import (
     write_status,
 )
 from tremor.report import write_report
+from tremor.resources import API_VERSION, LEGACY_API_VERSION
 from tremor.runner import RunResult, RunStatus, Verdict, handle_sigterm, run_experiment
 from tremor.schema import (
     ControlPlaneStopFault,
@@ -312,7 +320,19 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     if exp is None:
         return EXIT_USAGE
     print(f"{args.file}: ok ({exp.metadata.name}, fault {exp.fault.type})")
+    if exp.api_version == LEGACY_API_VERSION and not _is_resource_file(args.file):
+        print(resources_cli.legacy_hint(args.file), file=sys.stderr)
     return EXIT_OK
+
+
+def _is_resource_file(path: str) -> bool:
+    import yaml
+
+    try:
+        data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return False
+    return isinstance(data, dict) and data.get("apiVersion") == API_VERSION
 
 
 def _target_text(exp: Experiment) -> str:
@@ -838,6 +858,8 @@ def _cmd_approve(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return EXIT_USAGE
+    if args.as_resource:
+        return resources_cli.approve_as_resource(args)
     try:
         path = write_approval(args.file, args.approvals_dir, approved_by=args.by, note=args.note)
     except ApprovalError as exc:
@@ -1397,7 +1419,19 @@ def _parser() -> argparse.ArgumentParser:
     approve.add_argument(
         "--approvals-dir", default=DEFAULT_APPROVALS_DIR, help="default: %(default)s"
     )
+    approve.add_argument(
+        "--as-resource",
+        action="store_true",
+        help="print an ExperimentApproval resource for the in-cluster runner instead of "
+        "writing a record to --approvals-dir",
+    )
+    approve.add_argument(
+        "--approval-name", help="name of the ExperimentApproval (default: generated)"
+    )
+    approve.add_argument("--namespace", help="namespace of the ExperimentApproval")
     approve.set_defaults(func=_cmd_approve)
+
+    resources_cli.add_parsers(sub)
 
     findings = sub.add_parser("findings", help="derive findings from past run reports")
     findings.add_argument("--report-dir", default=DEFAULT_REPORT_DIR, help="default: %(default)s")
