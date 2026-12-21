@@ -17,7 +17,7 @@ from tremor.engines.chaosd import ChaosdAttackFailedError
 from tremor.engines.nodes import NodeEngine, NodeGuardError, chaosd_undoer
 from tremor.engines.runtime import RESTART_MARGIN_SECONDS, attack_command, recover_command
 from tremor.schema import Experiment, parse_experiment
-from tremor.toolconfig import ChaosdConfig, ToolConfig
+from tremor.toolconfig import ChaosdConfig, NodeFaultConfig, ToolConfig
 
 from .fakes import FakeClock
 from .node_fakes import FakeChaosd, FakeNodeCoreApi, make_node, make_node_pod
@@ -169,6 +169,52 @@ def test_an_attack_chaosd_marked_failed_needs_no_recovery(valid_yaml: str) -> No
 
     assert result.ok, result.detail
     assert result.manual_actions == []
+
+
+def test_the_kill_switch_stops_an_outage_before_the_next_node(valid_yaml: str) -> None:
+    class Stop(Exception):
+        pass
+
+    label = {f"{api_group()}/chaos": "allowed"}
+    api = FakeNodeCoreApi(
+        nodes=[
+            make_node("worker-1", internal_ip="10.0.0.11", labels=label),
+            make_node("worker-2", internal_ip="10.0.0.12", labels=label),
+            make_node("worker-3", internal_ip="10.0.0.13"),
+        ],
+        pods=[make_node_pod("demo-a", "worker-3")],
+    )
+    data = yaml.safe_load(valid_yaml)
+    data.update(fault=OUTAGE, nodes={"names": ["worker-1", "worker-2"]}, duration="60s")
+    data["restore"] = {"timeoutSeconds": 30}
+    exp = parse_experiment(yaml.safe_dump(data))
+    chaosd = FakeChaosd()
+    clock = FakeClock()
+    engine = NodeEngine(
+        api,
+        tool_config=ToolConfig(
+            allowed_contexts=[CONTEXT], chaosd=MTLS, node_faults=NodeFaultConfig(max_nodes=2)
+        ),
+        context=CONTEXT,
+        runner=OUTSIDE,
+        chaosd=chaosd,
+        sleep=clock.sleep,
+        clock=clock,
+    )
+
+    def check() -> None:
+        if chaosd.created:
+            raise Stop
+
+    engine.set_stop_check(check)
+    before = engine.snapshot(exp)
+    with pytest.raises(Stop):
+        engine.inject(exp)
+
+    assert [host for host, _ in chaosd.created] == ["10.0.0.11"]
+    engine.set_stop_check(None)
+    assert engine.restore(exp, before).ok
+    assert [host for host, _ in chaosd.recovered] == ["10.0.0.11"]
 
 
 def test_undoer_accepts_a_failed_runtime_attack_but_not_a_failed_stress() -> None:

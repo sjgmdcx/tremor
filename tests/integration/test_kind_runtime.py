@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -185,6 +186,10 @@ def _run_watched(file: Path, tmp_path: Path, watch: Any) -> tuple[dict[str, Any]
 
 def _assert_restored(data: dict[str, Any]) -> None:
     assert data["status"] == "completed", data.get("abortReason") or data.get("error")
+    _assert_back(data)
+
+
+def _assert_back(data: dict[str, Any]) -> None:
     assert data["restore"]["ok"] is True, data["restore"]
     assert data["restore"]["manualActions"] == []
     assert _active()
@@ -220,6 +225,36 @@ def test_freeze_hangs_the_runtime_and_restore_thaws_it(tool_config: Path, tmp_pa
     assert seen == {"runtime frozen"}
     assert not _frozen()
     _assert_restored(data)
+
+
+def test_the_kill_switch_ends_an_outage_early(tool_config: Path, tmp_path: Path) -> None:
+    """Tremor brings the runtime back itself, well before the node's timer would."""
+
+    def tremor(*args: str) -> None:
+        _sh(sys.executable, "-m", "tremor.cli", *args, "--context", CONTEXT)
+
+    halted: list[float] = []
+
+    def watch() -> Iterator[str]:
+        if not halted and not _active():
+            tremor("halt", "--reason", "outage drill")
+            halted.append(time.monotonic())
+        elif halted and _active():
+            yield "runtime back"
+            halted.append(time.monotonic())
+
+    try:
+        # The timer would fire 270s after the fault.
+        data, seen = _run_watched(_variant(tmp_path, duration="240s"), tmp_path, watch)
+    finally:
+        tremor("resume")
+
+    assert seen == {"runtime back"}
+    assert halted[1] - halted[0] < 60
+    assert data["status"] == "aborted", data
+    assert data["verdict"] == "inconclusive"
+    assert "outage drill" in data["abortReason"]
+    _assert_back(data)
 
 
 def test_the_node_restarts_the_runtime_with_tremor_and_chaosd_gone(
