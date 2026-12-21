@@ -98,12 +98,19 @@ def test_dependency_recipe_builds_the_locked_sdist_and_pins_its_dependencies() -
 
 
 def test_pure_fallbacks_are_used_where_the_speedups_are_optional() -> None:
-    text = (IMAGE / "melange" / "deps" / "tremor-py-aiohttp.yaml").read_text()
-    assert "AIOHTTP_NO_EXTENSIONS=1" in text
-    assert (
-        "PYYAML_FORCE_LIBYAML=0"
-        in (IMAGE / "melange" / "deps" / "tremor-py-pyyaml.yaml").read_text()
-    )
+    text = (IMAGE / "melange" / "deps" / "tremor-py-pyyaml.yaml").read_text()
+    assert "PYYAML_FORCE_LIBYAML=0" in text
+
+
+def test_the_unused_async_kubernetes_client_and_its_dependencies_are_left_out() -> None:
+    closure = recipes.runtime_closure(recipes.load_lock(ROOT / "uv.lock"))
+    names = {p.name for p in closure}
+    assert not names & {"aiohttp", "aiohttp-retry", "yarl", "multidict", "frozenlist"}
+    assert "idna" in names  # requests still needs it
+    recipe = _recipe("deps/tremor-py-kubernetes")
+    steps = "\n".join(step.get("runs", "") for step in recipe["pipeline"])
+    assert "site-packages/kubernetes/aio" in steps
+    assert not (IMAGE / "melange" / "deps" / "tremor-py-aiohttp.yaml").exists()
 
 
 def test_pydantic_core_is_compiled_from_source_with_rust() -> None:
