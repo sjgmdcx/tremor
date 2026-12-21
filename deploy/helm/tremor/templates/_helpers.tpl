@@ -31,14 +31,75 @@ app.kubernetes.io/name: tremor
 app.kubernetes.io/component: run
 {{- end -}}
 
+{{/* The fork's tool config as a mapping, unvalidated (empty when none is given). */}}
+{{- define "tremor.forkConfig" -}}
+{{- $cfg := dict -}}
+{{- if .Values.config.toolConfig -}}
+{{- $cfg = fromYaml .Values.config.toolConfig -}}
+{{- if hasKey $cfg "Error" -}}
+{{- fail (printf "config.toolConfig is not valid YAML: %s" (get $cfg "Error")) -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $cfg -}}
+{{- end -}}
+
 {{/*
-The Experiment API group, read from the generated CRDs in files/crds. It comes from
-owner or apiGroup in the tool config (see docs/fork-guide.md): set it there and run
-`uv run tremor manifests`, which regenerates files/crds.
+One setting from the values or the tool config. Both may set it only to the same
+thing: a contradiction is refused rather than one silently winning.
+*/}}
+{{- define "tremor.setting" -}}
+{{- $root := index . 0 -}}
+{{- $key := index . 1 -}}
+{{- $cfg := include "tremor.forkConfig" $root | fromYaml -}}
+{{- $value := toString (default "" (get $root.Values $key)) -}}
+{{- $fromCfg := toString (default "" (get $cfg $key)) -}}
+{{- if and $value $fromCfg (ne $value $fromCfg) -}}
+{{- fail (printf "%s is %q in the values but %q in config.toolConfig; set it in one place" $key $value $fromCfg) -}}
+{{- end -}}
+{{- default $fromCfg $value -}}
+{{- end -}}
+
+{{/* The owner (GitHub user or organisation), or empty when neither place sets it. */}}
+{{- define "tremor.owner" -}}
+{{- $owner := include "tremor.setting" (list . "owner") -}}
+{{- if and $owner (not (regexMatch "^[A-Za-z0-9](?:[A-Za-z0-9]|-[A-Za-z0-9]){0,38}$" $owner)) -}}
+{{- fail (printf "owner %q is not a GitHub user or organisation name" $owner) -}}
+{{- end -}}
+{{- if gt (len $owner) 39 -}}
+{{- fail (printf "owner %q is longer than 39 characters" $owner) -}}
+{{- end -}}
+{{- $owner -}}
+{{- end -}}
+
+{{/*
+The Experiment API group, resolved as Tremor resolves it (src/tremor/apigroup.py):
+apiGroup, else tremor.<owner>.github.io, else the group the generated CRDs in
+files/crds carry, which `uv run tremor manifests` writes from upstream's settings.
+The runner is given the result as TREMOR_API_GROUP and passes it to every Job.
 */}}
 {{- define "tremor.apiGroup" -}}
+{{- $group := include "tremor.setting" (list . "apiGroup") -}}
+{{- $owner := include "tremor.owner" . -}}
+{{- if and (not $group) $owner -}}
+{{- $group = printf "%s.%s.github.io" .Chart.Name (lower $owner) -}}
+{{- end -}}
+{{- if not $group -}}
 {{- $crd := .Files.Get "files/crds/experiments.yaml" | fromYaml -}}
-{{- required "files/crds/experiments.yaml is missing or has no spec.group" $crd.spec.group -}}
+{{- $group = required "files/crds/experiments.yaml is missing or has no spec.group" $crd.spec.group -}}
+{{- end -}}
+{{- if ne $group (lower $group) -}}
+{{- fail (printf "apiGroup %q must be lower-case" $group) -}}
+{{- end -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$" $group) -}}
+{{- fail (printf "apiGroup %q must be a DNS name with a dot, such as tremor.example.com" $group) -}}
+{{- end -}}
+{{- if or (hasSuffix ".k8s.io" $group) (hasSuffix ".kubernetes.io" $group) -}}
+{{- fail (printf "apiGroup %q is reserved for Kubernetes" $group) -}}
+{{- end -}}
+{{- if gt (len $group) 233 -}}
+{{- fail (printf "apiGroup %q is too long for a CRD name" $group) -}}
+{{- end -}}
+{{- $group -}}
 {{- end -}}
 
 {{/* The image reference for the runner and its Jobs: by digest where one is given. */}}
@@ -69,13 +130,10 @@ The tool config: the fork's file with the keys this chart owns filled in. A file
 that sets one of them to something else is refused rather than silently changed.
 */}}
 {{- define "tremor.toolConfig" -}}
-{{- $cfg := dict -}}
-{{- if .Values.config.toolConfig -}}
-{{- $cfg = fromYaml .Values.config.toolConfig -}}
-{{- if hasKey $cfg "Error" -}}
-{{- fail (printf "config.toolConfig is not valid YAML: %s" (get $cfg "Error")) -}}
-{{- end -}}
-{{- end -}}
+{{- $cfg := include "tremor.forkConfig" . | fromYaml -}}
+{{- $owner := include "tremor.owner" . -}}
+{{- if $owner -}}{{- $_ := set $cfg "owner" $owner -}}{{- end -}}
+{{- $_ := set $cfg "apiGroup" (include "tremor.apiGroup" .) -}}
 {{- $runner := dict -}}
 {{- if hasKey $cfg "runner" -}}{{- $runner = get $cfg "runner" -}}{{- end -}}
 {{- $want := dict "jobServiceAccount" (include "tremor.jobName" .) "configMap" (include "tremor.configName" .) -}}

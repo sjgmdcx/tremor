@@ -11,11 +11,12 @@
 #
 # Every key is listed in deploy/helm/tremor/values.yaml. Unknown keys are refused.
 #
-# API group: set owner or apiGroup in config/tremor.yaml, not here. The upstream
-# value belongs to the upstream project. If you are not that project, set your own
-# before your first install, then run `tremor manifests` to regenerate the chart's
-# CRDs (see deploy/helm/tremor/README.md). Changing it later means migrating every
-# Experiment.
+# API group: the upstream group belongs to the upstream project. If you are not
+# that project, set owner (giving tremor.<owner>.github.io) or apiGroup before your
+# first install, here or in config/tremor.yaml, not both with different values.
+# Changing it later means migrating every Experiment (see deploy/helm/tremor/README.md).
+owner: ""                         # your GitHub user or organisation
+apiGroup: ""                      # optional: a DNS name you control instead
 
 image:
   repository: ghcr.io/your-org/tremor-runner

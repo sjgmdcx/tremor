@@ -4,6 +4,12 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "owner": {
+      "type": "string"
+    },
+    "apiGroup": {
+      "type": "string"
+    },
     "global": {
       "type": "object"
     },

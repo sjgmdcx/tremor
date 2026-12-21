@@ -39,9 +39,11 @@ The chart has no default image. A fork builds and signs its own with the image w
 
 ### The API group must be yours
 
-The API group that upstream ships belongs to the upstream project. **If you are anyone else, set your own before your first install.** Set `owner` (giving `tremor.<owner>.github.io`) or `apiGroup` in `config/tremor.yaml`, then run `TREMOR_CONFIG=config/tremor.yaml uv run tremor manifests`, which regenerates `deploy/crds/` and this chart's `files/crds/`. Commit the result. The chart reads the group from those files, so no template or value names it, and the runner reads the same tool config, so the two agree. Changing the group after Experiments exist means migrating them; see [Changing the API group](../../../docs/fork-guide.md#changing-the-api-group).
+The API group that upstream ships belongs to the upstream project. **If you are anyone else, set your own before your first install.** Set `owner` (giving `tremor.<owner>.github.io`) or `apiGroup`, in `config/tremor.yaml` or as chart values. Either place works. If both set one, they must agree, or the install is refused.
 
-The generated CRD files are the only upstream paths a fork changes, and only through the generator. If a merge from upstream conflicts in one, run `tremor manifests` again.
+The chart resolves the group as Tremor does: `apiGroup`, else `tremor.<owner>.github.io`, else the group in the generated CRDs in `files/crds/`. It renders the CRDs and every RBAC rule in that group. It also gives the runner `TREMOR_API_GROUP` and `TREMOR_OWNER`, and writes both into the tool config, so the runner and every Job it starts agree. No template names a group or an owner.
+
+Run `TREMOR_CONFIG=config/tremor.yaml uv run tremor manifests` as well, so `deploy/crds/` and your example files carry the same group for anyone who applies them without the chart. Changing the group after Experiments exist means migrating them; see [Changing the API group](../../../docs/fork-guide.md#changing-the-api-group).
 
 ## What each account can do
 

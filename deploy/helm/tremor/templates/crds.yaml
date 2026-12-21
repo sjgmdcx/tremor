@@ -3,9 +3,12 @@ The CRDs are templates rather than files in crds/, so `helm upgrade` updates the
 They are kept on uninstall: deleting a CRD deletes every Experiment and approval.
 */ -}}
 {{- if .Values.crds.install }}
+{{- $group := include "tremor.apiGroup" . }}
 {{- range $path, $_ := .Files.Glob "files/crds/*.yaml" }}
 {{- $crd := $.Files.Get $path | fromYaml }}
 {{- $meta := $crd.metadata }}
+{{- $_ := set $crd.spec "group" $group }}
+{{- $_ := set $meta "name" (printf "%s.%s" $crd.spec.names.plural $group) }}
 {{- $_ := set $meta "annotations" (merge (default dict $meta.annotations) (dict "helm.sh/resource-policy" "keep")) }}
 {{- $_ := set $meta "labels" (merge (default dict $meta.labels) (include "tremor.labels" $ | fromYaml)) }}
 ---

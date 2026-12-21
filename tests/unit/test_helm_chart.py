@@ -507,3 +507,79 @@ def test_guard_rails_can_be_left_to_another_policy_engine(tmp_path: Path) -> Non
     docs = render(tmp_path, {"guardRails": {"enabled": False}})
     names = {d["metadata"]["name"] for d in of_kind(docs, "ValidatingAdmissionPolicy")}
     assert names == {f"tremor-{NAMESPACE}-config-guard"}
+
+
+# Owner and API group values
+
+
+def _env(docs: list[dict[str, Any]]) -> dict[str, str | None]:
+    (container,) = _deployment(docs)["spec"]["template"]["spec"]["containers"]
+    return {e["name"]: e.get("value") for e in container["env"]}
+
+
+def _crd_groups(docs: list[dict[str, Any]]) -> set[str]:
+    return {d["spec"]["group"] for d in of_kind(docs, "CustomResourceDefinition")}
+
+
+def test_owner_value_sets_the_group_everywhere(tmp_path: Path) -> None:
+    docs = render(tmp_path, {"owner": "Acme-Corp"})
+    group = "tremor.acme-corp.github.io"
+    assert _crd_groups(docs) == {group}
+    for crd in of_kind(docs, "CustomResourceDefinition"):
+        assert crd["metadata"]["name"] == f"{crd['spec']['names']['plural']}.{group}"
+        assert api_group() not in json.dumps(crd)
+    rbac = Rbac(docs)
+    assert rbac.can(RUNNER, "list", "experiments", group=group, namespace=NAMESPACE)
+    assert not rbac.can(RUNNER, "list", "experiments", group=api_group(), namespace=NAMESPACE)
+    env = _env(docs)
+    assert env["TREMOR_OWNER"] == "Acme-Corp"
+    assert env["TREMOR_API_GROUP"] == group
+    config = _tool_config(docs)
+    assert config["owner"] == "Acme-Corp"
+    assert config["apiGroup"] == group
+    labels = {k for d in of_kind(docs, "ClusterRole") for k in (d["metadata"].get("labels") or {})}
+    assert f"{group}/fault" in labels
+
+
+def test_api_group_value_wins_over_owner(tmp_path: Path) -> None:
+    docs = render(tmp_path, {"owner": "acme", "apiGroup": "chaos.acme.example"})
+    assert _crd_groups(docs) == {"chaos.acme.example"}
+    assert _env(docs)["TREMOR_API_GROUP"] == "chaos.acme.example"
+    assert _env(docs)["TREMOR_OWNER"] == "acme"
+
+
+def test_without_values_the_generated_group_is_used(tmp_path: Path) -> None:
+    docs = render(tmp_path)
+    assert _crd_groups(docs) == {api_group()}
+    assert _env(docs)["TREMOR_API_GROUP"] == api_group()
+    assert "TREMOR_OWNER" not in _env(docs)
+
+
+def test_owner_and_group_from_the_fork_tool_config_are_used(tmp_path: Path) -> None:
+    fork = yaml.safe_dump({"owner": "acme"})
+    docs = render(tmp_path, {"config": {"toolConfig": fork}})
+    assert _crd_groups(docs) == {"tremor.acme.github.io"}
+    assert _env(docs)["TREMOR_OWNER"] == "acme"
+    fork = yaml.safe_dump({"apiGroup": "chaos.acme.example"})
+    assert _crd_groups(render(tmp_path, {"config": {"toolConfig": fork}})) == {"chaos.acme.example"}
+
+
+def test_values_that_contradict_the_tool_config_are_refused(tmp_path: Path) -> None:
+    for key, value in (("owner", "other"), ("apiGroup", "chaos.other.example")):
+        fork = yaml.safe_dump({key: "acme" if key == "owner" else "chaos.acme.example"})
+        values = {**base_values(), key: value, "config": {"toolConfig": fork}}
+        result = render_raw(values, tmp_path)
+        assert result.returncode != 0, key
+        assert key in result.stderr
+
+
+def test_bad_owner_or_group_is_refused(tmp_path: Path) -> None:
+    for values in (
+        {"owner": "-acme"},
+        {"owner": "a" * 40},
+        {"apiGroup": "nodot"},
+        {"apiGroup": "Chaos.Acme.Example"},
+        {"apiGroup": "tremor.k8s.io"},
+        {"apiGroup": "tremor.kubernetes.io"},
+    ):
+        assert render_raw({**base_values(), **values}, tmp_path).returncode != 0, values

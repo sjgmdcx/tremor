@@ -106,7 +106,7 @@ helm-up: demo-up
 		--namespace $(HELM_NAMESPACE) -f tests/integration/helm/values-kind.yaml --wait --timeout 5m
 
 e2e-helm: helm-up
-	TREMOR_KIND_HELM=1 uv run pytest -m kind_helm -v
+	TREMOR_KIND_HELM=1 TREMOR_OWNER=tremor-ci uv run pytest -m kind_helm -v
 
 # Regenerate the CRDs from src/tremor/resources.py, for kubectl and for the chart.
 crds:

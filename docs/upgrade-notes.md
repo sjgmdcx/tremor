@@ -19,6 +19,17 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 - `tremor run --expect aborted` exits 0 only when an abort condition tripped. A run stopped by Ctrl-C, SIGTERM or the kill switch now exits 1.
 - A node drain first asks the API server about each eviction as a dry run, and is refused before the cordon if any is forbidden.
 
+## Owner and API group in the Helm chart
+
+**New**
+
+- The chart takes `owner` and `apiGroup` values, or reads them from `config.toolConfig`. It renders the CRDs and RBAC in the resolved group, sets `TREMOR_API_GROUP` and `TREMOR_OWNER` on the runner and writes both into the tool config for the Jobs.
+
+**Changed behaviour**
+
+- A values file and a tool config that set `owner` or `apiGroup` to different things are refused. Set it in one place.
+- An invalid owner or group (not lower-case, no dot, a Kubernetes-reserved suffix, too long) fails the install.
+
 ## Configurable API group and owner
 
 **New**
