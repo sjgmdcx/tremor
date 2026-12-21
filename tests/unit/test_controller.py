@@ -200,7 +200,7 @@ def test_job_shape(cluster: FakeCluster, manifest: dict[str, Any]) -> None:
     assert container["envFrom"] == [{"secretRef": {"name": "tremor-credentials", "optional": True}}]
     mounts = {m["mountPath"]: m for m in container["volumeMounts"]}
     assert mounts["/etc/tremor"]["readOnly"] is True
-    assert "/tmp" in mounts
+    assert "/tmp" in mounts  # noqa: S108
     volumes = {v["name"]: v for v in pod["volumes"]}
     assert volumes["config"]["configMap"]["name"] == "tremor-config"
 
@@ -423,4 +423,4 @@ def test_one_broken_object_does_not_stop_the_others(
 
 
 def test_module_exposes_phases() -> None:
-    assert controller.TERMINAL_PHASES == frozenset({"Completed", "Failed", "Refused"})
+    assert frozenset({"Completed", "Failed", "Refused"}) == controller.TERMINAL_PHASES
