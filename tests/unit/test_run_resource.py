@@ -11,8 +11,8 @@ import pytest
 import yaml
 
 from tremor import cli, run_resource
-from tremor.kube import IN_CLUSTER
 from tremor.killswitch import HaltFlag
+from tremor.kube import IN_CLUSTER
 from tremor.lease import lease_name, try_acquire
 from tremor.resources import approval_manifest, to_manifest
 
