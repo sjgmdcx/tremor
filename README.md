@@ -721,6 +721,8 @@ podman run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges \
   validate /examples/kind/demo-pod-delete.tremor.yaml
 ```
 
+Mount the tool config from a ConfigMap and set `TREMOR_CONFIG`, as the [fork guide](docs/fork-guide.md#in-a-cluster) shows.
+
 What the image cannot do, by design: control-plane faults (they call `docker` on the kind host), remediation and drafting commands that run an operator's own program (the program is not in the image), and anything that needs a shell. Tremor reads a kubeconfig today; signing in with the pod's service account is part of the in-cluster runner feature.
 
 ## Engines
