@@ -41,7 +41,7 @@ def _settings(**runner: Any) -> ToolConfig:
 
 
 def test_recover_runs_on_start_up(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[list[str]] = []
+    calls: list[str] = []
     monkeypatch.setattr(runner_loop, "_recover", lambda ns: _rec(calls, ns))
     clock = _Clock()
     cluster = FakeCluster()
@@ -62,7 +62,7 @@ def test_recover_runs_on_start_up(monkeypatch: pytest.MonkeyPatch) -> None:
         sleep=clock.sleep,
         should_stop=stop_after_one,
     )
-    assert calls[0] == [NS]
+    assert calls[0] == NS
 
 
 def test_second_replica_waits_for_the_leader_lease(monkeypatch: pytest.MonkeyPatch) -> None:
