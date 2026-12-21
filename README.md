@@ -124,6 +124,10 @@ restore:
   timeoutSeconds: 90
 ```
 
+This is the short form, for `tremor run`. The in-cluster runner needs the same content as a Kubernetes resource, with everything after `metadata` under `spec` and an `apiVersion` in your own [API group](docs/fork-guide.md#choosing-the-api-group). `tremor run` accepts both, the files in `examples/` use the resource form, and `tremor convert FILE` rewrites the short form as a resource.
+
+The fault here is `pod-delete`. [Node faults](#node-faults) and [Control-plane faults](#control-plane-faults) show the fields those add.
+
 ## How a run works
 
 Push runs can be gated by an approval bound to the file hash, and inject the fault through an engine. Observe runs leave the fault to an external tool and only watch.
@@ -137,12 +141,20 @@ A push run follows these steps:
 1. Snapshot the blast radius and run every probe. If any fails, stop without injecting (`not-steady`).
 2. Inject the fault.
 3. Hold for `duration`, running probes every `intervalSeconds`. If a probe named in `abortConditions` fails `consecutiveFailures` times in a row, abort and halt the fault.
-4. Restore: wait up to `restore.timeoutSeconds` for the ready pod count to return to the baseline.
+4. Restore: undo the fault where there is something to undo, such as a cordon or a stopped scheduler, then wait up to `restore.timeoutSeconds` for the ready pod count to return to the baseline. Deleted pods are replaced by their controller.
 5. Run every probe again and write the report.
 
 The verdict is `held` only if the run completed, no probe failed during the fault more often than its `toleratedFailures` (default 0), restore succeeded and the final probes passed. An abort, a probe that fails during the fault beyond its tolerance, a failed final probe or a failed restore is `refuted`. A probe that blips while the fault is active therefore refutes the hypothesis unless you say how many blips are acceptable. Set `toleratedFailures` on the probe to allow some, as `examples/kind/demo-pod-delete.tremor.yaml` does. Not steady, an engine error, an operator interrupt or a dry run is `inconclusive`. `tremor run` exits 0 when the verdict is `held`; with `--expect aborted` it exits 0 when the run aborted and restore succeeded, which suits a CI gate for abort paths.
 
 Ctrl-C and SIGTERM take the same path: the run aborts, the fault is halted, the blast radius is restored and the report is written. SIGTERM is what Kubernetes sends to stop a Job. A second signal during halt or restore is ignored so cleanup always finishes. SIGKILL cannot be caught, so Tremor writes a ledger entry in the cluster before it injects anything. A run killed outright (SIGKILL, an OOM kill, a lost node or a deleted pod) is undone by `tremor recover`. See [Fault ledger and recovery](#fault-ledger-and-recovery).
+
+## In-cluster runner
+
+The runner is a Deployment that watches for `Experiment` and `ExperimentApproval` resources, which Flux, Argo CD or `kubectl` can deliver. For each approved experiment it starts one Job. The Job checks the approval against the experiment's current spec, takes a Lease on the blast radius so two runs do not overlap there, injects, restores and records the outcome. Each approval runs once. The runner itself never injects.
+
+`tremor approve FILE --by NAME --as-resource` prints the approval resource. The Helm chart gives the Job no fault permissions until you list the namespaces, or enable the node faults, that it may act on. Control-plane faults cannot run from a pod. CI installs the chart on kind and runs one `pod-delete` experiment through it. The other faults have not been run from the runner on a real cluster.
+
+See the [runner guide](docs/runner.md) for the flow and its limits, and the [chart README](deploy/helm/tremor/README.md) for installing it and what each account can do.
 
 ## Fault ledger and recovery
 
@@ -175,14 +187,14 @@ What it does not do yet:
 - **Nothing runs `tremor recover` for you.** The in-cluster runner calls it on start-up and every `recoverEverySeconds`. Outside the cluster, run it by hand or from CI after a run that did not finish.
 - **It does not wait for pods.** It undoes the changes and reports. It does not judge whether the blast radius recovered, because it has no experiment file.
 - **Clocks.** Staleness compares the heartbeat with the clock of the machine running recover. A clock more than `--stale-seconds` ahead could treat a live run as orphaned.
-- **Verification.** CI kills `tremor run` with SIGKILL mid-fault and then runs `tremor recover` for native pod delete, Chaos Mesh pod kill, cordon, drain and the kind control-plane stop. VM start and chaosd recovery are tested against fakes only, like the faults themselves. The process is killed, not a runner pod, because there is no in-cluster runner yet.
+- **Verification.** CI kills `tremor run` with SIGKILL mid-fault and then runs `tremor recover` for native pod delete, Chaos Mesh pod kill, cordon, drain and the kind control-plane stop. VM start and chaosd recovery are tested against fakes only, like the faults themselves. CI kills the process, not a runner pod, so recovery after a lost runner pod is not tested on a cluster.
 - **A lost cluster or a lost ledger.** If the cluster's API is gone, the ledger is gone with it. Deleting a ledger ConfigMap by hand removes the only record outside the run report.
 
 ## Run record
 
 `report.json` is the machine-readable record of a run, with camelCase keys. Consumers should check `schemaVersion` (currently `1`) and treat a higher number as unknown. Besides the status, verdict, probe results, injection and restore details it records:
 
-- `context`: the kubeconfig context passed with `--context`, or null for the current context.
+- `context`: the kubeconfig context passed with `--context`, or null for the current context. Node and control-plane faults record the current context's name. A run started by the in-cluster runner records `in-cluster`.
 - `expect`: the `--expect` value (`held` or `aborted`) the run was judged against.
 - `startedBy`: who or what started the run, from `--started-by` or `$TREMOR_STARTED_BY`. Null when neither is set. Tremor never fills it in from the operating system.
 - `runId`: names the run in the fault ledger and in markers Tremor leaves on what it changes, such as the `tremor/run-id` annotation on a cordoned node.
@@ -192,7 +204,7 @@ Probe failures are data, not crashes: timeouts, refused connections, wrong statu
 
 Probe URLs are restricted. Each must be plain `http` or `https`, carry no credentials, and name a host listed in `steadyState.allowedHosts` (bare hostnames or IP addresses, no ports or wildcards). Loopback, private, link-local and cloud metadata addresses such as `169.254.169.254` are therefore refused unless you list them deliberately. Probes do not follow redirects, so a listed host cannot send a probe elsewhere; a redirect counts as a failed check. The list is checked as written: it does not resolve DNS, so a listed hostname that resolves to a sensitive address is not caught.
 
-Guard rails enforced by the schema: unknown fields are rejected, `kube-system`, `kube-public` and `kube-node-lease` cannot be targeted, a label selector is mandatory, `maxPods` is 1 to 10, duration is at most one hour, and abort conditions must name a declared probe.
+Guard rails enforced by the schema: unknown fields are rejected, `kube-system`, `kube-public` and `kube-node-lease` cannot be targeted, a label selector is mandatory, `maxPods` is 1 to 10, node faults name at most three nodes, duration is at most one hour (ten minutes for control-plane faults), and abort conditions must name a declared probe.
 
 ### Symptom tags
 
@@ -231,7 +243,7 @@ tremor run experiment.yaml --approved --json    # refuses unless this exact file
 
 `approve` validates the file and writes `tremor-approvals/<experiment>.json` with the file hash, the approver's name and the time. `run --approved` recomputes the hash and exits 2 without touching the cluster if there is no approval or the file has changed by even one byte. The report records `fileHash` and `approvedBy`. Without `--approved`, `run` behaves as before and still records `fileHash`.
 
-An approval is a record, not authentication: `--by` is a name you supply. Keep `tremor-approvals/` where only reviewers can write, for example a protected branch, and run `--approved` from CI or the console rather than from a developer's shell.
+An approval is a record, not authentication: `--by` is a name you supply. `approvals.approvers` in the [tool config](#tool-config) limits which names are accepted. Keep `tremor-approvals/` where only reviewers can write, for example a protected branch, and run `--approved` from CI or the console rather than from a developer's shell.
 
 ### Lifecycle states
 
@@ -266,7 +278,7 @@ The event has the experiment name, engine, verdict, status, symptoms, dry-run fl
 
 ## Platform sinks
 
-`tremor run` can also tell incident.io, PagerDuty and Komodor how a run went. Each one is off unless you pass its option, takes its credential from an environment variable only, and refuses to start the run if that variable is missing. They send the same sanitised fields as the webhook sink plus the blast-radius namespace, never the whole `report.json`. The kubeconfig context is used only inside a hashed deduplication key. Dry runs send nothing. Each send is recorded in the report under `platformSinks`, without URLs or credentials, and a failed send prints a warning without changing the exit code. Retries follow the webhook sink.
+`tremor run` can also tell incident.io, PagerDuty and Komodor how a run went. Each one is off unless you pass its option or set it under `sinks` in the [tool config](#tool-config), takes its credential from an environment variable only, and refuses to start the run if that variable is missing. They send the same sanitised fields as the webhook sink plus the blast-radius namespace, never the whole `report.json`. The kubeconfig context is used only inside a hashed deduplication key. Dry runs send nothing. Each send is recorded in the report under `platformSinks`, without URLs or credentials, and a failed send prints a warning without changing the exit code. Retries follow the webhook sink.
 
 A run needs attention when it is refuted, aborted, or its restore failed.
 
@@ -741,15 +753,15 @@ podman run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges \
 
 Mount the tool config from a ConfigMap and set `TREMOR_CONFIG`, as the [fork guide](docs/fork-guide.md#in-a-cluster) shows.
 
-What the image cannot do, by design: control-plane faults (they call `docker` on the kind host), remediation and drafting commands that run an operator's own program (the program is not in the image), and anything that needs a shell. Tremor reads a kubeconfig today; signing in with the pod's service account is part of the in-cluster runner feature.
+What the image cannot do, by design: control-plane faults (they call `docker` on the kind host), remediation and drafting commands that run an operator's own program (the program is not in the image), and anything that needs a shell. In a pod, Tremor signs in with the pod's service account and reads no kubeconfig.
 
 ## Engines
 
-An engine is whatever injects the fault. Pick one per run with `--engine`; the experiment file stays the same.
+An engine is whatever injects the fault. For `pod-delete`, pick one per run with `--engine`; the experiment file stays the same. Node and control-plane faults always use Tremor's own engines and are refused with `--engine chaos-mesh`. The in-cluster runner takes its engine from `runner.engine` in the tool config.
 
 | Engine | Flag | What it does | Needs |
 | --- | --- | --- | --- |
-| Native | `--engine kubernetes` (default) | Deletes pods through the Kubernetes API | A kubeconfig |
+| Native | `--engine kubernetes` (default) | Deletes pods, and cordons and drains nodes, through the Kubernetes API. Uses the EC2 API for `node-stop`, chaosd for `host-stress` and docker for `control-plane-stop` | A kubeconfig, or a service account in a pod. AWS credentials, chaosd or docker for the faults that use them |
 | Chaos Mesh | `--engine chaos-mesh` | Creates a `PodChaos` `pod-kill` object, waits for the controller to report it injected, and deletes it afterwards | [Chaos Mesh](https://chaos-mesh.org/) 2.8 already installed in the cluster |
 
 Chaos Mesh 2.8 lists Kubernetes 1.35 to 1.37 as supported, and CI installs it with helm on kind for each of those versions and runs the pod-kill experiment through it. Snapshots, dry-run target selection and the restore wait use the Kubernetes API for every engine, so the evidence is judged the same way whatever injected the fault.
@@ -769,7 +781,7 @@ Implement the `Engine` protocol in `src/tremor/engines/base.py`, register it in 
 
 - **Engine-neutral files.** The schema describes the fault, not the tool. Engines implement one small protocol (`snapshot`, `inject`, `halt`, `restore`) in `src/tremor/engines/base.py`, so another fault injection tool can run the same file through an adapter.
 - **Evidence first.** Every run, including failed and aborted ones, writes a report with the pods in the blast radius before and after, the targets chosen and any error.
-- **Credentials stay outside the repo.** The Kubernetes engine uses your kubeconfig (or `KUBECONFIG`). Future adapters read credentials from environment variables only.
+- **Credentials stay outside the repo.** Tremor uses your kubeconfig (or `KUBECONFIG`), or the service account in a pod. Tokens for sinks, trackers and GitHub come from environment variables only.
 
 ## Testing
 
@@ -782,7 +794,7 @@ make e2e-control-plane                 # control-plane faults on the "tremor" cl
 make psa-check                         # the example runner pod is admitted under Pod Security restricted
 ```
 
-Unit tests use fake Kubernetes clients and need no cluster. CI runs unit tests on Python 3.10 to 3.13 and the end-to-end tests, native and Chaos Mesh, on kind with Kubernetes 1.35, 1.36 and 1.37.
+Unit tests use fake Kubernetes clients and need no cluster. CI runs unit tests on Python 3.10 to 3.13 and the end-to-end tests, for the native engine, Chaos Mesh, node faults and control-plane faults, on kind with Kubernetes 1.35, 1.36 and 1.37. It also installs the Helm chart on kind with 1.35 and 1.37.
 
 ### Live GitHub tests
 
@@ -803,7 +815,7 @@ Each test uses finding ids unique to that run, so earlier runs' issues do not in
 - Pod deletion cannot be halted once issued. Restore waits for the owning controller to replace pods; Tremor does not recreate them, so a bare pod with no controller is never restored.
 - Prometheus probes use instant queries that must return one series or a scalar.
 - Probes run in sequence, so a slow probe delays the others in the same round.
-- Single cluster, no UI, no custom fault agents.
+- One cluster per run, no web console yet, no custom fault agents, and no network faults.
 - Node faults: only cordon and drain are tested against a real cluster. VM stop (AWS only) and chaosd host stress are tested against fakes. See [Node faults](#node-faults).
 - Control-plane faults run on kind only, and only stop the scheduler or controller manager. See [Control-plane faults](#control-plane-faults).
 - GitHub-hosted runs are tested against a fake GitHub API only. See [GitHub-hosted runs](#github-hosted-runs).
