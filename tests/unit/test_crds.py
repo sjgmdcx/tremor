@@ -81,9 +81,9 @@ def test_crds_can_be_built_for_any_group() -> None:
 def test_checked_in_crds_are_current() -> None:
     for filename, crd in crds.all_crds().items():
         path = ROOT / "deploy" / "crds" / filename
-        assert path.exists(), f"missing {path}; run: uv run tremor crds --write deploy/crds"
+        assert path.exists(), f"missing {path}; run: uv run tremor manifests"
         on_disk = yaml.safe_load(path.read_text(encoding="utf-8"))
-        assert on_disk == crd, f"{path} is stale; run: uv run tremor crds --write deploy/crds"
+        assert on_disk == crd, f"{path} is stale; run: uv run tremor manifests"
 
 
 def test_cli_prints_the_crds(capsys: Any) -> None:

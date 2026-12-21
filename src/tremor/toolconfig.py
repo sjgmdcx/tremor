@@ -6,7 +6,7 @@ the experiment. It lives at ``$TREMOR_CONFIG`` or ``~/.config/tremor/config.yaml
 
 .. code-block:: yaml
 
-    apiGroup: tremor.acme.example      # CRD group; default tremor.sjgmdcx.github.io
+    apiGroup: tremor.acme.example      # CRD group; default in tremor.apigroup
     allowedContexts: [kind-tremor]     # exact kubeconfig context names, default none
     protectedNamespaces: [monitoring]  # added to kube-system, kube-public, kube-node-lease
     nodeFaults:

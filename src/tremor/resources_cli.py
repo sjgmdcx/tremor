@@ -12,6 +12,7 @@ import yaml
 from pydantic import ValidationError
 
 from tremor import crds
+from tremor.manifests import crd_text
 from tremor.resources import (
     LEGACY_API_VERSION,
     ResourceError,
@@ -111,10 +112,32 @@ def cmd_crds(args: argparse.Namespace) -> int:
         out = Path(args.write)
         out.mkdir(parents=True, exist_ok=True)
         for name, doc in docs.items():
-            (out / name).write_text(_dump(doc), encoding="utf-8")
+            (out / name).write_text(crd_text(doc), encoding="utf-8")
             print(out / name)
         return EXIT_OK
     sys.stdout.write("---\n".join(_dump(doc) for doc in docs.values()))
+    return EXIT_OK
+
+
+def cmd_manifests(args: argparse.Namespace) -> int:
+    from tremor import manifests
+    from tremor.apigroup import resolved_api_group
+
+    root = Path(args.root)
+    resolved = resolved_api_group()
+    where = {"env": "$TREMOR_API_GROUP", "config": "apiGroup", "default": "the default"}
+    print(f"API group: {resolved.group} (from {where[resolved.source]})")
+    if args.check:
+        stale = manifests.stale_files(root)
+        for rel in stale:
+            print(f"stale    {rel}")
+        if stale:
+            print("run: tremor manifests")
+            return 1
+        print("all generated files match the API group")
+        return EXIT_OK
+    for rel in manifests.write(root):
+        print(f"wrote    {rel}")
     return EXIT_OK
 
 
@@ -167,3 +190,13 @@ def add_parsers(sub: Any) -> None:
     crd = sub.add_parser("crds", help="print the CustomResourceDefinitions Tremor uses")
     crd.add_argument("--write", metavar="DIR", help="write one file per CRD into DIR")
     crd.set_defaults(func=cmd_crds)
+
+    gen = sub.add_parser(
+        "manifests",
+        help="regenerate every file that names the API group: CRDs, RBAC and examples",
+    )
+    gen.add_argument("--root", default=".", help="repository root (default: %(default)s)")
+    gen.add_argument(
+        "--check", action="store_true", help="change nothing; exit 1 if any file is stale"
+    )
+    gen.set_defaults(func=cmd_manifests)
