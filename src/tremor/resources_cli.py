@@ -124,11 +124,13 @@ def cmd_manifests(args: argparse.Namespace) -> int:
     from tremor.apigroup import resolved_api_group
 
     root = Path(args.root)
+    out = Path(args.out) if args.out else None
+    experiments = [Path(d) for d in args.experiments]
     resolved = resolved_api_group()
     where = {"env": "$TREMOR_API_GROUP", "config": "apiGroup", "default": "the default"}
     print(f"API group: {resolved.group} (from {where[resolved.source]})")
     if args.check:
-        stale = manifests.stale_files(root)
+        stale = manifests.stale_files(root, out=out, experiments=experiments)
         for rel in stale:
             print(f"stale    {rel}")
         if stale:
@@ -136,7 +138,7 @@ def cmd_manifests(args: argparse.Namespace) -> int:
             return 1
         print("all generated files match the API group")
         return EXIT_OK
-    for rel in manifests.write(root):
+    for rel in manifests.write(root, out=out, experiments=experiments):
         print(f"wrote    {rel}")
     return EXIT_OK
 
@@ -196,6 +198,19 @@ def add_parsers(sub: Any) -> None:
         help="regenerate every file that names the API group: CRDs, RBAC and examples",
     )
     gen.add_argument("--root", default=".", help="repository root (default: %(default)s)")
+    gen.add_argument(
+        "--out",
+        metavar="DIR",
+        help="write the deploy files under DIR, relative to the root, instead of deploy/, "
+        "and leave upstream's examples alone. For a fork, such as config/deploy",
+    )
+    gen.add_argument(
+        "--experiments",
+        metavar="DIR",
+        action="append",
+        default=[],
+        help="move the Tremor resources in DIR to the group as well (repeatable)",
+    )
     gen.add_argument(
         "--check", action="store_true", help="change nothing; exit 1 if any file is stale"
     )
