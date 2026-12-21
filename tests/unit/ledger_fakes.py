@@ -94,6 +94,13 @@ class FakeConfigMapApi:
         self.objects[(namespace, name)] = obj
         return obj
 
+    def read_namespaced_config_map(self, name: str, namespace: str, **_: Any) -> Any:
+        self.calls.append(f"read {namespace}/{name}")
+        obj = self.objects.get((namespace, name))
+        if obj is None:
+            raise ApiStatusError(404)
+        return SimpleNamespace(data=dict(obj["data"]) if "data" in obj else None)
+
     def patch_namespaced_config_map(
         self, name: str, namespace: str, body: dict[str, Any], **_: Any
     ) -> Any:
