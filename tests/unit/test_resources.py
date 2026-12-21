@@ -32,7 +32,7 @@ def _manifest(valid_yaml: str) -> dict[str, object]:
 def test_group_lives_in_one_place() -> None:
     assert GROUP == "tremor.sjgmdcx.github.io"
     assert VERSION == "v1alpha1"
-    assert API_VERSION == f"{GROUP}/{VERSION}"
+    assert f"{GROUP}/{VERSION}" == API_VERSION
     assert LEGACY_API_VERSION == "tremor/v1alpha1"
     # A CRD group must be a DNS name with at least one dot.
     assert "." in GROUP
