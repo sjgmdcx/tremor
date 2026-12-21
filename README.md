@@ -1,50 +1,68 @@
 # Tremor
 
-**Chaos-as-Code (CaC) for Kubernetes.** Write a chaos experiment once as a YAML file, run it with any mainstream fault injection tool, and get a verdict with the evidence to back it.
+**Chaos-as-Code (CaC) for Kubernetes.** Write a chaos experiment once as a YAML file, run it against pods, nodes or a kind control plane, and get a verdict with the evidence to back it.
 
-> **Run Tremor only against clusters you own or are explicitly authorised to test.** It deletes real pods.
+> **Run Tremor only against clusters you own or are explicitly authorised to test.** It deletes real pods, drains real nodes and can stop real virtual machines.
 
-**Status: pre-alpha.** Everything under "What works today" runs and is tested on kind with Kubernetes 1.35, 1.36 and 1.37. Adapters for tools other than Chaos Mesh, further fault types and the CI gate are not built yet.
+**Status: pre-alpha.** Pod delete, node cordon and drain, and the control-plane faults run end to end in CI on kind with Kubernetes 1.35, 1.36 and 1.37. VM stop, host stress and the integrations with outside services are tested against fakes only.
 
 ## What Tremor is
 
-Tremor answers one question before a release: **does this service survive losing a pod, and can I prove it?**
+Tremor answers one question before a release: **does this service survive a given failure, and can I prove it?** The failure can be a lost pod, a drained node, a stopped virtual machine, a host under CPU or memory pressure, or a scheduler that is down.
 
 An experiment is a reviewable file in your repository, in the same spirit as infrastructure as code. It states:
 
 - a **hypothesis** in plain words, such as "losing one pod does not interrupt the service";
 - **steady-state probes**, HTTP checks and Prometheus queries that define "healthy";
-- a bounded **fault** and its **blast radius**: namespace, label selector and a hard cap on pods;
+- a bounded **fault** and its **blast radius**: the workload being judged, by namespace and label selector, with a hard cap on pods deleted, or on named nodes for node faults;
 - **abort conditions**: stop the moment a probe fails too many times in a row;
 - how long to hold the fault, and how long to wait for **restore**.
 
-Tremor then checks the system is healthy, has an injection engine apply the fault, watches the probes, aborts and halts if the hypothesis breaks, waits for recovery, and writes a Markdown and JSON report with a verdict: `held`, `refuted` or `inconclusive`. The report is plain text, so it diffs and reviews well in git and can be attached to a pull request.
+Tremor then checks the system is healthy, injects the fault, watches the probes, aborts and halts if an abort condition trips, restores, waits for recovery, and writes a Markdown and JSON report with a verdict: `held`, `refuted` or `inconclusive`. The report is plain text, so it diffs and reviews well in git and can be attached to a pull request.
+
+### Faults
+
+| Fault | What it does | Injected by | Tested |
+| --- | --- | --- | --- |
+| `pod-delete` | Deletes pods in the blast radius | Tremor, or Chaos Mesh with `--engine chaos-mesh` | On kind |
+| `node-cordon` | Marks nodes unschedulable | Tremor | On kind |
+| `node-drain` | Cordons nodes and evicts their pods | Tremor | On kind |
+| `node-stop` | Stops the VM behind a node (AWS EC2 only) | Tremor, through the EC2 API | Against a fake only |
+| `host-stress` | CPU or memory stress on a node's host | chaosd | Against a fake only |
+| `control-plane-stop` | Stops the scheduler or controller manager (kind only) | Tremor | On kind |
+
+Node faults are refused until an operator allows the cluster, and control-plane faults also have to be switched on. See [Node faults](#node-faults) and [Control-plane faults](#control-plane-faults). For any other fault, an external tool can inject while Tremor watches and judges. See [Observe mode](#observe-mode).
 
 ### Who it is for
 
-A platform engineer or SRE on a small team that wants repeatable resilience checks. Tremor itself needs no operator in the cluster, no web console and no agent: it is a Python package that talks to the Kubernetes API with your kubeconfig. If you already use a fault injection tool, Tremor drives it rather than replacing it.
+A platform engineer or SRE on a small team that wants repeatable resilience checks. Organisations [fork the repository](docs/fork-guide.md) and keep their own settings in it, rather than installing a package. From a laptop or CI, Tremor is a command line tool that uses your kubeconfig and needs nothing of its own installed in the cluster. It can also run [inside the cluster](#in-cluster-runner), where approved experiments arrive as Kubernetes resources. If you already use a fault injection tool, Tremor works with it rather than replacing it.
 
 ### What makes it different
 
-Tremor does not try to out-feature Chaos Mesh, LitmusChaos, Gremlin or the cloud providers' fault injection services. It sits above them. Those tools are good at injecting faults. Tremor owns the part around the fault: the experiment definition, the safety limits, the steady-state checks, abort and restore, and the evidence.
+Tremor does not try to out-feature Chaos Mesh, LitmusChaos, Gremlin or the cloud providers' fault injection services. Those tools are good at injecting faults. Tremor owns the part around the fault: the experiment definition, the safety limits, the steady-state checks, abort and restore, and the evidence.
 
-- **Bring your own fault injection tool.** The experiment file describes the fault, not the tool that injects it. A native Kubernetes engine ships first. Any mainstream injection tool can then be triggered from the same file through an adapter behind one small interface: Gremlin, Chaos Mesh, LitmusChaos, AWS Fault Injection Service, Azure Chaos Studio, Google Cloud Fault Injection Testing and others with an API. The probes, abort logic, restore and report stay the same whichever engine injects. Adapters are optional, so Tremor never needs an account with any of them.
-- **Safe by construction.** System namespaces are refused, a label selector is mandatory, pod counts and durations are capped, and the run always tries to restore before it reports.
-- **Evidence as a first-class output.** Every run, including aborted and failed ones, leaves a report.
-- **A CI gate.** Experiments are meant to run on every pull request against a throwaway kind cluster. The abort path itself is testable: `--expect aborted` passes only if the run aborted and the cluster recovered.
+- **Bring your own fault injection tool.** The experiment file describes the fault, not the tool that injects it. Tremor injects through its own engines, Chaos Mesh or chaosd. For tools it does not drive, such as Gremlin or AWS Fault Injection Service, observe mode applies the same probes and verdict while the tool injects, but Tremor then cannot enforce the blast radius or restore.
+- **Safe by construction.** System namespaces are refused, a label selector is mandatory, pod counts, node counts and durations are capped, and the run always tries to restore before it reports. If the run itself is killed, `tremor recover` undoes what it left behind.
+- **A named person signs off.** An approval is bound to the exact bytes of the experiment, and `--approved` refuses to run anything else. An AI agent can read, plan and request a run, but cannot approve one through Tremor's tools.
+- **Evidence as a first-class output.** Every run, including aborted and failed ones, leaves a report. Findings from those reports can become tracked work.
+- **Testable abort paths.** `--expect aborted` passes only if the run aborted and the cluster recovered, which suits a CI gate.
 
 Whether this gap matters to enough teams is an open question we are testing, not a settled fact.
 
 ### What works today
 
-The experiment schema, two injection engines (a native one on the official Kubernetes Python client, and Chaos Mesh), HTTP and Prometheus probes, probe-driven abort, restore, and the report. Node faults (cordon and drain, plus VM stop and host stress that are not yet verified against real services) are described under [Node faults](#node-faults). Stopping the scheduler or controller manager on a kind control plane is described under [Control-plane faults](#control-plane-faults). See [How a run works](#how-a-run-works) and [Engines](#engines).
+- **Running experiments:** the faults above, HTTP and Prometheus probes, abort, restore, and the [fault ledger](#fault-ledger-and-recovery) that lets `tremor recover` clean up after a killed run.
+- **Control:** [plan, approve and run](#staged-commands-and-approval) as separate steps, lifecycle states, and one [tool config](#tool-config) for an organisation's settings.
+- **In the cluster:** a [runner](#in-cluster-runner) that starts a Job for each approved `Experiment` resource, a [distroless image](#runner-image) and a Helm chart with separate permissions for each fault type.
+- **Results:** [findings](#findings), a signed [webhook](#webhook-sink), [incident.io, PagerDuty and Komodor](#platform-sinks), [GitHub and Jira issues](#trackers), and [draft pull requests](#remediation-proposals-and-draft-prs) that propose a fix for a person to review.
+- **Agents and other tools:** an [MCP server](#mcp-server-read-tools), [GitHub-hosted runs](#github-hosted-runs), observe mode, and an [AWS FIS](#aws-fis-integration) trigger.
 
 ### Where it is going
 
-- More adapters so other fault injection tools can be triggered from the same experiment files: Gremlin, LitmusChaos, AWS Fault Injection Service, Azure Chaos Studio and Google Cloud Fault Injection Testing, then any tool with an API. Each tool supports different faults, so an adapter rejects a file it cannot run rather than approximating it. A tool that must be installed in the cluster has to be installed by you.
-- More fault types in the native engine, such as network latency.
-- A ready-made GitHub Actions workflow that runs experiments on kind for every pull request.
-- A published package and a short demo.
+- Adapters that let Tremor start faults in more tools, such as Gremlin, LitmusChaos and Azure Chaos Studio. Each tool supports different faults, so an adapter rejects a file it cannot run rather than approximating it. A tool that must be installed in the cluster has to be installed by you.
+- More fault types, such as network latency and loss, and pod stress.
+- A web console. Only a [simulated prototype](console/README.md) exists so far.
+- A library of ready-made experiments, and a GitHub Actions workflow that runs them on kind for every pull request.
 
 ## Related repositories
 
