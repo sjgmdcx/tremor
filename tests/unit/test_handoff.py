@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import os
+import errno
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -75,10 +75,13 @@ def test_missing_volume_fails_the_check(tmp_path: Path) -> None:
         _store(tmp_path / "absent").check()
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory modes")
-def test_unwritable_volume_fails_the_check(tmp_path: Path) -> None:
-    tmp_path.chmod(0o500)
-    with pytest.raises(HandoffError, match="cannot write"):
+def test_unwritable_volume_fails_the_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Simulated: root, and builds in a user namespace, can write whatever the mode says.
+    def refuse(**kwargs: object) -> None:
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr("tremor.handoff.tempfile.TemporaryFile", refuse)
+    with pytest.raises(HandoffError, match="cannot write to claim reports: Permission denied"):
         _store(tmp_path).check()
 
 
