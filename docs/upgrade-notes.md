@@ -2,6 +2,17 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## Owner and API group in the Helm chart
+
+**New**
+
+- The chart takes `owner` and `apiGroup` values, or reads them from `config.toolConfig`. It renders the CRDs and RBAC in the resolved group, sets `TREMOR_API_GROUP` and `TREMOR_OWNER` on the runner and writes both into the tool config for the Jobs.
+
+**Changed behaviour**
+
+- A values file and a tool config that set `owner` or `apiGroup` to different things are refused. Set it in one place.
+- An invalid owner or group (not lower-case, no dot, a Kubernetes-reserved suffix, too long) fails the install.
+
 ## Configurable API group and owner
 
 **New**
