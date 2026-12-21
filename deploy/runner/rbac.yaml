@@ -1,3 +1,5 @@
+# UPDATE BEFORE REUSE: the API group below (tremor.sjgmdcx.github.io) must match GROUP in
+# src/tremor/resources.py. Change it everywhere if you use Tremor under another domain.
 # Least-privilege RBAC for the in-cluster runner, in one namespace (tremor-system).
 # The runner reads and schedules; it never injects a fault. Run Jobs run under the
 # separate tremor-job service account, which can do what their fault needs.
