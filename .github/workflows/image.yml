@@ -64,14 +64,37 @@ jobs:
           sudo apt-get install -y -q bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Signing key for this build's packages
-        run: melange keygen "melange-${{ matrix.arch }}.rsa"
+        run: |
+          melange keygen "melange-${{ matrix.arch }}.rsa"
+          echo "MONTH=$(date -u +%Y-%m)" >> "$GITHUB_ENV"
+      - name: Reuse dependency packages
+        # Dependencies change only with uv.lock. The cache is refreshed monthly so the
+        # builds pick up Wolfi's toolchain and Python fixes. Cached packages are signed
+        # again with this run's key, so no private key is ever cached.
+        id: deps-cache
+        uses: actions/cache@v4
+        with:
+          path: packages/${{ matrix.arch }}/tremor-py-*.apk
+          key: melange-deps-${{ matrix.arch }}-${{ env.MELANGE_VERSION }}-${{ env.MONTH }}-${{ hashFiles('image/melange/deps/**') }}
+      - name: Re-sign cached packages
+        if: steps.deps-cache.outputs.cache-hit == 'true'
+        run: |
+          key="melange-${{ matrix.arch }}.rsa"
+          melange sign --signing-key "$key" packages/${{ matrix.arch }}/tremor-py-*.apk
+          melange index --arch "${{ matrix.arch }}" --signing-key "$key" \
+            -o packages/${{ matrix.arch }}/APKINDEX.tar.gz packages/${{ matrix.arch }}/tremor-py-*.apk
       - name: Build packages
         run: |
           set -euo pipefail
           key="melange-${{ matrix.arch }}.rsa"
           for recipe in $(uv run --locked python -m image.recipes --list); do
+            name="$(basename "$recipe" .yaml)"
+            if [ "$name" != tremor ] && compgen -G "packages/${{ matrix.arch }}/${name}-[0-9]*.apk" > /dev/null; then
+              echo "${name}: cached"
+              continue
+            fi
             echo "::group::${recipe}"
-            if [ "$(basename "$recipe")" = tremor.yaml ]; then
+            if [ "$name" = tremor ]; then
               extra=(--source-dir . --repository-append "$PWD/packages" --keyring-append "$PWD/${key}.pub")
             else
               extra=()
@@ -106,7 +129,7 @@ jobs:
         run: go install "chainguard.dev/apko@${APKO_VERSION}"
       - name: Build image
         run: |
-          mkdir -p out/oci   # an existing directory makes apko write an OCI layout
+          mkdir -p out/oci out/sbom   # an existing directory makes apko write an OCI layout
           apko build image/apko.yaml tremor-runner:build out/oci/ \
             --repository-append "$PWD/packages" \
             --keyring-append "$PWD/melange-x86_64.rsa.pub" \
