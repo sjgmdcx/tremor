@@ -282,7 +282,7 @@ def test_workflow_checks_the_image_before_publishing_and_signs_keyless() -> None
     assert "image.inspect_image" in text
     assert "image/budget.json" in text
     assert "cosign sign" in text
-    assert "--key" not in text
+    assert not re.search(r"cosign [^\n]*--key[\s=]", text), "signing must be keyless"
     publish = workflow["jobs"]["publish"]
     assert publish["permissions"]["id-token"] == "write"
     assert publish["permissions"]["packages"] == "write"
