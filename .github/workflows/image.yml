@@ -147,6 +147,8 @@ jobs:
         # privilege escalation, plus a read-only root filesystem.
         run: |
           set -euo pipefail
+          # Rootless Podman needs user namespaces, which Ubuntu 24.04 restricts.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           skopeo copy oci:out/oci:tremor-runner containers-storage:localhost/tremor-runner:build
           run=(podman run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges
                --user 65532:65532 -v "$PWD/examples:/examples:ro")
