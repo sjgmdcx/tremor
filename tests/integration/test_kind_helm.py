@@ -31,6 +31,13 @@ pytestmark = [
 ]
 
 HERE = Path(__file__).parent / "helm"
+
+
+@pytest.fixture(autouse=True)
+def _default_api_group() -> None:
+    """Keep the environment make e2e-helm set (TREMOR_OWNER), which tests/conftest.py clears."""
+
+
 CONTEXT = os.environ.get("TREMOR_KIND_CONTEXT", "kind-tremor")
 NS = "tremor-system"
 RUNNER = f"system:serviceaccount:{NS}:tremor-runner"
