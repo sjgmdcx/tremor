@@ -33,7 +33,7 @@ controlPlaneFaults:
   enabled: false                  # refused unless true; kind clusters only
   maxDurationSeconds: 120         # 10 to 600
 
-# Only for host-stress faults through chaosd. The files come from a Secret volume.
+# Only for host-stress and runtime-outage faults through chaosd. The files come from a Secret volume.
 # chaosd:
 #   port: 31768
 #   caFile: /etc/tremor/tls/ca.pem
