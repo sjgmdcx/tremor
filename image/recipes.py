@@ -14,7 +14,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -113,25 +113,28 @@ BUILD_DECISIONS: dict[str, BuildDecision] = {
         "files are small.",
         env={"PYYAML_FORCE_LIBYAML": "0"},
     ),
-    "aiohttp": BuildDecision(
-        note="Pure Python. Only the Kubernetes client's async API uses aiohttp; Tremor "
-        "uses the synchronous client.",
-        env={"AIOHTTP_NO_EXTENSIONS": "1"},
-    ),
-    "multidict": BuildDecision(
-        note="Pure Python (aiohttp dependency).", env={"MULTIDICT_NO_EXTENSIONS": "1"}
-    ),
-    "yarl": BuildDecision(
-        note="Pure Python (aiohttp dependency).", env={"YARL_NO_EXTENSIONS": "1"}
-    ),
-    "frozenlist": BuildDecision(
-        note="Pure Python (aiohttp dependency).", env={"FROZENLIST_NO_EXTENSIONS": "1"}
-    ),
-    "propcache": BuildDecision(
-        note="Pure Python (aiohttp dependency).", env={"PROPCACHE_NO_EXTENSIONS": "1"}
-    ),
     "charset-normalizer": BuildDecision(
         note="Pure Python. The sdist builds without mypyc or Cython unless asked to."
+    ),
+}
+
+
+@dataclass(frozen=True)
+class Prune:
+    """Parts of a dependency that Tremor never imports, left out of the image."""
+
+    note: str
+    paths: tuple[str, ...] = ()
+    dependencies: frozenset[str] = frozenset()
+
+
+PRUNE: dict[str, Prune] = {
+    "kubernetes": Prune(
+        note="The async client (kubernetes/aio, about 40 MB of source) is removed. Tremor "
+        "uses the synchronous client, which never imports it, so aiohttp and its "
+        "dependencies are not installed either.",
+        paths=("kubernetes/aio",),
+        dependencies=frozenset({"aiohttp", "aiohttp-retry"}),
     ),
 }
 
@@ -207,6 +210,11 @@ def runtime_closure(lock: Lock) -> list[LockedPackage]:
         if name in seen:
             continue
         pkg = _locked(lock.packages[name])
+        pruned = PRUNE.get(name)
+        if pruned:
+            pkg = replace(
+                pkg, dependencies=tuple(d for d in pkg.dependencies if d not in pruned.dependencies)
+            )
         seen[name] = pkg
         todo.extend(pkg.dependencies)
     return [seen[name] for name in sorted(seen)]
@@ -236,12 +244,16 @@ def _environment(packages: list[str]) -> dict[str, Any]:
     }
 
 
-def _install_steps(env: dict[str, str]) -> str:
+def _install_steps(env: dict[str, str], remove: tuple[str, ...] = ()) -> str:
     exports = "".join(f"export {key}={value}\n" for key, value in sorted(env.items()))
+    removals = "".join(
+        f'rm -r "${{{{targets.destdir}}}}{SITE_PACKAGES}/{path}"\n' for path in remove
+    )
     return (
         exports
         + f"{PYTHON_BIN} -m pip wheel --no-deps --wheel-dir /tmp/wheel .\n"
         + f'{PYTHON_BIN} -m pip install --no-deps --no-index --no-compile --root "${{{{targets.destdir}}}}" --prefix /usr /tmp/wheel/*.whl\n'  # noqa: E501
+        + removals
         # Byte-compile once at build time: the image's filesystem is read-only at run
         # time, and unchecked hashes keep the files reproducible.
         + f'{PYTHON_BIN} -m compileall -q -j 0 --invalidation-mode unchecked-hash -s "${{{{targets.destdir}}}}" -p / "${{{{targets.destdir}}}}{SITE_PACKAGES}"\n'  # noqa: E501
@@ -285,6 +297,7 @@ def render_dependency(pkg: LockedPackage, closure: dict[str, LockedPackage] | No
         raise RecipeError(f"{pkg.name}: no licence recorded in image/recipes.py LICENCES")
     _check_version(pkg.name, pkg.version)
     decision = decision or BuildDecision(note="Pure Python.")
+    pruned = PRUNE.get(pkg.name)
     runtime = [PYTHON, *(_pin(closure[d]) for d in pkg.dependencies if d in closure)]
     recipe = {
         "package": {
@@ -306,10 +319,11 @@ def render_dependency(pkg: LockedPackage, closure: dict[str, LockedPackage] | No
                     "purl-version": pkg.version,
                 },
             },
-            {"runs": _install_steps(decision.env)},
+            {"runs": _install_steps(decision.env, pruned.paths if pruned else ())},
         ],
     }
-    return _dump(f"# {decision.note}\n", recipe)
+    notes = [decision.note, *([pruned.note] if pruned else [])]
+    return _dump("".join(f"# {note}\n" for note in notes), recipe)
 
 
 def render_tremor(lock: Lock, closure: list[LockedPackage]) -> str:
