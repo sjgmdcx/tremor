@@ -94,7 +94,8 @@ def test_jira_tracker_loads(tmp_path: Path) -> None:
     config = load_tool_config(_write(tmp_path / "config.yaml", body))
     jira = config.trackers.jira
     assert jira is not None
-    assert (jira.site, jira.project, jira.issue_type) == ("https://acme.atlassian.net", "OPS", "Bug")
+    assert jira.site == "https://acme.atlassian.net"
+    assert (jira.project, jira.issue_type) == ("OPS", "Bug")
     assert jira.fields_file == "config/jira-fields.json"
 
 
