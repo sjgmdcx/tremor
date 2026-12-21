@@ -24,6 +24,7 @@ environment:
     - ca-certificates-bundle
     - python-3.13
     - py3.13-pip
+    - bash
     - openssl
     - tremor-py-annotated-types=0.8.0-r0
     - tremor-py-certifi=2026.11.20-r0

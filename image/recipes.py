@@ -349,7 +349,9 @@ def render_tremor(lock: Lock, closure: list[LockedPackage]) -> str:
             "copyright": [{"license": "Apache-2.0"}],
             "dependencies": {"runtime": [PYTHON, *(_pin(by_name[d]) for d in direct)]},
         },
-        "environment": _environment([*BASE_BUILD_PACKAGES, "openssl", *(_pin(p) for p in closure)]),
+        "environment": _environment(
+            [*BASE_BUILD_PACKAGES, "bash", "openssl", *(_pin(p) for p in closure)]
+        ),
         "pipeline": [{"runs": _install_steps({})}, {"runs": tests}],
     }
     return _dump("# Built from this repository with `melange build --source-dir .`.\n", recipe)
