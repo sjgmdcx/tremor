@@ -331,3 +331,11 @@ def test_example_pod_meets_pod_security_restricted() -> None:
     assert context["readOnlyRootFilesystem"] is True
     assert context["capabilities"]["drop"] == ["ALL"]
     assert "add" not in context["capabilities"]
+
+
+def test_largest_directories_are_reported(tmp_path: Path) -> None:
+    files = {**CLEAN, "usr/lib/python3.13/site-packages/kubernetes/client/models/x.py": b"x" * 5000}
+    result = inspect_image.inspect(_layout(tmp_path, files), BUDGET)
+    (top, size), *_ = result.images[0].largest
+    assert top == "usr/lib/python3.13/site-packages/kubernetes"
+    assert size == 5000
