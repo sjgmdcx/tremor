@@ -618,6 +618,59 @@ uv run tremor run examples/kind/nodes/drain-worker.tremor.yaml --context kind-tr
 make e2e-nodes                           # the end-to-end tests
 ```
 
+## Runner image
+
+Tremor runs in a cluster from a distroless container image: the Wolfi Python 3.13 runtime and Tremor, with no shell, no package manager and a numeric non-root user (65532). It is built with [melange](https://github.com/chainguard-dev/melange) and [apko](https://github.com/chainguard-dev/apko) on [Wolfi](https://github.com/wolfi-dev). No container daemon is involved at any step: melange builds packages in bubblewrap, apko assembles the image from them, skopeo pushes it and cosign signs it. Images are built for `linux/amd64` and `linux/arm64`.
+
+| File | What it is |
+| --- | --- |
+| `image/apko.yaml` | The image: packages, user, entrypoint (`python3.13 -m tremor`), architectures |
+| `image/melange/deps/*.yaml` | One package per runtime dependency, built from the sdist pinned in `uv.lock` |
+| `image/melange/tremor.yaml` | Tremor itself; its build runs the unit tests against those packages |
+| `image/recipes.py` | Generates the melange recipes from `uv.lock` |
+| `image/inspect_image.py` | Fails the build on a shell, a package manager, a root user or an image over budget |
+| `image/budget.json` | Size budget per architecture, compressed and uncompressed |
+| `.github/workflows/image.yml` | Builds, checks, signs and publishes the image |
+
+**Dependencies are built from source, each as its own package** named `tremor-py-<name>`, so the SBOM lists every one with its version and source URL, and Wolfi's own Python packages, which may be at other versions, never mix in. Most are pure Python. Eight publish compiled wheels, and each has a recorded decision in `image/recipes.py`: pydantic-core has no pure-Python fallback and is compiled with Rust; PyYAML, aiohttp, multidict, yarl, frozenlist, propcache and charset-normalizer use their pure-Python fallbacks, because Tremor does not need the speed-ups and the image then carries less native code. A new dependency with compiled wheels, or one without a recorded licence, fails the build until someone decides.
+
+After changing dependencies, regenerate the recipes and commit them. CI fails if they are stale:
+
+```sh
+uv lock
+uv run python -m image.recipes --write
+```
+
+### Building it in your fork
+
+The workflow builds the image on every push and pull request and checks it: no shell, non-root, within the size budget, and a Podman smoke test under the same limits as Pod Security `restricted` plus a read-only root filesystem. Pushes to your default branch and `v*` tags also publish it:
+
+1. Enable GitHub Actions in your fork (forks start with workflows off).
+2. Push to your default branch. The image goes to `ghcr.io/<your-owner>/tremor-runner`, tagged with the branch name and `sha-<commit>`. Packages start private; change the package's visibility in GitHub if your cluster pulls it without credentials.
+3. Deploy by digest, not tag. The job summary shows the digest and the verify command:
+
+```sh
+cosign verify ghcr.io/<your-owner>/tremor-runner@sha256:... \
+  --certificate-identity-regexp '^https://github.com/<your-owner>/tremor/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+The signature is keyless: it is tied to your fork's workflow identity, so no signing key is stored anywhere. The SPDX SBOM for the index and for each architecture is attached as a cosign attestation (`cosign verify-attestation --type spdxjson ...`).
+
+If the image grows past `image/budget.json`, the build fails. Raise the budget in the same pull request as the change that needs it, so the growth is reviewed.
+
+### Running it
+
+The image runs under Pod Security `restricted`. `examples/runner/pod.yaml` shows the security context it is built for, in the namespace from `examples/runner/namespace.yaml`, which enforces `restricted`: `runAsNonRoot`, no privilege escalation, all capabilities dropped, `RuntimeDefault` seccomp and a read-only root filesystem, with an `emptyDir` for reports. The Helm chart and the in-cluster runner come in later features. Locally, Podman works without a daemon:
+
+```sh
+podman run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+  -v "$PWD/examples:/examples:ro" ghcr.io/<your-owner>/tremor-runner:main \
+  validate /examples/kind/demo-pod-delete.tremor.yaml
+```
+
+What the image cannot do, by design: control-plane faults (they call `docker` on the kind host), remediation and drafting commands that run an operator's own program (the program is not in the image), and anything that needs a shell. Tremor reads a kubeconfig today; signing in with the pod's service account is part of the in-cluster runner feature.
+
 ## Engines
 
 An engine is whatever injects the fault. Pick one per run with `--engine`; the experiment file stays the same.
@@ -654,6 +707,7 @@ make kind-up && make e2e        # opt-in end-to-end tests against kind, includin
 make e2e-chaos-mesh             # installs Chaos Mesh with helm, then runs the Chaos Mesh tests
 make kind-nodes-up && make e2e-nodes   # node faults on a separate two-worker kind cluster
 make e2e-control-plane                 # control-plane faults on the "tremor" cluster; needs docker
+make psa-check                         # the example runner pod is admitted under Pod Security restricted
 ```
 
 Unit tests use fake Kubernetes clients and need no cluster. CI runs unit tests on Python 3.10 to 3.13 and the end-to-end tests, native and Chaos Mesh, on kind with Kubernetes 1.35, 1.36 and 1.37.
