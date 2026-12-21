@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -59,3 +60,14 @@ def _no_user_tool_config(
 ) -> None:
     """Never read the developer's own tool config during tests."""
     monkeypatch.setenv("TREMOR_CONFIG", str(tmp_path_factory.getbasetemp() / "no-config.yaml"))
+
+
+@pytest.fixture(autouse=True)
+def _default_api_group(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Every test starts on the default API group, resolved afresh."""
+    from tremor import apigroup
+
+    monkeypatch.delenv("TREMOR_API_GROUP", raising=False)
+    apigroup.reset_cache()
+    yield
+    apigroup.reset_cache()
