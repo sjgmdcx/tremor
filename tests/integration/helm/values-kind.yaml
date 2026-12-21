@@ -6,6 +6,13 @@ image:
   tag: ci
   pullPolicy: Never
 
+config:
+  toolConfig: |
+    reports:
+      volume:
+        claim: tremor-reports
+        retentionDays: 30
+
 faults:
   podDelete:
     namespaces: [tremor-demo]
