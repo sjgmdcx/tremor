@@ -1,0 +1,118 @@
+{{- $image := include "tremor.image" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "tremor.runnerName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    app.kubernetes.io/component: runner
+spec:
+  replicas: {{ .Values.runner.replicas }}
+  # Replicas elect a leader with a Lease; only the leader starts Jobs.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      {{- include "tremor.runnerSelector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "tremor.runnerSelector" . | nindent 8 }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- with .Values.runner.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include "tremor.toolConfig" . | sha256sum }}
+        {{- with .Values.runner.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "tremor.runnerName" . }}
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.runner.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: runner
+          image: {{ $image }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["runner", "--namespace", {{ .Release.Namespace | quote }}]
+          env:
+            - name: TREMOR_CONFIG
+              value: /etc/tremor/config.yaml
+            # Run Jobs use the same image, by the same reference.
+            - name: TREMOR_RUNNER_IMAGE
+              value: {{ $image }}
+            - name: HOME
+              value: /tmp
+          volumeMounts:
+            - name: config
+              mountPath: /etc/tremor
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            {{- toYaml .Values.runner.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "tremor.configName" . }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+      {{- with .Values.runner.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.runner.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.runner.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.runner.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- if and .Values.podDisruptionBudget.enabled (ge (int .Values.runner.replicas) 2) }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "tremor.runnerName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    app.kubernetes.io/component: runner
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      {{- include "tremor.runnerSelector" . | nindent 6 }}
+{{- end }}

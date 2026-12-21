@@ -1,0 +1,36 @@
+# The demo pod-delete experiment as the in-cluster runner sees it: applied to the
+# runner's namespace, probing the demo Service by its cluster DNS name.
+# apiVersion is filled in by the test from tremor.resources, so no owner is named here.
+kind: Experiment
+metadata:
+  name: demo-in-cluster
+  namespace: tremor-system
+spec:
+  description: Delete one of three demo pods from a run Job and check the service keeps answering.
+  hypothesis: >-
+    Deleting one demo pod does not interrupt the service, and the Deployment is
+    back at three ready pods within 90 seconds.
+  steadyState:
+    allowedHosts:
+      - demo.tremor-demo.svc.cluster.local
+    intervalSeconds: 2
+    probes:
+      - name: demo-responds
+        type: http
+        url: http://demo.tremor-demo.svc.cluster.local/
+        expectStatus: 200
+        timeoutSeconds: 2
+        toleratedFailures: 2
+  fault:
+    type: pod-delete
+    gracePeriodSeconds: 0
+  blastRadius:
+    namespace: tremor-demo
+    labelSelector: app=demo
+    maxPods: 1
+  abortConditions:
+    - probe: demo-responds
+      consecutiveFailures: 3
+  duration: 20s
+  restore:
+    timeoutSeconds: 90

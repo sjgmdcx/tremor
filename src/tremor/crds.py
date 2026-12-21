@@ -1,8 +1,9 @@
 """CustomResourceDefinitions for Experiment and ExperimentApproval.
 
 Generated from :mod:`tremor.resources` so the API group lives in one place.
-``tremor crds`` prints them and ``tremor crds --write deploy/crds`` refreshes the
-checked-in copies, which a test keeps current.
+``tremor crds`` prints them and ``make crds`` refreshes the checked-in copies in
+deploy/crds and in the Helm chart's files/crds, which tests keep current. The chart
+reads the API group from those files, so it never spells the group out itself.
 
 The Experiment schema checks only the top-level shape. Tremor validates the rest
 itself, with the same code ``tremor validate`` runs, and the runner reports any
@@ -171,7 +172,7 @@ def approval_crd() -> dict[str, Any]:
 
 
 def all_crds() -> dict[str, dict[str, Any]]:
-    """File name in deploy/crds to CRD."""
+    """File name in deploy/crds (and the chart's files/crds) to CRD."""
     return {
         f"{EXPERIMENT_PLURAL}.yaml": experiment_crd(),
         f"{APPROVAL_PLURAL}.yaml": approval_crd(),

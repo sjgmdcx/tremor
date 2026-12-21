@@ -44,8 +44,8 @@ from pydantic.alias_generators import to_camel
 
 #: The API group for Tremor's custom resources. Needs confirming before release.
 # UPDATE BEFORE REUSE: this group belongs to the sjgmdcx project. Anyone who runs, forks or
-# reuses Tremor must change it to a DNS name they control, then regenerate deploy/crds/
-# with `tremor crds --write deploy/crds` and update deploy/runner/rbac.yaml to match.
+# reuses Tremor must change it to a DNS name they control, then run `make crds`, which
+# regenerates deploy/crds/ and the Helm chart's copy. The chart reads the group from there.
 GROUP = "tremor.sjgmdcx.github.io"
 VERSION = "v1alpha1"
 API_VERSION = f"{GROUP}/{VERSION}"

@@ -1,0 +1,13 @@
+apiVersion: v2
+name: tremor
+description: >-
+  Tremor's in-cluster runner, its Experiment and ExperimentApproval CRDs, and
+  least-privilege RBAC with each fault type as a separate, opt-in role.
+type: application
+version: 0.1.0
+appVersion: "0.0.1"
+# ValidatingAdmissionPolicy is GA from 1.30.
+kubeVersion: ">=1.30.0-0"
+keywords:
+  - chaos-engineering
+  - chaos-as-code

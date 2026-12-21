@@ -154,7 +154,7 @@ tremor recover --context kind-tremor
 
 What it does not do yet:
 
-- **Nothing runs `tremor recover` for you.** The planned in-cluster runner will call it on start-up, and the Helm chart can add a CronJob. Until then, run it by hand or from CI after a run that did not finish.
+- **Nothing runs `tremor recover` for you.** The in-cluster runner calls it on start-up and every `recoverEverySeconds`. Outside the cluster, run it by hand or from CI after a run that did not finish.
 - **It does not wait for pods.** It undoes the changes and reports. It does not judge whether the blast radius recovered, because it has no experiment file.
 - **Clocks.** Staleness compares the heartbeat with the clock of the machine running recover. A clock more than `--stale-seconds` ahead could treat a live run as orphaned.
 - **Verification.** CI kills `tremor run` with SIGKILL mid-fault and then runs `tremor recover` for native pod delete, Chaos Mesh pod kill, cordon, drain and the kind control-plane stop. VM start and chaosd recovery are tested against fakes only, like the faults themselves. The process is killed, not a runner pod, because there is no in-cluster runner yet.
@@ -713,7 +713,7 @@ If the image grows past `image/budget.json`, the build fails. Raise the budget i
 
 ### Running it
 
-The image runs under Pod Security `restricted`. `examples/runner/pod.yaml` shows the security context it is built for, in the namespace from `examples/runner/namespace.yaml`, which enforces `restricted`: `runAsNonRoot`, no privilege escalation, all capabilities dropped, `RuntimeDefault` seccomp and a read-only root filesystem, with an `emptyDir` for reports. The Helm chart and the in-cluster runner come in later features. Locally, Podman works without a daemon:
+The image runs under Pod Security `restricted`. `examples/runner/pod.yaml` shows the security context it is built for, in the namespace from `examples/runner/namespace.yaml`, which enforces `restricted`: `runAsNonRoot`, no privilege escalation, all capabilities dropped, `RuntimeDefault` seccomp and a read-only root filesystem, with an `emptyDir` for reports. The Helm chart in `deploy/helm/tremor/` deploys the in-cluster runner with that security context. Locally, Podman works without a daemon:
 
 ```sh
 podman run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges \

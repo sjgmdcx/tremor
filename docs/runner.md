@@ -19,17 +19,18 @@ Each approval runs once. A new run needs a new approval.
 - One run per blast radius, enforced by a Lease. Node faults share one cluster-wide key.
 - `tremor recover` runs on start-up, so a fault left open by a killed pod is undone before new runs.
 - Replicas elect a leader with a Lease. Only the leader starts Jobs.
-- Job pods are checked statically against Pod Security `restricted` (non-root, no capabilities, RuntimeDefault seccomp, read-only root filesystem). A kind admission test is not in CI yet.
+- Job pods are checked statically against Pod Security `restricted` (non-root, no capabilities, RuntimeDefault seccomp, read-only root filesystem). CI also installs the chart on kind in a namespace enforcing `restricted` and runs one experiment there.
 
 ## Install
 
-Read `deploy/runner/` and replace the placeholders:
+Use the Helm chart in `deploy/helm/tremor/`. Its README explains the values a fork sets, the RBAC each fault type gets and the network policy defaults:
 
-    kubectl apply -f deploy/crds/
     kubectl create namespace tremor-system
-    kubectl apply -f deploy/runner/tremor-config.yaml -f deploy/runner/rbac.yaml -f deploy/runner/runner.yaml
+    kubectl label namespace tremor-system pod-security.kubernetes.io/enforce=restricted
+    helm upgrade --install tremor deploy/helm/tremor --namespace tremor-system \
+      -f config/helm-values.yaml --set-file config.toolConfig=config/tremor.yaml
 
-Helm chart: feature 24. Not included here.
+For plain manifests, run `helm template` with the same arguments. The CRDs alone are in `deploy/crds/`.
 
 ## Status fields
 
@@ -40,4 +41,4 @@ ExperimentApproval: `phase` (Pending, Stale, Waiting, Starting, Running, Complet
 
 - Control-plane faults and node faults run only where the tool config allows them. The runner does not change that.
 - The cluster is reached through the service account. Whether node faults on managed node groups are allowed is still an open decision.
-- kind tests of the real image in the cluster are not in CI yet.
+- CI runs the real image in kind for pod-delete only. Chaos Mesh and node faults from the runner are covered by the chart's rendering tests, not by a kind run.
