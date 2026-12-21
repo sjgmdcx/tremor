@@ -621,7 +621,7 @@ What this cannot guarantee: if the host running kind restarts mid-fault, the bac
 
 ## Tool config
 
-Tremor's own config is separate from experiment files. It belongs to whoever operates Tremor, not to whoever writes experiments. It lives at `$TREMOR_CONFIG` or `~/.config/tremor/config.yaml`. A missing file means nothing is allowed.
+Tremor's own config is separate from experiment files. It belongs to whoever operates Tremor, not to whoever writes experiments, and it holds every organisation setting. It lives at `$TREMOR_CONFIG` or `~/.config/tremor/config.yaml`. A missing file means nothing is allowed. A fork keeps it at `config/tremor.yaml`, copied from [`config/tremor.example.yaml`](config/tremor.example.yaml), and mounts it from a ConfigMap in a cluster. The [fork guide](docs/fork-guide.md) explains the layout and how to merge upstream without conflicts, and the [upgrade notes](docs/upgrade-notes.md) list what changed.
 
 ```yaml
 allowedContexts: [kind-tremor-nodes]   # exact names; node faults, control-plane faults, MCP run tool
@@ -640,9 +640,22 @@ chaosd:                                # host-stress only
 githubRuns:                            # GitHub-hosted runs from tremor mcp, off unless set
   repo: acme/chaos
   gate: label
+sinks:                                 # used by every tremor run unless a flag overrides them
+  webhook: {url: https://hooks.example.com/tremor, format: json}
+  komodor: {url: https://api.komodor.com/mgmt/v1/events}
+trackers:                              # default for track, status and verify; github or jira
+  github: {repo: acme/reliability}
+approvals:
+  approvers: [alice, bob]              # who tremor approve --by may name; empty means anyone
 ```
 
-Unknown keys and wildcards are rejected. Tremor refuses a config file that other users can write to, because anyone who can edit it can widen the allowlist. Keep it outside any path an agent can write to.
+Unknown keys and wildcards are rejected. Credentials never go in this file: each sink and tracker reads its credential from the same environment variable as its flag, so a `token:` key is an error. Tremor refuses a config file that other users can write to, because anyone who can edit it can widen the allowlist, unless it sits on a read-only mount such as a ConfigMap volume. Keep it outside any path an agent can write to.
+
+`tremor config check` validates the file offline. It reports every problem with its key, lists the credential variables the file needs and whether each is set (never the values), and exits 1 on an error. `--strict` also fails on warnings such as an unset variable, for checking the config where Tremor runs. `--json` prints the result for a pipeline.
+
+```sh
+uv run tremor config check config/tremor.yaml
+```
 
 To try node faults on kind:
 

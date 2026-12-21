@@ -82,16 +82,25 @@ from tremor.schema import (
 )
 from tremor.sink import SINK_SECRET_ENV, SinkError, build_event, deliver, validate_sink_url
 from tremor.toolconfig import (
+    CONFIG_ENV,
     ContextNotAllowedError,
     ControlPlaneNotAllowedError,
     ToolConfig,
     ToolConfigError,
     check_context_allowed,
     check_control_plane_allowed,
+    default_config_path,
     effective_allowlist,
     load_tool_config,
 )
-from tremor.tracker import GitHubTracker, Tracker, TrackerError, Transport, track_findings
+from tremor.tracker import (
+    TRACKER_TOKEN_ENV,
+    GitHubTracker,
+    Tracker,
+    TrackerError,
+    Transport,
+    track_findings,
+)
 
 EXIT_OK = 0
 EXIT_RUN_FAILED = 1
@@ -331,6 +340,34 @@ def _confirm(exp: Experiment, context: str | None, engine_name: str) -> bool:
     return input("Proceed? [y/N] ").strip().lower() in {"y", "yes"}
 
 
+def _sink_label(args: argparse.Namespace, flag: str) -> str:
+    """The flag, or the tool config key it came from, for messages."""
+    origin: dict[str, str] = getattr(args, "sink_origin", {})
+    return origin.get(flag, flag)
+
+
+def _apply_config_sinks(args: argparse.Namespace, config: ToolConfig) -> None:
+    """Fill each sink option the command line left unset from the tool config's sinks."""
+    sinks = config.sinks
+    origin: dict[str, str] = {}
+    if args.sink is None and sinks.webhook is not None:
+        args.sink = sinks.webhook.url
+        args.sink_format = sinks.webhook.format
+        origin["--sink"] = "sinks.webhook in the tool config"
+    if args.incident_io is None and sinks.incident_io is not None:
+        args.incident_io = sinks.incident_io.url
+        args.incident_io_page = args.incident_io_page or sinks.incident_io.page
+        origin["--incident-io"] = "sinks.incidentIo in the tool config"
+    if not args.pagerduty and sinks.pagerduty is not None:
+        args.pagerduty = True
+        args.pagerduty_trigger = args.pagerduty_trigger or sinks.pagerduty.trigger
+        origin["--pagerduty"] = "sinks.pagerduty in the tool config"
+    if args.komodor is None and sinks.komodor is not None:
+        args.komodor = sinks.komodor.url
+        origin["--komodor"] = "sinks.komodor in the tool config"
+    args.sink_origin = origin
+
+
 def _check_platforms(args: argparse.Namespace) -> str | None:
     """Return why the platform sink options cannot be used, or None if they can."""
     if args.incident_io_page and not args.incident_io:
@@ -345,13 +382,14 @@ def _check_platforms(args: argparse.Namespace) -> str | None:
     for flag, value, env in wanted:
         if not value:
             continue
+        label = _sink_label(args, flag)
         if isinstance(value, str):
             try:
                 validate_platform_url(value)
             except SinkError as exc:
-                return f"{flag}: {exc}"
+                return f"{label}: {exc}"
         if not os.environ.get(env):
-            return f"{flag} needs {env} to be set"
+            return f"{label} needs {env} to be set"
     return None
 
 
@@ -516,6 +554,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
     exp = _load(args.file)
     if exp is None:
         return EXIT_USAGE
+    tool_config = _tool_config_or_none()
+    if tool_config is None:
+        return EXIT_USAGE
+    if not args.no_config_sinks:
+        _apply_config_sinks(args, tool_config)
     secret = os.environ.get(SINK_SECRET_ENV)
     if args.sink:
         try:
@@ -524,7 +567,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
             print(f"sink: {exc}", file=sys.stderr)
             return EXIT_USAGE
         if not secret:
-            print(f"--sink needs {SINK_SECRET_ENV} to be set; nothing was run", file=sys.stderr)
+            print(
+                f"{_sink_label(args, '--sink')} needs {SINK_SECRET_ENV} to be set; nothing was run",
+                file=sys.stderr,
+            )
             return EXIT_USAGE
     platform_problem = _check_platforms(args)
     if platform_problem:
@@ -536,6 +582,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
             approved_by = require_approval(args.file, args.approvals_dir).approved_by
         except ApprovalError as exc:
             print(f"not approved: {exc}", file=sys.stderr)
+            return EXIT_USAGE
+        if not tool_config.approvals.allows(approved_by):
+            print(
+                f"not approved: {approved_by!r} is not in approvals.approvers in the tool "
+                f"config ({default_config_path()}); someone on that list must approve it",
+                file=sys.stderr,
+            )
             return EXIT_USAGE
     lifecycle_before = lifecycle_of(args.file, exp, args.approvals_dir, args.report_dir)
     context: str | None = args.context
@@ -747,7 +800,29 @@ def _cmd_schema(_: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _tool_config_or_none() -> ToolConfig | None:
+    """The tool config, or None after printing why it cannot be used."""
+    try:
+        return load_tool_config()
+    except ToolConfigError as exc:
+        print(
+            f"tool config: {exc}\nRun tremor config check to see every problem; nothing was done",
+            file=sys.stderr,
+        )
+        return None
+
+
 def _cmd_approve(args: argparse.Namespace) -> int:
+    tool_config = _tool_config_or_none()
+    if tool_config is None:
+        return EXIT_USAGE
+    if not tool_config.approvals.allows(args.by):
+        print(
+            f"{args.by!r} is not in approvals.approvers in the tool config "
+            f"({default_config_path()}); nothing was approved",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
     try:
         path = write_approval(args.file, args.approvals_dir, approved_by=args.by, note=args.note)
     except ApprovalError as exc:
@@ -787,9 +862,6 @@ def _cmd_findings(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-TRACKER_TOKEN_ENV = "GITHUB_TOKEN"  # noqa: S105 (env var name, not a secret)
-
-
 def _item_label(item_id: str) -> str:
     return f"#{item_id}" if item_id.isdigit() else item_id
 
@@ -827,7 +899,51 @@ def _build_tracker(args: argparse.Namespace) -> Tracker | None:
     return GitHubTracker(args.repo, token)
 
 
+def _apply_config_tracker(args: argparse.Namespace) -> bool:
+    """Fill the tracker from the tool config when no flag names one. False if none."""
+    if args.repo or args.jira_project:
+        return True
+    config = _tool_config_or_none()
+    if config is None:
+        return False
+    if config.trackers.github is not None:
+        args.repo = config.trackers.github.repo
+        return True
+    jira = config.trackers.jira
+    if jira is not None:
+        args.jira_site = jira.site
+        args.jira_project = jira.project
+        args.jira_issue_type = jira.issue_type
+        args.jira_fields = jira.fields_file
+        return True
+    print(
+        "no tracker: give --repo or --jira-project, or set trackers in the tool config "
+        f"({default_config_path()})",
+        file=sys.stderr,
+    )
+    return False
+
+
+def _repo_or_config(args: argparse.Namespace) -> str | None:
+    """--repo, else trackers.github.repo from the tool config, else None after saying why."""
+    if args.repo:
+        return str(args.repo)
+    config = _tool_config_or_none()
+    if config is None:
+        return None
+    if config.trackers.github is not None:
+        return config.trackers.github.repo
+    print(
+        "no repository: give --repo, or set trackers.github.repo in the tool config "
+        f"({default_config_path()})",
+        file=sys.stderr,
+    )
+    return None
+
+
 def _cmd_track(args: argparse.Namespace) -> int:
+    if not _apply_config_tracker(args):
+        return EXIT_USAGE
     path = Path(args.findings_dir) / FINDINGS_FILE
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -896,7 +1012,10 @@ def _cmd_status(args: argparse.Namespace) -> int:
     findings = _load_findings(args.findings_dir)
     if findings is None:
         return EXIT_USAGE
-    tracker = _reading_tracker(args.repo)
+    repo = _repo_or_config(args)
+    if repo is None:
+        return EXIT_USAGE
+    tracker = _reading_tracker(repo)
     if tracker is None:
         return EXIT_USAGE
     try:
@@ -941,7 +1060,10 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     findings = _load_findings(args.findings_dir)
     if record is None or findings is None:
         return EXIT_USAGE
-    tracker = _reading_tracker(args.repo)
+    repo = _repo_or_config(args)
+    if repo is None:
+        return EXIT_USAGE
+    tracker = _reading_tracker(repo)
     if tracker is None:
         return EXIT_USAGE
     try:
@@ -1195,6 +1317,19 @@ def _cmd_fis(args: argparse.Namespace) -> int:
     return EXIT_OK if outcome.result.verdict is Verdict.HELD else EXIT_RUN_FAILED
 
 
+def _cmd_config_check(args: argparse.Namespace) -> int:
+    from tremor.configcheck import check_config, render_text
+
+    report = check_config(args.path)
+    if args.json:
+        print(json.dumps(report.to_json(), indent=2))
+    else:
+        print(render_text(report))
+        if args.strict and report.valid and report.warnings:
+            print("--strict: warnings count as failures")
+    return EXIT_OK if report.passes(strict=args.strict) else EXIT_RUN_FAILED
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="tremor", description=__doc__)
     parser.add_argument("--version", action="version", version=f"tremor {__version__}")
@@ -1214,6 +1349,27 @@ def _parser() -> argparse.ArgumentParser:
         help="where past run records are read to find the lifecycle state (default: %(default)s)",
     )
     plan.set_defaults(func=_cmd_plan)
+
+    config = sub.add_parser("config", help="work with Tremor's tool config")
+    config_sub = config.add_subparsers(dest="config_command", required=True)
+    config_check = config_sub.add_parser(
+        "check",
+        help="validate the tool config offline: every problem with its key, and which "
+        "credential variables it needs",
+    )
+    config_check.add_argument(
+        "path",
+        nargs="?",
+        help=f"config file to check (default: ${CONFIG_ENV}, else ~/.config/tremor/config.yaml)",
+    )
+    config_check.add_argument("--json", action="store_true", help="print the result as JSON")
+    config_check.add_argument(
+        "--strict",
+        action="store_true",
+        help="fail on warnings too, such as an unset credential variable or a missing "
+        "certificate file. For checking the config where Tremor runs",
+    )
+    config_check.set_defaults(func=_cmd_config_check)
 
     schema = sub.add_parser("schema", help="print the JSON Schema of report.json")
     schema.set_defaults(func=_cmd_schema)
@@ -1240,8 +1396,11 @@ def _parser() -> argparse.ArgumentParser:
         "track", help="create proposed items for findings on GitHub or Jira Cloud"
     )
     track.add_argument("--findings-dir", default=DEFAULT_FINDINGS_DIR, help="default: %(default)s")
-    target = track.add_mutually_exclusive_group(required=True)
-    target.add_argument("--repo", help="owner/name of the GitHub repository for items")
+    target = track.add_mutually_exclusive_group()
+    target.add_argument(
+        "--repo",
+        help="owner/name of the GitHub repository for items (default: trackers in the tool config)",
+    )
     target.add_argument("--jira-project", metavar="KEY", help="Jira Cloud project key for items")
     track.add_argument(
         "--jira-site", metavar="URL", help="Jira Cloud site, such as https://example.atlassian.net"
@@ -1267,7 +1426,9 @@ def _parser() -> argparse.ArgumentParser:
 
     status = sub.add_parser("status", help="read back the board status of each finding's item")
     status.add_argument("--findings-dir", default=DEFAULT_FINDINGS_DIR, help="default: %(default)s")
-    status.add_argument("--repo", required=True, help="owner/name of the repository for items")
+    status.add_argument(
+        "--repo", help="owner/name of the repository for items (default: trackers.github.repo)"
+    )
     status.add_argument("--json", action="store_true", help="print the status record as JSON")
     status.set_defaults(func=_cmd_status)
 
@@ -1276,7 +1437,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     verify.add_argument("report", help="run directory, or its report.json")
     verify.add_argument("--findings-dir", default=DEFAULT_FINDINGS_DIR, help="default: %(default)s")
-    verify.add_argument("--repo", required=True, help="owner/name of the repository for items")
+    verify.add_argument(
+        "--repo", help="owner/name of the repository for items (default: trackers.github.repo)"
+    )
     verify.add_argument(
         "--dry-run",
         action="store_true",
@@ -1457,6 +1620,11 @@ def _parser() -> argparse.ArgumentParser:
         "--komodor",
         metavar="URL",
         help=f"send a Komodor custom event to this endpoint. Needs {KOMODOR_API_KEY_ENV}",
+    )
+    run.add_argument(
+        "--no-config-sinks",
+        action="store_true",
+        help="ignore the sinks in the tool config for this run; flags given here still apply",
     )
     run.add_argument(
         "--ledger-namespace",
