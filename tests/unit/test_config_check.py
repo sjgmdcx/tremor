@@ -254,3 +254,13 @@ def test_bad_api_group_in_env_is_an_error(tmp_path: Path) -> None:
 def test_bad_api_group_in_config_is_an_error_with_its_key(tmp_path: Path) -> None:
     report = check_config(_write(tmp_path / "tremor.yaml", "apiGroup: Tremor\n"), environ={})
     assert any(e.key == "apiGroup" and "lower-case" in e.message for e in report.errors)
+
+
+def test_owner_is_shown_and_checked(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = _write(tmp_path / "tremor.yaml", GOOD + "owner: acme\n")
+    assert cli.main(["config", "check", str(path)]) == 0
+    out = capsys.readouterr().out
+    assert "owner: acme (from owner)" in out
+    assert "API group: tremor.acme.github.io (from owner)" in out
+    report = check_config(path, environ={"TREMOR_OWNER": "ac_me"})
+    assert any(e.key == "$TREMOR_OWNER" for e in report.errors)
