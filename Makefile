@@ -5,7 +5,7 @@ CHAOS_MESH_VERSION ?= 2.8.10
 
 NODES_CLUSTER ?= tremor-nodes
 
-.PHONY: check kind-up demo-up chaos-mesh-up experiment experiment-chaos-mesh abort-demo e2e e2e-chaos-mesh kind-down \
+.PHONY: check psa-check kind-up demo-up chaos-mesh-up experiment experiment-chaos-mesh abort-demo e2e e2e-chaos-mesh kind-down \
 	kind-nodes-up nodes-demo-up e2e-nodes kind-nodes-down e2e-control-plane
 
 check:
@@ -53,6 +53,12 @@ e2e-chaos-mesh: demo-up chaos-mesh-up
 # control plane and restore them with docker exec. Needs docker on this host.
 e2e-control-plane: demo-up
 	TREMOR_KIND_CONTROL_PLANE=1 uv run pytest -m kind_control_plane -v
+
+# The example runner pod must be admitted by a namespace enforcing Pod Security
+# "restricted". A server-side dry run is enough: admission runs, nothing is pulled.
+psa-check:
+	kubectl --context kind-$(CLUSTER) apply -f examples/runner/namespace.yaml
+	kubectl --context kind-$(CLUSTER) apply -f examples/runner/pod.yaml --dry-run=server
 
 kind-down:
 	kind delete cluster --name $(CLUSTER)

@@ -1,0 +1,8 @@
+# A namespace that enforces Pod Security "restricted" for the runner.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tremor-runner
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
