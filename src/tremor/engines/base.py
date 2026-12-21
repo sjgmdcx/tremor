@@ -146,6 +146,21 @@ class RecordsUndo(Protocol):
         ...
 
 
+#: Raises when the run must stop. Never an EngineError, so an engine lets it through.
+StopCheck = Callable[[], None]
+
+
+@runtime_checkable
+class StopsEarly(Protocol):
+    """An engine whose injection can take a while and can be stopped part-way.
+
+    It calls the check between changes and while it waits. Restore must then cope
+    with a fault that was only partly injected.
+    """
+
+    def set_stop_check(self, check: StopCheck | None) -> None: ...
+
+
 def record_undo(recorder: UndoRecorder | None, action: UndoAction) -> None:
     """Record ``action`` before a change. Raises :class:`EngineError` if it was not recorded."""
     if recorder is None:
