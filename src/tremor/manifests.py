@@ -141,7 +141,7 @@ def crd_text(doc: dict[str, object]) -> str:
 
 
 def _experiment_files(root: Path, dirs: Sequence[Path]) -> list[Path]:
-    found = set()
+    found: set[Path] = set()
     for d in dirs:
         for pattern in ("*.yaml", "*.yml"):
             found.update(p.relative_to(root) for p in (root / d).rglob(pattern))
