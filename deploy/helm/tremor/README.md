@@ -103,12 +103,13 @@ Every fault ClusterRole is rendered whether or not it is used, so a cluster owne
 | `faults.nodeDrain.enabled` | `tremor-fault-node-drain` | ClusterRoleBinding | node-cordon plus create pod evictions |
 | `faults.nodeStop.enabled` | `tremor-fault-node-stop` | ClusterRoleBinding | get, list nodes and pods. The stop itself uses cloud credentials |
 | `faults.hostStress.enabled` | `tremor-fault-host-stress` | ClusterRoleBinding | get, list nodes and pods. The stress itself is a chaosd call |
+| `faults.runtimeOutage.enabled` | `tremor-fault-runtime-outage` | ClusterRoleBinding | get, list nodes and pods. The outage itself is a chaosd call |
 
 `kube-system`, `kube-public`, `kube-node-lease` and the release namespace are refused as fault namespaces. Control-plane faults cannot be enabled: they stop components through `docker exec` on a kind node, which no pod can do.
 
 `tremor recover` runs inside the runner, so two faults give the runner an undo right as well: `tremor-recover-chaos-mesh` (delete PodChaos, in the Chaos Mesh namespaces) and `tremor-recover-nodes` (get and patch nodes, to uncordon, when node-cordon or node-drain is on).
 
-Node faults also need `allowedContexts: [in-cluster]` in the tool config. For `node-stop`, give the Job account workload identity through `serviceAccounts.job.annotations` (EKS IRSA or Pod Identity, GKE Workload Identity, AKS Workload Identity). Recovering a stopped VM runs in the runner, so it needs the same identity on `serviceAccounts.runner.annotations`. `host-stress` needs chaosd on the nodes, which Talos does not allow.
+Node faults also need `allowedContexts: [in-cluster]` in the tool config. For `node-stop`, give the Job account workload identity through `serviceAccounts.job.annotations` (EKS IRSA or Pod Identity, GKE Workload Identity, AKS Workload Identity). Recovering a stopped VM runs in the runner, so it needs the same identity on `serviceAccounts.runner.annotations`. `host-stress` and `runtime-outage` need chaosd on the nodes, which Talos does not allow.
 
 ## Reports
 

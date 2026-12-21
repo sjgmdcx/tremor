@@ -15,10 +15,10 @@ the experiment. It lives at ``$TREMOR_CONFIG`` or ``~/.config/tremor/config.yaml
     controlPlaneFaults:                # off unless enabled here
       enabled: false
       maxDurationSeconds: 120          # 10 to 600
-    chaosd:                            # only needed for host-stress faults
+    chaosd:                            # for host-stress and runtime-outage faults
       port: 31768
       caFile: /etc/tremor/chaosd-ca.pem
-      certFile: /etc/tremor/client.pem # optional, for chaosd's mTLS mode
+      certFile: /etc/tremor/client.pem # for chaosd's mTLS mode; runtime-outage needs it
       keyFile: /etc/tremor/client-key.pem
       serverName: chaosd.chaos-mesh.org  # the default
     githubRuns:                        # only for GitHub-hosted runs from the MCP server

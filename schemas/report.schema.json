@@ -121,7 +121,8 @@
               "node-cordon": "#/$defs/NodeCordonFault",
               "node-drain": "#/$defs/NodeDrainFault",
               "node-stop": "#/$defs/NodeStopFault",
-              "pod-delete": "#/$defs/PodDeleteFault"
+              "pod-delete": "#/$defs/PodDeleteFault",
+              "runtime-outage": "#/$defs/RuntimeOutageFault"
             },
             "propertyName": "type"
           },
@@ -140,6 +141,9 @@
             },
             {
               "$ref": "#/$defs/HostStressFault"
+            },
+            {
+              "$ref": "#/$defs/RuntimeOutageFault"
             },
             {
               "$ref": "#/$defs/ControlPlaneStopFault"
@@ -812,6 +816,40 @@
       ],
       "title": "RunStatus",
       "type": "string"
+    },
+    "RuntimeOutageFault": {
+      "additionalProperties": false,
+      "description": "Stop or freeze the container runtime on the node's host, through chaosd.\n\nContainers that are already running keep running. The kubelet cannot start,\nstop or check any, so the node goes NotReady. The node brings the runtime back\nby itself even if Tremor cannot reach it.",
+      "properties": {
+        "type": {
+          "const": "runtime-outage",
+          "title": "Type",
+          "type": "string"
+        },
+        "runtime": {
+          "enum": [
+            "containerd",
+            "cri-o"
+          ],
+          "title": "Runtime",
+          "type": "string"
+        },
+        "mode": {
+          "default": "stop",
+          "enum": [
+            "stop",
+            "freeze"
+          ],
+          "title": "Mode",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "runtime"
+      ],
+      "title": "RuntimeOutageFault",
+      "type": "object"
     },
     "SinkDelivery": {
       "properties": {

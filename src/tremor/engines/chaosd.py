@@ -1,4 +1,4 @@
-"""A small client for chaosd's HTTPS attack API, used by the host-stress fault.
+"""A small client for chaosd's HTTPS attack API, used by host-stress and runtime-outage.
 
 chaosd runs on each host as ``chaosd server``. Without a certificate it serves
 the attack API over plain HTTP with no authentication, so Tremor refuses plain
@@ -7,13 +7,13 @@ verifying the server certificate against ``chaosd.caFile`` in the tool config.
 With ``certFile`` and ``keyFile`` set, Tremor presents a client certificate for
 chaosd's mTLS mode (``--CA``).
 
-Endpoints used: ``POST /api/attack/stress`` with a body carrying our own ``uid``
-(so the attack can be recovered even if the response is lost) and
-``DELETE /api/attack/{uid}`` to recover.
+Endpoints used: ``POST /api/attack/stress`` and ``POST /api/attack/user_defined``,
+with a body carrying our own ``uid`` (so the attack can be recovered even if the
+response is lost), and ``DELETE /api/attack/{uid}`` to recover.
 
-Verification status: written against the chaosd source in the project's fork
-(``pkg/server/httpserver``). It is tested against a fake connection only, not a
-running chaosd.
+Verification status: the command attacks used by runtime-outage run against chaosd
+1.7.0 in the ``kind-runtime`` CI job. Stress attacks are tested against a fake
+connection only.
 """
 
 from __future__ import annotations
@@ -36,9 +36,17 @@ class ChaosdNotFoundError(ChaosdError):
     """chaosd has no attack with this uid."""
 
 
+class ChaosdAttackFailedError(ChaosdError):
+    """chaosd recorded this attack as failed, so it will not run its recovery."""
+
+
 class ChaosdClient(Protocol):
     def create_stress(self, host: str, body: dict[str, Any]) -> str:
         """Create a stress attack and return its uid."""
+        ...
+
+    def create_command(self, host: str, body: dict[str, Any]) -> str:
+        """Create a user-defined command attack and return its uid."""
         ...
 
     def recover(self, host: str, uid: str) -> None:
@@ -98,6 +106,8 @@ class HttpsChaosdClient:
             raise ChaosdError(f"chaosd on {host} unreachable: {exc}") from exc
         if resp.status == 404:
             raise ChaosdNotFoundError(path)
+        if resp.status == 500 and b"can not recover error experiment" in raw:
+            raise ChaosdAttackFailedError(f"chaosd on {host}: the attack {path} failed")
         if resp.status != 200:
             raise ChaosdError(f"chaosd on {host} answered {resp.status}: {raw[:200]!r}")
         try:
@@ -106,7 +116,13 @@ class HttpsChaosdClient:
             raise ChaosdError(f"chaosd on {host} sent a non-JSON body") from exc
 
     def create_stress(self, host: str, body: dict[str, Any]) -> str:
-        data = self._request("POST", host, "/api/attack/stress", body)
+        return self._create(host, "stress", body)
+
+    def create_command(self, host: str, body: dict[str, Any]) -> str:
+        return self._create(host, "user_defined", body)
+
+    def _create(self, host: str, kind: str, body: dict[str, Any]) -> str:
+        data = self._request("POST", host, f"/api/attack/{kind}", body)
         uid = data.get("uid") if isinstance(data, dict) else None
         if uid != body.get("uid"):
             raise ChaosdError(f"chaosd on {host} returned uid {uid!r}, expected {body.get('uid')}")

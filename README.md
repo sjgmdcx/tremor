@@ -4,11 +4,11 @@
 
 > **Run Tremor only against clusters you own or are explicitly authorised to test.** It deletes real pods, drains real nodes and can stop real virtual machines.
 
-**Status: pre-alpha.** Pod delete, node cordon and drain, and the control-plane faults run end to end in CI on kind with Kubernetes 1.35, 1.36 and 1.37. VM stop, host stress and the integrations with outside services are tested against fakes only.
+**Status: pre-alpha.** Pod delete, node cordon and drain, and the control-plane faults run end to end in CI on kind with Kubernetes 1.35, 1.36 and 1.37. A containerd runtime outage runs end to end in CI on kind with Kubernetes 1.37. VM stop, host stress, CRI-O outages and the integrations with outside services are tested against fakes only.
 
 ## What Tremor is
 
-Tremor answers one question before a release: **does this service survive a given failure, and can I prove it?** The failure can be a lost pod, a drained node, a stopped virtual machine, a host under CPU or memory pressure, or a scheduler that is down.
+Tremor answers one question before a release: **does this service survive a given failure, and can I prove it?** The failure can be a lost pod, a drained node, a stopped virtual machine, a host under CPU or memory pressure, a container runtime that is down or hung, or a scheduler that is down.
 
 An experiment is a reviewable file in your repository, in the same spirit as infrastructure as code. It states:
 
@@ -29,6 +29,7 @@ Tremor then checks the system is healthy, injects the fault, watches the probes,
 | `node-drain` | Cordons nodes and evicts their pods | Tremor | On kind |
 | `node-stop` | Stops the VM behind a node (AWS EC2 only) | Tremor, through the EC2 API | Against a fake only |
 | `host-stress` | CPU or memory stress on a node's host | chaosd | Against a fake only |
+| `runtime-outage` | Stops or freezes containerd or CRI-O on a node | chaosd | containerd on kind. CRI-O not run |
 | `control-plane-stop` | Stops the scheduler or controller manager (kind only) | Tremor | On kind |
 
 Node faults are refused until an operator allows the cluster, and control-plane faults also have to be switched on. See [Node faults](#node-faults) and [Control-plane faults](#control-plane-faults). For any other fault, an external tool can inject while Tremor watches and judges. See [Observe mode](#observe-mode).
@@ -207,6 +208,7 @@ tremor recover --context kind-tremor
 | `node-cordon`, `node-drain` | Uncordons the node, but only if it still carries this run's `tremor/run-id` annotation. Evicted pods are not moved back |
 | `node-stop` (AWS) | Starts the instance if it is stopped. Needs AWS credentials where recover runs |
 | `host-stress` (chaosd) | Recovers the chaosd attack. Needs the `chaosd` section of the tool config |
+| `runtime-outage` (chaosd) | Recovers the chaosd attack, which starts the runtime and kubelet. The node's own timer does this too |
 | `control-plane-stop` (kind) | Moves the parked manifest back. Needs docker on the host that runs kind. The backstop timer still runs as well |
 
 What it does not do yet:
@@ -214,7 +216,7 @@ What it does not do yet:
 - **Nothing runs `tremor recover` for you.** The in-cluster runner calls it on start-up and every `recoverEverySeconds`. Outside the cluster, run it by hand or from CI after a run that did not finish.
 - **It does not wait for pods.** It undoes the changes and reports. It does not judge whether the blast radius recovered, because it has no experiment file.
 - **Clocks.** Staleness compares the heartbeat with the clock of the machine running recover. A clock more than `--stale-seconds` ahead could treat a live run as orphaned.
-- **Verification.** CI kills `tremor run` with SIGKILL mid-fault and then runs `tremor recover` for native pod delete, Chaos Mesh pod kill, cordon, drain and the kind control-plane stop. VM start and chaosd recovery are tested against fakes only, like the faults themselves. CI kills the process, not a runner pod, so recovery after a lost runner pod is not tested on a cluster.
+- **Verification.** CI kills `tremor run` with SIGKILL mid-fault and then runs `tremor recover` for native pod delete, Chaos Mesh pod kill, cordon, drain and the kind control-plane stop. A runtime outage is also killed this way, with chaosd stopped as well, to show the node restarts containerd alone. VM start and stress recovery are tested against fakes only, like the faults themselves. CI kills the process, not a runner pod, so recovery after a lost runner pod is not tested on a cluster.
 - **A lost cluster or a lost ledger.** If the cluster's API is gone, the ledger is gone with it. Deleting a ledger ConfigMap by hand removes the only record outside the run report.
 
 ## Run record
@@ -568,6 +570,7 @@ Node faults act on whole nodes rather than pods. They are the riskiest thing Tre
 | `node-drain` | Cordons, then evicts pods through the Eviction API, so PodDisruptionBudgets are respected. | Uncordon. Evicted pods are not moved back; their controllers have already rescheduled them. | End to end on kind |
 | `node-stop` | Stops the cloud VM behind each node (`provider: aws`, EC2 only). | Start the VM, wait for the node to be Ready. | Unit tests against a fake EC2 client. **Not verified against a real AWS account.** |
 | `host-stress` | CPU or memory stress on the host through chaosd's HTTPS API. | Recover the chaosd attack. | Unit tests against a fake chaosd. **Not verified against a running chaosd.** |
+| `runtime-outage` | Stops or freezes containerd or CRI-O on the host. See [Runtime outage](#runtime-outage). | A timer on the node, and Tremor's recover. | containerd end to end on kind. CRI-O by unit tests only. |
 
 ```yaml
 fault:
@@ -584,6 +587,38 @@ blastRadius:                   # the workload whose recovery is judged
 ```
 
 `host-stress` takes `stressor: cpu` with `workers` and `load` (percent), or `stressor: memory` with `workers` and `size` (such as `256MiB`). `node-stop` takes `provider: aws`. The full examples are in `examples/kind/nodes/`.
+
+### Runtime outage
+
+```yaml
+fault:
+  type: runtime-outage
+  runtime: containerd   # or cri-o; it must match what the node reports
+  mode: stop            # or freeze, for a runtime that hangs
+nodes:
+  names: [tremor-nodes-worker]
+duration: 90s           # at most 240s
+```
+
+Containers that are already running keep running. The kubelet cannot start, stop or check any, so the node goes NotReady and its pods drop out of Service endpoints.
+
+**How the runtime comes back.** Once the runtime is down, no pod on the node can be relied on to restore it. So the node arms its own systemd timer first, then stops the runtime. The timer starts the runtime and kubelet 30 seconds after the fault window ends, whether or not Tremor, chaosd, the network or the cluster are still there. If the timer cannot be armed, nothing is stopped. Tremor normally restores sooner, through chaosd, and disarms the timer. A node reboot also ends the outage, because the runtime unit starts at boot.
+
+It needs:
+
+- chaosd running as a service on the host, not in a container, with `--CA` so that only your client certificate is accepted. These commands run as root, so Tremor refuses without `certFile` and `keyFile`. It cannot tell whether chaosd was started with `--CA`, and without it chaosd lets anyone who can reach the port run commands.
+- A CA certificate with a key usage extension (`keyCertSign`). Python 3.13 verifies strictly and refuses one without it.
+- A node with systemd, bash, and `containerd.service` or `crio.service` plus `kubelet.service`. k3s and other distributions that embed the runtime are refused when the node checks its units.
+- The label `<API group>/chaos=allowed` on each node. The chart's admission policies cannot see this fault, because it makes no Kubernetes write, so the label is checked by Tremor itself.
+
+**Talos is not supported.** It has no systemd or shell, and its API can restart the kubelet and stop extension services but not the runtime (read from the Talos source, December 2026).
+
+Limits:
+
+- The 240 second cap keeps the outage under the 300 seconds after which Kubernetes by default evicts the pods of a NotReady node. Workloads with a shorter toleration are evicted sooner.
+- CRI-O's unit has a 60 second systemd watchdog, so a freeze longer than that is ended by systemd restarting CRI-O.
+- A node health agent that restarts a failed runtime will end the fault early.
+- A timer that fires and fails to start the runtime leaves the node down. `report.json` then names the manual step.
 
 ### Guard rails
 
@@ -615,6 +650,7 @@ What this cannot guarantee:
 
 - Cordon and drain run end to end on a two-worker kind cluster in CI, including the allowlist refusal, the last-ready-node refusal, the control-plane refusal and `tremor recover` after Tremor is killed with SIGKILL mid-fault.
 - `node-stop` follows the EC2 `DescribeInstances`, `StopInstances` and `StartInstances` APIs and the `aws:///<zone>/<instance-id>` providerID format. It has only been run against a fake EC2 client. GCP and Azure have no adapter yet.
+- `runtime-outage` runs end to end in CI (`kind-runtime`): a real chaosd 1.7.0 on a kind worker stops and freezes its containerd, and one test kills Tremor and chaosd and waits for the node's timer. It has not been run against CRI-O, a cloud node image or systemd outside a kind node.
 - `host-stress` follows the chaosd HTTP API as written in the chaosd source (`POST /api/attack/stress`, `DELETE /api/attack/{uid}`, a caller-supplied `uid`) and Chaos Mesh's documented HTTPS setup (port 31768, certificates issued for `chaosd.chaos-mesh.org`). The API paths and the `uid` field were read from the source, not from published API docs. It has only been run against a fake chaosd.
 
 ## Control-plane faults
@@ -688,10 +724,10 @@ nodeFaults:
 controlPlaneFaults:
   enabled: false                       # control-plane faults are refused unless true
   maxDurationSeconds: 120              # 10 to 600
-chaosd:                                # host-stress only
+chaosd:                                # host-stress and runtime-outage
   port: 31768
   caFile: /etc/tremor/chaosd-ca.pem
-  certFile: /etc/tremor/client.pem     # optional, for chaosd's mTLS mode
+  certFile: /etc/tremor/client.pem     # for chaosd's mTLS mode; runtime-outage needs it
   keyFile: /etc/tremor/client-key.pem
   serverName: chaosd.chaos-mesh.org    # the default
 githubRuns:                            # GitHub-hosted runs from tremor mcp, off unless set
@@ -728,6 +764,7 @@ chmod 600 ~/.config/tremor/config.yaml
 make nodes-demo-up
 uv run tremor run examples/kind/nodes/drain-worker.tremor.yaml --context kind-tremor-nodes --yes
 make e2e-nodes                           # the end-to-end tests
+make e2e-runtime                         # runtime outage; builds chaosd, needs Go
 ```
 
 ## Runner image
@@ -791,7 +828,7 @@ An engine is whatever injects the fault. For `pod-delete`, pick one per run with
 
 | Engine | Flag | What it does | Needs |
 | --- | --- | --- | --- |
-| Native | `--engine kubernetes` (default) | Deletes pods, and cordons and drains nodes, through the Kubernetes API. Uses the EC2 API for `node-stop`, chaosd for `host-stress` and docker for `control-plane-stop` | A kubeconfig, or a service account in a pod. AWS credentials, chaosd or docker for the faults that use them |
+| Native | `--engine kubernetes` (default) | Deletes pods, and cordons and drains nodes, through the Kubernetes API. Uses the EC2 API for `node-stop`, chaosd for `host-stress` and `runtime-outage`, and docker for `control-plane-stop` | A kubeconfig, or a service account in a pod. AWS credentials, chaosd or docker for the faults that use them |
 | Chaos Mesh | `--engine chaos-mesh` | Creates a `PodChaos` `pod-kill` object, waits for the controller to report it injected, and deletes it afterwards | [Chaos Mesh](https://chaos-mesh.org/) 2.8 already installed in the cluster |
 
 Chaos Mesh 2.8 lists Kubernetes 1.35 to 1.37 as supported, and CI installs it with helm on kind for each of those versions and runs the pod-kill experiment through it. Snapshots, dry-run target selection and the restore wait use the Kubernetes API for every engine, so the evidence is judged the same way whatever injected the fault.
@@ -846,7 +883,7 @@ Each test uses finding ids unique to that run, so earlier runs' issues do not in
 - Prometheus probes use instant queries that must return one series or a scalar.
 - Probes run in sequence, so a slow probe delays the others in the same round.
 - One cluster per run, no web console yet, no custom fault agents, and no network faults.
-- Node faults: only cordon and drain are tested against a real cluster. VM stop (AWS only) and chaosd host stress are tested against fakes. See [Node faults](#node-faults).
+- Node faults: cordon, drain and containerd outages are tested against a real cluster. VM stop (AWS only), chaosd host stress and CRI-O outages are tested against fakes. See [Node faults](#node-faults).
 - Control-plane faults run on kind only, and only stop the scheduler or controller manager. See [Control-plane faults](#control-plane-faults).
 - GitHub-hosted runs are tested against a fake GitHub API only. See [GitHub-hosted runs](#github-hosted-runs).
 

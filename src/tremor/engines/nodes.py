@@ -19,7 +19,9 @@ retries each undo until ``restore.timeoutSeconds``. Anything it could not undo i
 returned as a manual action that the report prints.
 
 Cordon and drain use the Kubernetes API only. VM stop goes through a
-:class:`~tremor.engines.cloud.VmAdapter` and host stress through chaosd.
+:class:`~tremor.engines.cloud.VmAdapter`; host stress and runtime outages through
+chaosd. A runtime outage also needs the node labelled ``<API group>/chaos=allowed``,
+because it makes no Kubernetes write that an admission policy could refuse.
 """
 
 from __future__ import annotations
@@ -34,6 +36,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from tremor.apigroup import api_group
+from tremor.engines import runtime
 from tremor.engines.base import (
     EngineError,
     Injection,
@@ -44,7 +48,11 @@ from tremor.engines.base import (
     UndoRecorder,
     record_undo,
 )
-from tremor.engines.chaosd import ChaosdClient, ChaosdNotFoundError
+from tremor.engines.chaosd import (
+    ChaosdAttackFailedError,
+    ChaosdClient,
+    ChaosdNotFoundError,
+)
 from tremor.engines.cloud import VmAdapter, VmRef
 from tremor.engines.kubernetes import DEFAULT_REQUEST_TIMEOUT, KubernetesEngine, _describe
 from tremor.schema import (
@@ -53,6 +61,7 @@ from tremor.schema import (
     NodeCordonFault,
     NodeDrainFault,
     NodeStopFault,
+    RuntimeOutageFault,
 )
 from tremor.toolconfig import ToolConfig
 
@@ -323,6 +332,7 @@ class NodeEngine:
         targets = self._check_targets(experiment)
         started = datetime.now(timezone.utc)
         details: dict[str, Any]
+        attacks: dict[str, str]
         if isinstance(fault, NodeCordonFault):
             details = {}
             if not dry_run:
@@ -350,9 +360,22 @@ class NodeEngine:
                 for name, ref in refs.items():
                     self._check_stop()
                     self._stop(name, ref)
+        elif isinstance(fault, RuntimeOutageFault):
+            hosts, client = self._plan_runtime(targets, fault)
+            attacks = {}
+            restart_after = experiment.duration_seconds + runtime.RESTART_MARGIN_SECONDS
+            details = {
+                "runtime": fault.runtime,
+                "mode": fault.mode,
+                "restartAfterSeconds": restart_after,
+                "attacks": attacks,
+            }
+            if not dry_run:
+                for name, host in hosts.items():
+                    attacks[name] = self._take_down(client, name, host, fault, restart_after)
         elif isinstance(fault, HostStressFault):
             hosts, client = self._plan_stress(targets)
-            attacks: dict[str, str] = {}
+            attacks = {}
             details = {"stressor": fault.stressor, "attacks": attacks}
             if not dry_run:
                 for name, host in hosts.items():
@@ -611,10 +634,15 @@ class NodeEngine:
         vm.start(ref)
 
     def _plan_stress(self, targets: dict[str, Any]) -> tuple[dict[str, str], ChaosdClient]:
+        return self._chaosd_hosts("host-stress", targets)
+
+    def _chaosd_hosts(
+        self, fault_type: str, targets: dict[str, Any]
+    ) -> tuple[dict[str, str], ChaosdClient]:
         if self._config.chaosd is None:
-            raise NodeGuardError("host-stress needs a chaosd section in Tremor's tool config")
+            raise NodeGuardError(f"{fault_type} needs a chaosd section in Tremor's tool config")
         if self._chaosd is None:
-            raise NodeGuardError("host-stress needs a chaosd client")
+            raise NodeGuardError(f"{fault_type} needs a chaosd client")
         hosts: dict[str, str] = {}
         for name, node in targets.items():
             address = _addresses(node).get("InternalIP")
@@ -658,6 +686,76 @@ class NodeEngine:
             return client.create_stress(host, body)
         except Exception as exc:
             raise EngineError(f"chaosd stress on node {name!r} failed: {exc}") from exc
+
+    def _plan_runtime(
+        self, targets: dict[str, Any], fault: RuntimeOutageFault
+    ) -> tuple[dict[str, str], ChaosdClient]:
+        config = self._config.chaosd
+        if config is not None and not (config.cert_file and config.key_file):
+            raise NodeGuardError(
+                "runtime-outage sends commands that chaosd runs as root, so it needs "
+                "chaosd.certFile and chaosd.keyFile, with chaosd started with --CA"
+            )
+        label = f"{api_group()}/chaos"
+        for name, node in targets.items():
+            info = node.status.node_info
+            if str(info.os_image).startswith("Talos"):
+                raise NodeGuardError(
+                    f"node {name!r} runs Talos, which has no systemd or shell and whose API "
+                    "cannot stop the runtime"
+                )
+            found = str(info.container_runtime_version)
+            if not found.startswith(f"{fault.runtime}://"):
+                raise NodeGuardError(
+                    f"node {name!r} runs {found!r}, not {fault.runtime} as the experiment says"
+                )
+            if _labels(node).get(label) != "allowed":
+                raise NodeGuardError(
+                    f"node {name!r} is not labelled {label}=allowed; label it to allow a "
+                    "runtime outage there"
+                )
+        return self._chaosd_hosts("runtime-outage", targets)
+
+    def _take_down(
+        self,
+        client: ChaosdClient,
+        name: str,
+        host: str,
+        fault: RuntimeOutageFault,
+        restart_after: int,
+    ) -> str:
+        uid = str(uuid.uuid4())
+        body = {
+            "uid": uid,
+            "attackCmd": runtime.attack_command(fault.runtime, fault.mode, uid, restart_after),
+            "recoverCmd": runtime.recover_command(fault.runtime, fault.mode, uid),
+        }
+        label = f"restart {fault.runtime} on node {name} (chaosd attack {uid})"
+        manual = f"{client.manual_recover(host, uid)}  # or {runtime.manual_start(fault.runtime)}"
+
+        def recover() -> None:
+            try:
+                client.recover(host, uid)
+            except (ChaosdNotFoundError, ChaosdAttackFailedError):
+                # Nothing for chaosd to undo. The node's timer covers a half-made change,
+                # and restore still waits for the node to be Ready.
+                return
+
+        record_undo(
+            self._recorder,
+            UndoAction(
+                kind="recover-chaosd",
+                label=label,
+                manual=manual,
+                params={"host": host, "uid": uid, "node": name, "runtime": fault.runtime},
+            ),
+        )
+        self._touched.add(name)
+        self._undo.append(_Undo(label=label, run=recover, manual=manual))
+        try:
+            return client.create_command(host, body)
+        except Exception as exc:
+            raise EngineError(f"runtime outage on node {name!r} failed: {exc}") from exc
 
     # --- halt and restore -----------------------------------------------------------
 
@@ -814,6 +912,10 @@ def chaosd_undoer(client: ChaosdClient) -> Undo:
             client.recover(host, uid)
         except ChaosdNotFoundError:
             return "already-undone", f"chaosd on {host} has no attack {uid}"
+        except ChaosdAttackFailedError:
+            if "runtime" not in action.params:
+                raise
+            return "already-undone", f"the attack {uid} failed on {host}; its timer covers it"
         return "undone", f"recovered chaosd attack {uid} on {host}"
 
     return undo

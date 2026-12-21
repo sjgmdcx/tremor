@@ -38,6 +38,7 @@ FAULT_ROLES = {
     "node-drain",
     "node-stop",
     "host-stress",
+    "runtime-outage",
 }
 
 
@@ -215,6 +216,7 @@ def test_no_wildcards_and_no_secrets_anywhere(tmp_path: Path) -> None:
             "nodeDrain": {"enabled": True},
             "nodeStop": {"enabled": True},
             "hostStress": {"enabled": True},
+            "runtimeOutage": {"enabled": True},
         }
     }
     docs = render(tmp_path, every)

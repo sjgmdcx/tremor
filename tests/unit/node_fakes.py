@@ -29,8 +29,11 @@ def make_node(
     taints: list[tuple[str, str]] | None = None,
     internal_ip: str = "",
     provider_id: str = "",
+    runtime_version: str = "containerd://2.1.0",
+    os_image: str = "Ubuntu 24.04 LTS",
+    labels: dict[str, str] | None = None,
 ) -> SimpleNamespace:
-    labels = {"kubernetes.io/hostname": name}
+    labels = {"kubernetes.io/hostname": name, **(labels or {})}
     if control_plane:
         labels["node-role.kubernetes.io/control-plane"] = ""
     addresses = [SimpleNamespace(type="Hostname", address=name)]
@@ -46,6 +49,7 @@ def make_node(
         status=SimpleNamespace(
             conditions=[SimpleNamespace(type="Ready", status="True" if ready else "False")],
             addresses=addresses,
+            node_info=SimpleNamespace(container_runtime_version=runtime_version, os_image=os_image),
         ),
     )
 
@@ -225,6 +229,11 @@ class FakeChaosd:
     #: Number of recover calls that fail before recovers succeed. -1 fails forever.
     recover_failures: int = 0
     recover_not_found: bool = False
+    #: chaosd recorded the create as failed, so it refuses to recover it.
+    recover_attack_failed: bool = False
+
+    def create_command(self, host: str, body: dict[str, Any]) -> str:
+        return self.create_stress(host, body)
 
     def create_stress(self, host: str, body: dict[str, Any]) -> str:
         if self.fail_create:
@@ -233,12 +242,14 @@ class FakeChaosd:
         return str(body["uid"])
 
     def recover(self, host: str, uid: str) -> None:
-        from tremor.engines.chaosd import ChaosdNotFoundError
+        from tremor.engines.chaosd import ChaosdAttackFailedError, ChaosdNotFoundError
 
         if self.recover_failures != 0:
             if self.recover_failures > 0:
                 self.recover_failures -= 1
             raise RuntimeError("connection refused")
+        if self.recover_attack_failed:
+            raise ChaosdAttackFailedError(uid)
         if self.recover_not_found:
             raise ChaosdNotFoundError(uid)
         self.recovered.append((host, uid))

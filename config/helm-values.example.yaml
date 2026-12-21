@@ -42,6 +42,8 @@ faults:
     enabled: false
   hostStress:
     enabled: false
+  runtimeOutage:
+    enabled: false
 
 networkPolicy:
   job:

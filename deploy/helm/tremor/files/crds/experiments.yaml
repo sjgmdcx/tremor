@@ -85,6 +85,7 @@ spec:
                     - node-drain
                     - node-stop
                     - host-stress
+                    - runtime-outage
                     - control-plane-stop
               blastRadius:
                 type: object

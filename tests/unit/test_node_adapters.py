@@ -9,7 +9,12 @@ from typing import Any
 import pytest
 
 from tremor.engines.base import EngineError
-from tremor.engines.chaosd import ChaosdError, ChaosdNotFoundError, HttpsChaosdClient
+from tremor.engines.chaosd import (
+    ChaosdAttackFailedError,
+    ChaosdError,
+    ChaosdNotFoundError,
+    HttpsChaosdClient,
+)
 from tremor.engines.cloud import AwsEc2Adapter, VmRef, parse_aws_provider_id
 from tremor.toolconfig import ChaosdConfig
 
@@ -160,6 +165,20 @@ def test_chaosd_create_posts_to_the_stress_endpoint() -> None:
     method, path, body = conn.requests[0]
     assert (method, path) == ("POST", "/api/attack/stress")
     assert json.loads(body)["action"] == "cpu"
+
+
+def test_chaosd_commands_post_to_the_user_defined_endpoint() -> None:
+    conn = FakeConnection()
+    body = {"uid": "u-1", "attackCmd": "a", "recoverCmd": "b"}
+    assert _client(conn, []).create_command("10.0.0.11", body) == "u-1"
+    assert conn.requests[0][:2] == ("POST", "/api/attack/user_defined")
+
+
+def test_chaosd_recovering_a_failed_attack_is_told_apart() -> None:
+    # The message a running chaosd 1.7 sends.
+    body = b'{"message": "error.api.internal_server_error: can not recover error experiment"}'
+    with pytest.raises(ChaosdAttackFailedError):
+        _client(FakeConnection(status=500, body=body), []).recover("10.0.0.11", "u-1")
 
 
 def test_chaosd_create_rejects_a_different_uid() -> None:
