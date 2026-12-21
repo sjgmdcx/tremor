@@ -129,3 +129,48 @@ def test_cli_check_fails_when_stale_and_write_fixes_it(
     assert "deploy/runner/rbac.yaml" in capsys.readouterr().out
     assert main(["manifests", "--root", str(root)]) == 0
     assert main(["manifests", "--root", str(root), "--check"]) == 0
+
+
+def test_fork_output_goes_to_a_fork_owned_directory(tmp_path: Path) -> None:
+    """A fork never rewrites upstream paths, so merging upstream stays conflict-free."""
+    root = _copy_repo(tmp_path)
+    experiments = root / "experiments"
+    experiments.mkdir()
+    example = (root / "examples/kind/demo-pod-delete.tremor.yaml").read_text(encoding="utf-8")
+    (experiments / "checkout.yaml").write_text(example, encoding="utf-8")
+    (experiments / "notes.yaml").write_text("just: data\n", encoding="utf-8")
+    upstream_before = {rel: (root / rel).read_bytes() for rel in manifests.generated_paths(root)}
+
+    changed = manifests.write(
+        root, "chaos.acme.example", out=Path("config/deploy"), experiments=[Path("experiments")]
+    )
+
+    assert {str(p) for p in changed} == {
+        "config/deploy/crds/experiments.yaml",
+        "config/deploy/crds/experimentapprovals.yaml",
+        "config/deploy/runner/rbac.yaml",
+        "experiments/checkout.yaml",
+    }
+    assert {rel: (root / rel).read_bytes() for rel in upstream_before} == upstream_before
+    moved = yaml.safe_load((experiments / "checkout.yaml").read_text(encoding="utf-8"))
+    assert moved["apiVersion"] == "chaos.acme.example/v1alpha1"
+    assert (experiments / "notes.yaml").read_text(encoding="utf-8") == "just: data\n"
+    assert (
+        manifests.stale_files(
+            root, "chaos.acme.example", out=Path("config/deploy"), experiments=[Path("experiments")]
+        )
+        == []
+    )
+
+
+def test_cli_fork_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _copy_repo(tmp_path)
+    monkeypatch.setenv("TREMOR_API_GROUP", "chaos.acme.example")
+    from tremor.apigroup import reset_cache
+
+    reset_cache()
+    args = ["manifests", "--root", str(root), "--out", "config/deploy"]
+    assert main([*args, "--check"]) == 1
+    assert main(args) == 0
+    assert main([*args, "--check"]) == 0
+    assert (root / "config/deploy/runner/rbac.yaml").exists()
