@@ -80,7 +80,11 @@ def _certificates(out: Path) -> None:
 
     new_key = ("req", "-newkey", "rsa:2048", "-nodes")
     ca, ca_key = str(out / "ca.pem"), str(out / "ca.key")
-    openssl(*new_key, "-x509", "-days", "1", "-subj", "/CN=ca", "-keyout", ca_key, "-out", ca)
+    # Python 3.13 verifies strictly and refuses a CA without a key usage extension.
+    openssl(
+        *new_key, "-x509", "-days", "1", "-subj", "/CN=ca", "-keyout", ca_key, "-out", ca,
+        "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+    )  # fmt: skip
     for name, usage in (("server", "serverAuth"), ("client", "clientAuth")):
         key, csr, ext = (str(out / f"{name}.{suffix}") for suffix in ("key", "csr", "ext"))
         Path(ext).write_text(

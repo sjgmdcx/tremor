@@ -580,6 +580,7 @@ Containers that are already running keep running. The kubelet cannot start, stop
 It needs:
 
 - chaosd running as a service on the host, not in a container, with `--CA` so that only your client certificate is accepted. These commands run as root, so Tremor refuses without `certFile` and `keyFile`. It cannot tell whether chaosd was started with `--CA`, and without it chaosd lets anyone who can reach the port run commands.
+- A CA certificate with a key usage extension (`keyCertSign`). Python 3.13 verifies strictly and refuses one without it.
 - A node with systemd, bash, and `containerd.service` or `crio.service` plus `kubelet.service`. k3s and other distributions that embed the runtime are refused when the node checks its units.
 - The label `<API group>/chaos=allowed` on each node. The chart's admission policies cannot see this fault, because it makes no Kubernetes write, so the label is checked by Tremor itself.
 
