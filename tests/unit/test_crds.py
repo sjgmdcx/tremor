@@ -1,0 +1,88 @@
+"""The CRD manifests are generated from tremor.resources and kept in deploy/crds."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from tremor import crds
+from tremor.cli import main
+from tremor.resources import API_VERSION, GROUP, VERSION
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _version(crd: dict[str, Any]) -> dict[str, Any]:
+    (version,) = crd["spec"]["versions"]
+    assert isinstance(version, dict)
+    return version
+
+
+def test_experiment_crd_uses_the_group() -> None:
+    crd = crds.experiment_crd()
+    assert crd["apiVersion"] == "apiextensions.k8s.io/v1"
+    assert crd["metadata"]["name"] == f"experiments.{GROUP}"
+    assert crd["spec"]["group"] == GROUP
+    assert crd["spec"]["scope"] == "Namespaced"
+    assert crd["spec"]["names"]["kind"] == "Experiment"
+    version = _version(crd)
+    assert version["name"] == VERSION
+    assert version["served"] is True
+    assert version["storage"] is True
+    assert version["subresources"] == {"status": {}}
+
+
+def test_experiment_crd_requires_the_core_fields() -> None:
+    spec = _version(crds.experiment_crd())["schema"]["openAPIV3Schema"]["properties"]["spec"]
+    assert set(spec["required"]) == {"hypothesis", "fault", "blastRadius", "duration"}
+    assert spec["properties"]["duration"]["x-kubernetes-int-or-string"] is True
+    fault_types = spec["properties"]["fault"]["properties"]["type"]["enum"]
+    assert "pod-delete" in fault_types
+    assert "control-plane-stop" in fault_types
+    # Tremor validates the rest itself and reports problems in status.
+    assert spec["x-kubernetes-preserve-unknown-fields"] is True
+
+
+def test_experiment_crd_limits_the_name_to_a_dns_label() -> None:
+    root = _version(crds.experiment_crd())["schema"]["openAPIV3Schema"]
+    rules = [v["rule"] for v in root["x-kubernetes-validations"]]
+    assert any("size() <= 63" in rule for rule in rules)
+
+
+def test_approval_crd_is_immutable_and_structured() -> None:
+    crd = crds.approval_crd()
+    assert crd["metadata"]["name"] == f"experimentapprovals.{GROUP}"
+    spec = _version(crd)["schema"]["openAPIV3Schema"]["properties"]["spec"]
+    assert set(spec["required"]) == {"experiment", "specHash", "approvedBy"}
+    assert spec["properties"]["specHash"]["pattern"] == "^sha256:[0-9a-f]{64}$"
+    assert {
+        "rule": "self == oldSelf",
+        "message": "approvals cannot be changed; create a new one",
+    } in spec["x-kubernetes-validations"]
+
+
+def test_checked_in_crds_are_current() -> None:
+    for filename, crd in crds.all_crds().items():
+        path = ROOT / "deploy" / "crds" / filename
+        assert path.exists(), f"missing {path}; run: uv run tremor crds --write deploy/crds"
+        on_disk = yaml.safe_load(path.read_text(encoding="utf-8"))
+        assert on_disk == crd, f"{path} is stale; run: uv run tremor crds --write deploy/crds"
+
+
+def test_cli_prints_the_crds(capsys: Any) -> None:
+    assert main(["crds"]) == 0
+    docs = list(yaml.safe_load_all(capsys.readouterr().out))
+    assert [d["spec"]["names"]["kind"] for d in docs] == ["Experiment", "ExperimentApproval"]
+
+
+def test_cli_writes_the_crds(tmp_path: Path) -> None:
+    assert main(["crds", "--write", str(tmp_path)]) == 0
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(crds.all_crds())
+
+
+def test_example_manifests_use_the_current_api_version() -> None:
+    for path in (ROOT / "examples").rglob("*.tremor.yaml"):
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        assert doc["apiVersion"] == API_VERSION, f"{path} still uses the old format"

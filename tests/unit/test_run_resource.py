@@ -1,0 +1,224 @@
+"""tremor run-resource: what a run Job does, checking its approval again first."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from tremor import cli, run_resource
+from tremor.kube import IN_CLUSTER
+from tremor.lease import lease_name, try_acquire
+from tremor.resources import approval_manifest, to_manifest
+
+from .fakes import FakeClock, FakeEngine, FakeProber
+from .runner_fakes import FakeCluster
+
+NS = "tremor-system"
+JOB = "tremor-demo-survives-pod-loss-0123456789"
+
+
+@pytest.fixture
+def manifest(valid_yaml: str) -> dict[str, Any]:
+    return to_manifest(yaml.safe_load(valid_yaml), namespace=NS)
+
+
+@pytest.fixture
+def cluster(manifest: dict[str, Any]) -> FakeCluster:
+    c = FakeCluster()
+    c.add_experiment(manifest)
+    approval = approval_manifest(manifest, approval_name="run-1", approved_by="alice", namespace=NS)
+    approval["status"] = {"phase": "Starting", "job": JOB}
+    c.add_approval(approval)
+    return c
+
+
+@pytest.fixture
+def engine(cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
+    seen: dict[str, Any] = {"engine": FakeEngine(), "contexts": []}
+
+    def build_engine(context: str | None, name: str = "kubernetes") -> object:
+        seen["contexts"].append(context)
+        seen["engine_name"] = name
+        return seen["engine"]
+
+    clock = FakeClock()
+    monkeypatch.setattr(cli, "_sleep", clock.sleep)
+    monkeypatch.setattr(cli, "_clock", clock)
+    monkeypatch.setattr(cli, "build_engine", build_engine)
+    monkeypatch.setattr(cli, "build_prober", lambda: FakeProber())
+    from tremor.ledger import Ledger
+
+    from .ledger_fakes import MemoryStore
+
+    monkeypatch.setattr(
+        cli,
+        "_ledger_preflight",
+        lambda context, namespace, config: Ledger(MemoryStore(), heartbeat_seconds=1),
+    )
+    monkeypatch.setattr(run_resource, "build_cluster_api", lambda: (cluster, cluster.leases))
+    monkeypatch.setattr(run_resource, "DEFAULT_REPORT_DIR", str(tmp_path / "reports"))
+    return seen
+
+
+def _run(tmp_path: Path, *extra: str) -> tuple[int, dict[str, Any]]:
+    log = tmp_path / "termination-log"
+    code = cli.main(
+        [
+            "run-resource",
+            "demo-survives-pod-loss",
+            "--approval",
+            "run-1",
+            "--job-name",
+            JOB,
+            "--namespace",
+            NS,
+            "--termination-log",
+            str(log),
+            *extra,
+        ]
+    )
+    return code, json.loads(log.read_text(encoding="utf-8"))
+
+
+def test_approved_run_happens_in_cluster(
+    cluster: FakeCluster, engine: dict[str, Any], tmp_path: Path
+) -> None:
+    code, summary = _run(tmp_path)
+    assert code == 0
+    assert summary["verdict"] == "held"
+    assert summary["status"] == "completed"
+    assert summary["runId"]
+    assert engine["contexts"] == [IN_CLUSTER]
+    assert "inject(dry_run=False)" in engine["engine"].calls
+    report = json.loads(Path(summary["reportJson"]).read_text(encoding="utf-8"))
+    assert report["approvedBy"] == "alice"
+    assert report["fileHash"] == cluster.approvals["run-1"]["spec"]["specHash"]
+    assert report["context"] == IN_CLUSTER
+
+
+def test_termination_message_fits_the_kubelet_limit(
+    cluster: FakeCluster, engine: dict[str, Any], tmp_path: Path
+) -> None:
+    _run(tmp_path)
+    assert len((tmp_path / "termination-log").read_bytes()) <= 4096
+
+
+def test_blast_radius_lease_is_released_after_the_run(
+    cluster: FakeCluster, engine: dict[str, Any], tmp_path: Path
+) -> None:
+    _run(tmp_path)
+    assert cluster.leases.objects == {}
+
+
+def test_held_blast_radius_is_refused(
+    cluster: FakeCluster, engine: dict[str, Any], tmp_path: Path
+) -> None:
+    try_acquire(
+        cluster.leases,
+        NS,
+        lease_name("namespace/tremor-demo"),
+        holder="someone-else",
+        duration_seconds=600,
+        now=datetime.now(timezone.utc),
+    )
+    code, summary = _run(tmp_path)
+    assert code == 2
+    assert "someone-else" in summary["refused"]
+    assert not any(c.startswith("inject") for c in engine["engine"].calls)
+
+
+def _refused(tmp_path: Path, engine: dict[str, Any], expect: str) -> None:
+    code, summary = _run(tmp_path)
+    assert code == 2
+    assert expect in summary["refused"]
+    assert not any(c.startswith("inject") for c in engine["engine"].calls)
+
+
+def test_changed_spec_is_refused(
+    cluster: FakeCluster, engine: dict[str, Any], tmp_path: Path
+) -> None:
+    cluster.experiments["demo-survives-pod-loss"]["spec"]["duration"] = "45s"
+    _refused(tmp_path, engine, "changed since it was approved")
+
+
+def test_approval_for_another_job_is_refused(
+    cluster: FakeCluster, engine: dict[str, Any], tmp_path: Path
+) -> None:
+    cluster.approvals["run-1"]["status"]["job"] = "tremor-someone-else"
+    _refused(tmp_path, engine, "was not started for this approval")
+
+
+def test_approval_for_another_experiment_is_refused(
+    cluster: FakeCluster, engine: dict[str, Any], tmp_path: Path
+) -> None:
+    cluster.approvals["run-1"]["spec"]["experiment"] = "other"
+    _refused(tmp_path, engine, "approves 'other'")
+
+
+def test_missing_approval_is_refused(
+    cluster: FakeCluster, engine: dict[str, Any], tmp_path: Path
+) -> None:
+    del cluster.approvals["run-1"]
+    _refused(tmp_path, engine, "no ExperimentApproval")
+
+
+def test_missing_experiment_is_refused(
+    cluster: FakeCluster, engine: dict[str, Any], tmp_path: Path
+) -> None:
+    del cluster.experiments["demo-survives-pod-loss"]
+    _refused(tmp_path, engine, "no Experiment")
+
+
+def test_invalid_experiment_is_refused(
+    cluster: FakeCluster, engine: dict[str, Any], tmp_path: Path
+) -> None:
+    cluster.experiments["demo-survives-pod-loss"]["spec"]["blastRadius"]["maxPods"] = 99
+    _refused(tmp_path, engine, "invalid")
+
+
+def test_approver_off_the_list_is_refused(
+    cluster: FakeCluster,
+    engine: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text("approvals:\n  approvers: [bob]\n", encoding="utf-8")
+    config.chmod(0o600)
+    monkeypatch.setenv("TREMOR_CONFIG", str(config))
+    _refused(tmp_path, engine, "approvers")
+
+
+def test_engine_comes_from_the_tool_config(
+    cluster: FakeCluster,
+    engine: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text("runner:\n  engine: chaos-mesh\n", encoding="utf-8")
+    config.chmod(0o600)
+    monkeypatch.setenv("TREMOR_CONFIG", str(config))
+    code, _ = _run(tmp_path)
+    assert code == 0
+    assert engine["engine_name"] == "chaos-mesh"
+
+
+def test_refuted_run_still_reports_a_verdict(
+    cluster: FakeCluster,
+    engine: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        cli, "build_prober", lambda: FakeProber(script={"demo-responds": [False, False, False]})
+    )
+    code, summary = _run(tmp_path)
+    assert code == 1
+    assert summary["verdict"] in {"refuted", "inconclusive"}
+    assert "refused" not in summary

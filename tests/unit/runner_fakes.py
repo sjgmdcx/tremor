@@ -1,0 +1,130 @@
+"""In-memory stand-ins for the Kubernetes calls the runner and its Jobs make."""
+
+from __future__ import annotations
+
+import copy
+import itertools
+from typing import Any
+
+from tremor.lease import LeaseConflictError
+
+
+class FakeLeases:
+    def __init__(self, *, conflict_next: bool = False) -> None:
+        self.objects: dict[str, dict[str, Any]] = {}
+        self._rv = itertools.count(1)
+        self.conflict_next = conflict_next
+
+    def read(self, namespace: str, name: str) -> dict[str, Any] | None:
+        obj = self.objects.get(f"{namespace}/{name}")
+        return copy.deepcopy(obj) if obj else None
+
+    def create(self, namespace: str, body: dict[str, Any]) -> None:
+        key = f"{namespace}/{body['metadata']['name']}"
+        if self.conflict_next or key in self.objects:
+            self.conflict_next = False
+            raise LeaseConflictError("exists")
+        stored = copy.deepcopy(body)
+        stored["metadata"]["resourceVersion"] = str(next(self._rv))
+        self.objects[key] = stored
+
+    def replace(self, namespace: str, name: str, body: dict[str, Any]) -> None:
+        key = f"{namespace}/{name}"
+        current = self.objects.get(key)
+        if current is None or current["metadata"]["resourceVersion"] != body["metadata"].get(
+            "resourceVersion"
+        ):
+            raise LeaseConflictError("stale")
+        stored = copy.deepcopy(body)
+        stored["metadata"]["resourceVersion"] = str(next(self._rv))
+        self.objects[key] = stored
+
+    def delete(self, namespace: str, name: str, resource_version: str) -> None:
+        key = f"{namespace}/{name}"
+        current = self.objects.get(key)
+        if current is None:
+            return
+        if current["metadata"]["resourceVersion"] != resource_version:
+            raise LeaseConflictError("stale")
+        del self.objects[key]
+
+
+class FakeCluster:
+    """Experiments, approvals, Jobs and their pods' termination messages."""
+
+    def __init__(self) -> None:
+        self.experiments: dict[str, dict[str, Any]] = {}
+        self.approvals: dict[str, dict[str, Any]] = {}
+        self.jobs: dict[str, dict[str, Any]] = {}
+        self.messages: dict[str, str] = {}
+        self.leases = FakeLeases()
+        self.status_writes: list[tuple[str, str]] = []
+        self.fail_create_job = False
+        self._uid = itertools.count(1)
+
+    # --- set-up helpers ---------------------------------------------------------
+
+    def add_experiment(
+        self, manifest: dict[str, Any], created: str = "2026-12-21T10:00:00Z"
+    ) -> None:
+        obj = copy.deepcopy(manifest)
+        obj.setdefault("metadata", {})
+        obj["metadata"].setdefault("uid", f"uid-exp-{next(self._uid)}")
+        obj["metadata"].setdefault("creationTimestamp", created)
+        self.experiments[obj["metadata"]["name"]] = obj
+
+    def add_approval(self, manifest: dict[str, Any], created: str = "2026-12-21T11:00:00Z") -> None:
+        obj = copy.deepcopy(manifest)
+        obj["metadata"].setdefault("uid", f"uid-apr-{next(self._uid)}")
+        obj["metadata"].setdefault("creationTimestamp", created)
+        self.approvals[obj["metadata"]["name"]] = obj
+
+    def finish_job(self, name: str, *, succeeded: bool, message: str | None = None) -> None:
+        job = self.jobs[name]
+        job["status"] = {"succeeded": 1} if succeeded else {"failed": 1}
+        if message is not None:
+            self.messages[name] = message
+
+    def start_job(self, name: str) -> None:
+        self.jobs[name]["status"] = {"active": 1}
+
+    # --- ClusterApi ---------------------------------------------------------------
+
+    def list_experiments(self, namespace: str) -> list[dict[str, Any]]:
+        return [copy.deepcopy(o) for o in self.experiments.values()]
+
+    def get_experiment(self, namespace: str, name: str) -> dict[str, Any] | None:
+        obj = self.experiments.get(name)
+        return copy.deepcopy(obj) if obj else None
+
+    def list_approvals(self, namespace: str) -> list[dict[str, Any]]:
+        return [copy.deepcopy(o) for o in self.approvals.values()]
+
+    def get_approval(self, namespace: str, name: str) -> dict[str, Any] | None:
+        obj = self.approvals.get(name)
+        return copy.deepcopy(obj) if obj else None
+
+    def list_jobs(self, namespace: str) -> list[dict[str, Any]]:
+        return [copy.deepcopy(o) for o in self.jobs.values()]
+
+    def create_job(self, namespace: str, body: dict[str, Any]) -> bool:
+        if self.fail_create_job:
+            raise RuntimeError("API server unavailable")
+        name = body["metadata"]["name"]
+        if name in self.jobs:
+            return False
+        stored = copy.deepcopy(body)
+        stored["status"] = {}
+        self.jobs[name] = stored
+        return True
+
+    def job_message(self, namespace: str, job_name: str) -> str | None:
+        return self.messages.get(job_name)
+
+    def patch_experiment_status(self, namespace: str, name: str, status: dict[str, Any]) -> None:
+        self.status_writes.append(("experiment", name))
+        self.experiments[name]["status"] = copy.deepcopy(status)
+
+    def patch_approval_status(self, namespace: str, name: str, status: dict[str, Any]) -> None:
+        self.status_writes.append(("approval", name))
+        self.approvals[name]["status"] = copy.deepcopy(status)

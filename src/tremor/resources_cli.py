@@ -1,0 +1,137 @@
+"""``tremor convert``, ``tremor crds`` and ``tremor approve --as-resource``."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import ValidationError
+
+from tremor import crds
+from tremor.resources import (
+    LEGACY_API_VERSION,
+    ResourceError,
+    approval_manifest,
+    document_format,
+    spec_hash,
+    to_manifest,
+)
+from tremor.schema import ExperimentLoadError, experiment_from_document
+
+EXIT_OK = 0
+EXIT_USAGE = 2
+
+
+def _dump(doc: dict[str, Any]) -> str:
+    return str(yaml.safe_dump(doc, sort_keys=False, allow_unicode=True))
+
+
+def _read_document(path: str) -> dict[str, Any] | None:
+    try:
+        data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        print(f"{path}: cannot read: {exc}", file=sys.stderr)
+        return None
+    if not isinstance(data, dict):
+        print(f"{path}: invalid experiment: not a YAML mapping", file=sys.stderr)
+        return None
+    try:
+        experiment_from_document(data)
+    except (ExperimentLoadError, ValidationError) as exc:
+        print(f"{path}: invalid experiment\n{exc}", file=sys.stderr)
+        return None
+    return data
+
+
+def legacy_hint(path: str) -> str:
+    return (
+        f"{path}: uses the old apiVersion {LEGACY_API_VERSION}, which the in-cluster runner "
+        f"does not accept. Convert it with: tremor convert {path} --in-place"
+    )
+
+
+def cmd_convert(args: argparse.Namespace) -> int:
+    data = _read_document(args.file)
+    if data is None:
+        return EXIT_USAGE
+    if document_format(data) == "resource":
+        print(f"{args.file}: already an Experiment resource; nothing to do", file=sys.stderr)
+        return EXIT_OK
+    manifest = to_manifest(data, namespace=args.namespace)
+    text = _dump(manifest)
+    if args.in_place:
+        Path(args.file).write_text(text, encoding="utf-8")
+        print(
+            f"{args.file}: converted; YAML comments are not kept, so add back any you need",
+            file=sys.stderr,
+        )
+    else:
+        sys.stdout.write(text)
+    return EXIT_OK
+
+
+def cmd_crds(args: argparse.Namespace) -> int:
+    docs = crds.all_crds()
+    if args.write:
+        out = Path(args.write)
+        out.mkdir(parents=True, exist_ok=True)
+        for name, doc in docs.items():
+            (out / name).write_text(_dump(doc), encoding="utf-8")
+            print(out / name)
+        return EXIT_OK
+    sys.stdout.write("---\n".join(_dump(doc) for doc in docs.values()))
+    return EXIT_OK
+
+
+def default_approval_name(experiment: str, digest: str, now: datetime) -> str:
+    """``<experiment>-<hash prefix>-<UTC minute>``: unique per approval, at most 63 characters."""
+    stamp = now.strftime("%Y%m%d%H%M")
+    return f"{experiment[:40].rstrip('-')}-{digest.removeprefix('sha256:')[:8]}-{stamp}"
+
+
+def approve_as_resource(args: argparse.Namespace) -> int:
+    """Print an ExperimentApproval for the file, to commit where reviewers merge it."""
+    data = _read_document(args.file)
+    if data is None:
+        return EXIT_USAGE
+    if document_format(data) != "resource":
+        print(f"not approved: {legacy_hint(args.file)}", file=sys.stderr)
+        return EXIT_USAGE
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    name = str(data["metadata"]["name"])
+    try:
+        approval_name = args.approval_name or default_approval_name(
+            name, spec_hash(name, data["spec"]), now
+        )
+        doc = approval_manifest(
+            data,
+            approval_name=approval_name,
+            approved_by=args.by,
+            note=args.note,
+            namespace=args.namespace or data["metadata"].get("namespace"),
+            approved_at=now,
+        )
+    except ResourceError as exc:
+        print(f"not approved: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    sys.stdout.write(_dump(doc))
+    return EXIT_OK
+
+
+def add_parsers(sub: Any) -> None:
+    convert = sub.add_parser(
+        "convert",
+        help=f"rewrite an old {LEGACY_API_VERSION} file as an Experiment resource",
+    )
+    convert.add_argument("file")
+    convert.add_argument("--in-place", action="store_true", help="overwrite the file")
+    convert.add_argument("--namespace", help="set metadata.namespace on the resource")
+    convert.set_defaults(func=cmd_convert)
+
+    crd = sub.add_parser("crds", help="print the CustomResourceDefinitions Tremor uses")
+    crd.add_argument("--write", metavar="DIR", help="write one file per CRD into DIR")
+    crd.set_defaults(func=cmd_crds)

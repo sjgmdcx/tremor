@@ -2,6 +2,24 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## Experiments as resources and the in-cluster runner
+
+**New**
+
+- Experiments can be Kubernetes resources: `apiVersion: tremor.sjgmdcx.github.io/v1alpha1`, `kind: Experiment`, the experiment body under `spec`. Flux or Argo CD can deliver them. Approvals are `ExperimentApproval` resources. CRDs are in `deploy/crds/`. The API group is provisional: change `GROUP` in `src/tremor/resources.py` before you adopt it.
+- `tremor convert FILE` rewrites an old `tremor/v1alpha1` file as a resource. `--in-place` overwrites it. YAML comments are not kept.
+- `tremor approve --as-resource` prints an `ExperimentApproval` for a resource, to commit where reviewers merge.
+- `tremor crds` prints the CRDs. `--write DIR` refreshes them.
+- `tremor runner` runs the in-cluster runner. It starts one Job per approved run. `tremor run-resource` is the Job's entrypoint. It checks the approval again before injecting. Manifests are in `deploy/runner/`.
+- Pods authenticate with their service account. The kubeconfig is not read in a pod. `in-cluster` is the context name for that cluster.
+- `runner:` section in the tool config. See `config/tremor.example.yaml`.
+
+**Changed behaviour**
+
+- Old `tremor/v1alpha1` files still validate and run. `tremor validate` prints how to convert them.
+- `metadata.description` moves to `spec.description` in resources, because Kubernetes drops unknown metadata fields.
+- The runner needs a Role, the leader Lease and the ledger ConfigMaps. See `deploy/runner/rbac.yaml`.
+
 ## Runner image
 
 **New**

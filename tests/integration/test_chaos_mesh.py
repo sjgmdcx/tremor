@@ -17,6 +17,7 @@ import yaml
 from kubernetes import client, config
 
 from tremor import cli
+from tremor.resources import to_flat
 
 from . import ledger_helpers as lh
 
@@ -83,7 +84,7 @@ def test_dry_run_through_chaos_mesh_creates_nothing(tmp_path: Path) -> None:
 def test_recover_deletes_podchaos_after_sigkill(tmp_path: Path) -> None:
     """Kill Tremor outright once the PodChaos exists. recover deletes it."""
     lh.assert_clean(CONTEXT)
-    data = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
+    data = to_flat(yaml.safe_load(EXAMPLE.read_text(encoding="utf-8")))
     data["duration"] = "120s"
     exp = tmp_path / "long.tremor.yaml"
     exp.write_text(yaml.safe_dump(data), encoding="utf-8")

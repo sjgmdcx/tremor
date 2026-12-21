@@ -19,6 +19,7 @@ import yaml
 
 from tremor import cli
 from tremor.engines.nodes import CORDON_ANNOTATION, RUN_ID_ANNOTATION
+from tremor.resources import to_flat
 
 from . import ledger_helpers as lh
 
@@ -105,7 +106,9 @@ def test_context_off_the_allowlist_is_refused(
 
 
 def _variant(tmp_path: Path, names: list[str]) -> Path:
-    data = yaml.safe_load((EXAMPLES / "cordon-worker.tremor.yaml").read_text(encoding="utf-8"))
+    data = to_flat(
+        yaml.safe_load((EXAMPLES / "cordon-worker.tremor.yaml").read_text(encoding="utf-8"))
+    )
     data["nodes"]["names"] = names
     path = tmp_path / "variant.yaml"
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
@@ -142,7 +145,7 @@ def test_control_plane_is_refused(allowlisted: Path, tmp_path: Path) -> None:
 def test_recover_uncordons_after_sigkill(file: str, allowlisted: Path, tmp_path: Path) -> None:
     """Kill Tremor outright once the worker is cordoned. recover uncordons it."""
     lh.assert_clean(CONTEXT)
-    data = yaml.safe_load((EXAMPLES / file).read_text(encoding="utf-8"))
+    data = to_flat(yaml.safe_load((EXAMPLES / file).read_text(encoding="utf-8")))
     data["duration"] = "120s"
     exp = tmp_path / "long.tremor.yaml"
     exp.write_text(yaml.safe_dump(data), encoding="utf-8")

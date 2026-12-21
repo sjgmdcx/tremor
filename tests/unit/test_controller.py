@@ -1,0 +1,426 @@
+"""The runner's reconcile loop: approvals become Jobs, Jobs become status."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+import pytest
+import yaml
+
+from tremor import controller
+from tremor.controller import RunnerContext, job_name_for, reconcile_once
+from tremor.lease import lease_name, try_acquire
+from tremor.resources import (
+    API_VERSION,
+    LABEL_PREFIX,
+    approval_manifest,
+    to_manifest,
+)
+from tremor.toolconfig import ToolConfig
+
+from .runner_fakes import FakeCluster
+
+NS = "tremor-system"
+NOW = datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def manifest(valid_yaml: str) -> dict[str, Any]:
+    return to_manifest(yaml.safe_load(valid_yaml), namespace=NS)
+
+
+@pytest.fixture
+def cluster(manifest: dict[str, Any]) -> FakeCluster:
+    c = FakeCluster()
+    c.add_experiment(manifest)
+    return c
+
+
+def _ctx(config: ToolConfig | None = None, **runner: Any) -> RunnerContext:
+    settings = {"jobImage": "registry.example/tremor-runner@sha256:" + "a" * 64, **runner}
+    base = (config or ToolConfig()).model_dump(by_alias=True, exclude_none=True)
+    base["runner"] = {**base.get("runner", {}), **settings}
+    return RunnerContext(namespace=NS, config=ToolConfig.model_validate(base), holder="runner-0")
+
+
+def _approve(
+    cluster: FakeCluster, manifest: dict[str, Any], name: str = "run-1", **kw: Any
+) -> None:
+    by = kw.pop("approved_by", "alice")
+    cluster.add_approval(
+        approval_manifest(manifest, approval_name=name, approved_by=by, namespace=NS), **kw
+    )
+
+
+def _reconcile(cluster: FakeCluster, ctx: RunnerContext | None = None, now: datetime = NOW) -> Any:
+    return reconcile_once(cluster, cluster.leases, ctx or _ctx(), now=now)
+
+
+def _exp_status(cluster: FakeCluster) -> dict[str, Any]:
+    status = cluster.experiments["demo-survives-pod-loss"].get("status")
+    assert isinstance(status, dict)
+    return status
+
+
+def _apr_status(cluster: FakeCluster, name: str = "run-1") -> dict[str, Any]:
+    status = cluster.approvals[name].get("status")
+    assert isinstance(status, dict)
+    return status
+
+
+def _summary(**kw: Any) -> str:
+    body = {
+        "experiment": "demo-survives-pod-loss",
+        "status": "completed",
+        "verdict": "held",
+        "runId": "abc123",
+        "restoreOk": True,
+        "exitCode": 0,
+    }
+    body.update(kw)
+    return json.dumps(body)
+
+
+# --- experiments without a runnable approval --------------------------------------
+
+
+def test_unapproved_experiment_awaits_approval(cluster: FakeCluster) -> None:
+    result = _reconcile(cluster)
+    status = _exp_status(cluster)
+    assert status["phase"] == "AwaitingApproval"
+    assert status["observedSpecHash"].startswith("sha256:")
+    assert cluster.jobs == {}
+    assert result.jobs_created == []
+
+
+def test_invalid_experiment_is_reported_and_never_run(
+    cluster: FakeCluster, manifest: dict[str, Any]
+) -> None:
+    cluster.experiments["demo-survives-pod-loss"]["spec"]["blastRadius"]["maxPods"] = 99
+    _approve(cluster, cluster.experiments["demo-survives-pod-loss"])
+    _reconcile(cluster)
+    status = _exp_status(cluster)
+    assert status["phase"] == "Invalid"
+    assert "maxPods" in status["message"]
+    assert cluster.jobs == {}
+    assert _apr_status(cluster)["phase"] == "Pending"
+
+
+def test_approval_for_a_missing_experiment_is_pending(
+    cluster: FakeCluster, manifest: dict[str, Any]
+) -> None:
+    _approve(cluster, manifest)
+    del cluster.experiments["demo-survives-pod-loss"]
+    _reconcile(cluster)
+    status = _apr_status(cluster)
+    assert status["phase"] == "Pending"
+    assert "no Experiment" in status["message"]
+
+
+def test_stale_approval_does_not_run(cluster: FakeCluster, manifest: dict[str, Any]) -> None:
+    _approve(cluster, manifest)
+    cluster.experiments["demo-survives-pod-loss"]["spec"]["duration"] = "45s"
+    _reconcile(cluster)
+    assert _apr_status(cluster)["phase"] == "Stale"
+    assert cluster.jobs == {}
+    assert _exp_status(cluster)["phase"] == "AwaitingApproval"
+
+
+def test_approver_not_on_the_list_is_refused(
+    cluster: FakeCluster, manifest: dict[str, Any]
+) -> None:
+    _approve(cluster, manifest, approved_by="mallory")
+    config = ToolConfig.model_validate({"approvals": {"approvers": ["alice"]}})
+    _reconcile(cluster, _ctx(config))
+    status = _apr_status(cluster)
+    assert status["phase"] == "Refused"
+    assert "approvers" in status["message"]
+    assert cluster.jobs == {}
+
+
+# --- starting a run -----------------------------------------------------------------
+
+
+def test_matching_approval_starts_one_job(cluster: FakeCluster, manifest: dict[str, Any]) -> None:
+    _approve(cluster, manifest)
+    result = _reconcile(cluster)
+    (job_name,) = cluster.jobs
+    assert result.jobs_created == [job_name]
+    apr = _apr_status(cluster)
+    assert apr["phase"] == "Starting"
+    assert apr["job"] == job_name
+    assert _exp_status(cluster)["phase"] == "Running"
+
+
+def test_job_name_is_short_and_stable() -> None:
+    name = job_name_for("x" * 63, "uid-1")
+    assert len(name) <= 63
+    assert name == job_name_for("x" * 63, "uid-1")
+    assert name != job_name_for("x" * 63, "uid-2")
+    assert not name.endswith("-")
+
+
+def test_job_shape(cluster: FakeCluster, manifest: dict[str, Any]) -> None:
+    _approve(cluster, manifest)
+    _reconcile(cluster, _ctx(credentialsSecret="tremor-credentials"))
+    (job,) = cluster.jobs.values()
+    name = job["metadata"]["name"]
+    assert job["apiVersion"] == "batch/v1"
+    labels = job["metadata"]["labels"]
+    assert labels[f"{LABEL_PREFIX}/experiment"] == "demo-survives-pod-loss"
+    assert labels[f"{LABEL_PREFIX}/approval"] == "run-1"
+    assert job["metadata"]["annotations"][f"{LABEL_PREFIX}/blast-radius"] == "namespace/tremor-demo"
+    (owner,) = job["metadata"]["ownerReferences"]
+    assert owner["apiVersion"] == API_VERSION
+    assert owner["kind"] == "Experiment"
+    assert owner["blockOwnerDeletion"] is False
+    spec = job["spec"]
+    assert spec["backoffLimit"] == 0  # a chaos run is never retried by Kubernetes
+    assert spec["activeDeadlineSeconds"] >= 30 + 120
+    assert spec["ttlSecondsAfterFinished"] == 86400
+    pod = spec["template"]["spec"]
+    assert pod["restartPolicy"] == "Never"
+    assert pod["serviceAccountName"] == "tremor-job"
+    (container,) = pod["containers"]
+    assert container["image"].startswith("registry.example/tremor-runner@sha256:")
+    assert container["args"] == [
+        "run-resource",
+        "demo-survives-pod-loss",
+        "--approval",
+        "run-1",
+        "--job-name",
+        name,
+        "--namespace",
+        NS,
+    ]
+    env = {e["name"]: e.get("value") for e in container["env"]}
+    assert env["TREMOR_CONFIG"] == "/etc/tremor/config.yaml"
+    assert container["envFrom"] == [{"secretRef": {"name": "tremor-credentials", "optional": True}}]
+    mounts = {m["mountPath"]: m for m in container["volumeMounts"]}
+    assert mounts["/etc/tremor"]["readOnly"] is True
+    assert "/tmp" in mounts  # noqa: S108
+    volumes = {v["name"]: v for v in pod["volumes"]}
+    assert volumes["config"]["configMap"]["name"] == "tremor-config"
+
+
+def test_job_passes_pod_security_restricted(cluster: FakeCluster, manifest: dict[str, Any]) -> None:
+    from .psa import restricted_violations
+
+    _approve(cluster, manifest)
+    _reconcile(cluster)
+    (job,) = cluster.jobs.values()
+    assert restricted_violations(job["spec"]["template"]["spec"]) == []
+
+
+def test_no_image_means_no_job(cluster: FakeCluster, manifest: dict[str, Any]) -> None:
+    _approve(cluster, manifest)
+    ctx = RunnerContext(namespace=NS, config=ToolConfig(), holder="runner-0", default_image=None)
+    _reconcile(cluster, ctx)
+    assert cluster.jobs == {}
+    assert "image" in _apr_status(cluster)["message"]
+
+
+def test_default_image_comes_from_the_runner(
+    cluster: FakeCluster, manifest: dict[str, Any]
+) -> None:
+    _approve(cluster, manifest)
+    ctx = RunnerContext(
+        namespace=NS, config=ToolConfig(), holder="runner-0", default_image="img@sha256:" + "b" * 64
+    )
+    _reconcile(cluster, ctx)
+    (job,) = cluster.jobs.values()
+    assert job["spec"]["template"]["spec"]["containers"][0]["image"].startswith("img@")
+
+
+def test_failed_job_create_is_retried(cluster: FakeCluster, manifest: dict[str, Any]) -> None:
+    _approve(cluster, manifest)
+    cluster.fail_create_job = True
+    _reconcile(cluster)
+    assert cluster.jobs == {}
+    assert _apr_status(cluster)["phase"] == "Starting"
+    cluster.fail_create_job = False
+    _reconcile(cluster)
+    assert len(cluster.jobs) == 1
+
+
+def test_second_approval_waits_for_the_first_run(
+    cluster: FakeCluster, manifest: dict[str, Any]
+) -> None:
+    _approve(cluster, manifest, "run-1", created="2026-12-21T11:00:00Z")
+    _approve(cluster, manifest, "run-2", created="2026-12-21T11:05:00Z")
+    _reconcile(cluster)
+    assert len(cluster.jobs) == 1
+    assert _apr_status(cluster, "run-1")["phase"] == "Starting"
+    assert _apr_status(cluster, "run-2")["phase"] == "Waiting"
+
+
+def test_busy_blast_radius_waits(cluster: FakeCluster, manifest: dict[str, Any]) -> None:
+    _approve(cluster, manifest)
+    try_acquire(
+        cluster.leases,
+        NS,
+        lease_name("namespace/tremor-demo"),
+        holder="tremor-other-job",
+        duration_seconds=600,
+        now=NOW,
+    )
+    _reconcile(cluster)
+    assert cluster.jobs == {}
+    status = _apr_status(cluster)
+    assert status["phase"] == "Waiting"
+    assert "tremor-other-job" in status["message"]
+    assert _exp_status(cluster)["phase"] == "Waiting"
+
+
+def test_two_experiments_on_one_namespace_do_not_start_together(
+    cluster: FakeCluster, manifest: dict[str, Any]
+) -> None:
+    other = json.loads(json.dumps(manifest))
+    other["metadata"]["name"] = "second-experiment"
+    cluster.add_experiment(other)
+    _approve(cluster, manifest, "run-1")
+    _approve(cluster, other, "run-2")
+    _reconcile(cluster)
+    assert len(cluster.jobs) == 1
+    _reconcile(cluster)
+    assert len(cluster.jobs) == 1  # the first Job is still active
+
+
+# --- following a run ------------------------------------------------------------------
+
+
+def _started(cluster: FakeCluster, manifest: dict[str, Any]) -> str:
+    _approve(cluster, manifest)
+    _reconcile(cluster)
+    (name,) = cluster.jobs
+    return name
+
+
+def test_active_job_is_running(cluster: FakeCluster, manifest: dict[str, Any]) -> None:
+    name = _started(cluster, manifest)
+    cluster.start_job(name)
+    _reconcile(cluster)
+    assert _apr_status(cluster)["phase"] == "Running"
+    assert _exp_status(cluster)["phase"] == "Running"
+
+
+def test_finished_job_reports_its_verdict(cluster: FakeCluster, manifest: dict[str, Any]) -> None:
+    name = _started(cluster, manifest)
+    cluster.finish_job(name, succeeded=True, message=_summary())
+    later = NOW + timedelta(minutes=2)
+    result = _reconcile(cluster, now=later)
+    apr = _apr_status(cluster)
+    assert apr["phase"] == "Completed"
+    assert apr["verdict"] == "held"
+    assert apr["runId"] == "abc123"
+    exp = _exp_status(cluster)
+    assert exp["phase"] == "Completed"
+    assert exp["lastRun"]["approval"] == "run-1"
+    assert exp["lastRun"]["job"] == name
+    assert exp["lastRun"]["verdict"] == "held"
+    assert exp["lastRun"]["runId"] == "abc123"
+    assert not result.needs_recover
+
+
+def test_refuted_run_is_completed_not_failed(
+    cluster: FakeCluster, manifest: dict[str, Any]
+) -> None:
+    name = _started(cluster, manifest)
+    cluster.finish_job(
+        name, succeeded=False, message=_summary(verdict="refuted", status="aborted", exitCode=1)
+    )
+    _reconcile(cluster)
+    assert _apr_status(cluster)["phase"] == "Completed"
+    assert _exp_status(cluster)["lastRun"]["verdict"] == "refuted"
+
+
+def test_job_refusal_is_reported(cluster: FakeCluster, manifest: dict[str, Any]) -> None:
+    name = _started(cluster, manifest)
+    cluster.finish_job(
+        name, succeeded=False, message=json.dumps({"refused": "spec changed since approval"})
+    )
+    _reconcile(cluster)
+    status = _apr_status(cluster)
+    assert status["phase"] == "Refused"
+    assert "spec changed" in status["message"]
+
+
+def test_job_without_a_result_asks_for_recovery(
+    cluster: FakeCluster, manifest: dict[str, Any]
+) -> None:
+    name = _started(cluster, manifest)
+    cluster.finish_job(name, succeeded=False)
+    result = _reconcile(cluster)
+    assert _apr_status(cluster)["phase"] == "Failed"
+    assert _exp_status(cluster)["phase"] == "Failed"
+    assert result.needs_recover
+
+
+def test_vanished_job_is_failed(cluster: FakeCluster, manifest: dict[str, Any]) -> None:
+    name = _started(cluster, manifest)
+    cluster.start_job(name)
+    _reconcile(cluster)
+    del cluster.jobs[name]
+    result = _reconcile(cluster)
+    assert _apr_status(cluster)["phase"] == "Failed"
+    assert "no longer exists" in _apr_status(cluster)["message"]
+    assert result.needs_recover
+
+
+def test_garbled_message_is_failed(cluster: FakeCluster, manifest: dict[str, Any]) -> None:
+    name = _started(cluster, manifest)
+    cluster.finish_job(name, succeeded=False, message="Traceback (most recent call last)")
+    _reconcile(cluster)
+    assert _apr_status(cluster)["phase"] == "Failed"
+
+
+def test_used_approval_never_runs_again(cluster: FakeCluster, manifest: dict[str, Any]) -> None:
+    name = _started(cluster, manifest)
+    cluster.finish_job(name, succeeded=True, message=_summary())
+    _reconcile(cluster)
+    del cluster.jobs[name]  # TTL cleaned it up
+    _reconcile(cluster)
+    assert cluster.jobs == {}
+    assert _apr_status(cluster)["phase"] == "Completed"
+
+
+def test_used_approval_survives_experiment_recreation(
+    cluster: FakeCluster, manifest: dict[str, Any]
+) -> None:
+    name = _started(cluster, manifest)
+    cluster.finish_job(name, succeeded=True, message=_summary())
+    _reconcile(cluster)
+    del cluster.jobs[name]
+    cluster.experiments.clear()
+    cluster.add_experiment(manifest)  # same spec, new object, empty status
+    _reconcile(cluster)
+    assert cluster.jobs == {}
+
+
+def test_unchanged_state_writes_nothing(cluster: FakeCluster, manifest: dict[str, Any]) -> None:
+    _approve(cluster, manifest)
+    _reconcile(cluster)
+    cluster.status_writes.clear()
+    _reconcile(cluster)
+    assert cluster.status_writes == []
+
+
+def test_one_broken_object_does_not_stop_the_others(
+    cluster: FakeCluster, manifest: dict[str, Any]
+) -> None:
+    cluster.approvals["garbage"] = {
+        "apiVersion": API_VERSION,
+        "kind": "ExperimentApproval",
+        "metadata": {"name": "garbage", "uid": "u", "creationTimestamp": "2026-12-21T09:00:00Z"},
+        "spec": {"experiment": "demo-survives-pod-loss"},
+    }
+    _approve(cluster, manifest)
+    _reconcile(cluster)
+    assert len(cluster.jobs) == 1
+    assert cluster.approvals["garbage"]["status"]["phase"] == "Refused"
+
+
+def test_module_exposes_phases() -> None:
+    assert frozenset({"Completed", "Failed", "Refused"}) == controller.TERMINAL_PHASES

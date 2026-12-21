@@ -37,6 +37,11 @@ the experiment. It lives at ``$TREMOR_CONFIG`` or ``~/.config/tremor/config.yaml
       approvers: [alice, bob]          # who may approve; empty means anyone
     ledger:
       namespace: tremor-system         # fault ledger; default: the runner pod's, else default
+    runner:                            # the in-cluster runner; see deploy/runner
+      jobImage: ghcr.io/acme/tremor-runner@sha256:...  # default: $TREMOR_RUNNER_IMAGE
+      jobServiceAccount: tremor-job
+      configMap: tremor-config
+      credentialsSecret: tremor-credentials
 
 Credentials never go in this file. Each sink and tracker reads its credential from
 an environment variable, which a pod fills from a Secret. Unknown keys are refused,
@@ -282,6 +287,44 @@ class ApprovalSettings(_Model):
         return name.strip().lower() in {a.strip().lower() for a in self.approvers}
 
 
+_DNS_SUBDOMAIN = re.compile(r"^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$")
+
+
+class RunnerSettings(_Model):
+    """The in-cluster runner and the Job it starts for each approved run."""
+
+    #: Image for run Jobs, pinned by digest. Unset: $TREMOR_RUNNER_IMAGE, the runner's own.
+    job_image: str | None = None
+    #: Service account the run Jobs use. It needs the fault permissions; the runner does not.
+    job_service_account: str = "tremor-job"
+    #: ConfigMap holding this file, mounted read-only into each Job at /etc/tremor.
+    config_map: str = "tremor-config"
+    #: Secret whose keys become the Job's environment (sink and tracker credentials).
+    credentials_secret: str | None = None
+    #: Engine for pod faults in run Jobs.
+    engine: Literal["kubernetes", "chaos-mesh"] = "kubernetes"
+    #: How often the runner looks for new approvals and finished Jobs.
+    poll_seconds: int = Field(default=10, ge=2, le=300)
+    #: How often the runner runs tremor recover on stale ledger entries; 0 is start-up only.
+    recover_every_seconds: int = Field(default=300, ge=0, le=86400)
+    #: How long finished Jobs and their pods are kept.
+    job_ttl_seconds: int = Field(default=86400, ge=60, le=2592000)
+
+    @field_validator("job_service_account", "config_map", "credentials_secret")
+    @classmethod
+    def _names(cls, value: str | None) -> str | None:
+        if value is not None and not _DNS_SUBDOMAIN.fullmatch(value):
+            raise ValueError(f"{value!r} is not a valid Kubernetes object name")
+        return value
+
+    @field_validator("job_image")
+    @classmethod
+    def _image(cls, value: str | None) -> str | None:
+        if value is not None and (not value.strip() or any(c.isspace() for c in value)):
+            raise ValueError("jobImage must be an image reference without spaces")
+        return value
+
+
 class ToolConfig(_Model):
     allowed_contexts: list[str] = Field(default_factory=list)
     protected_namespaces: list[str] = Field(default_factory=list)
@@ -293,6 +336,7 @@ class ToolConfig(_Model):
     trackers: TrackerSettings = Field(default_factory=TrackerSettings)
     approvals: ApprovalSettings = Field(default_factory=ApprovalSettings)
     ledger: LedgerSettings = Field(default_factory=LedgerSettings)
+    runner: RunnerSettings = Field(default_factory=RunnerSettings)
 
     @field_validator("allowed_contexts")
     @classmethod

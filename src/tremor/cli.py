@@ -13,7 +13,16 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from tremor import __version__, github_runs_cli, mcp_http, mcp_server, remediation_cli
+from tremor import (
+    __version__,
+    github_runs_cli,
+    mcp_http,
+    mcp_server,
+    remediation_cli,
+    resources_cli,
+    run_resource,
+    runner_loop,
+)
 from tremor.approval import (
     Approval,
     ApprovalError,
@@ -71,6 +80,7 @@ from tremor.readback import (
     write_status,
 )
 from tremor.report import write_report
+from tremor.resources import API_VERSION, LEGACY_API_VERSION
 from tremor.runner import RunResult, RunStatus, Verdict, handle_sigterm, run_experiment
 from tremor.schema import (
     ControlPlaneStopFault,
@@ -149,7 +159,6 @@ def build_control_plane_engine(context: str | None, exp: Experiment, config: Too
 
 
 _heartbeat_seconds = DEFAULT_HEARTBEAT_SECONDS
-_SA_NAMESPACE_FILE = Path("/var/run/secrets/kubernetes.io/serviceaccount/namespace")
 
 
 def default_ledger_namespace(config: ToolConfig | None = None) -> str:
@@ -160,28 +169,16 @@ def default_ledger_namespace(config: ToolConfig | None = None) -> str:
         return env
     if config is not None and config.ledger.namespace:
         return config.ledger.namespace
-    if os.environ.get("KUBERNETES_SERVICE_HOST"):
-        try:
-            return _SA_NAMESPACE_FILE.read_text(encoding="utf-8").strip() or DEFAULT_NAMESPACE
-        except OSError:
-            pass
-    return DEFAULT_NAMESPACE
+    from tremor.kube import pod_namespace
+
+    return pod_namespace() or DEFAULT_NAMESPACE
 
 
 def _api_client(context: str | None) -> object:
-    """A Kubernetes API client from the kubeconfig, or the pod's service account."""
-    from kubernetes import client, config
+    """A Kubernetes API client: the pod's service account, else the kubeconfig."""
+    from tremor.kube import api_client
 
-    try:
-        return config.new_client_from_config(context=context)  # type: ignore[no-untyped-call]
-    except Exception as exc:
-        if context is None and os.environ.get("KUBERNETES_SERVICE_HOST"):
-            try:
-                config.load_incluster_config()  # type: ignore[no-untyped-call]
-            except Exception as inner:
-                raise EngineError(f"cannot load in-cluster config: {inner}") from inner
-            return client.ApiClient()
-        raise EngineError(f"cannot load kubeconfig (context={context!r}): {exc}") from exc
+    return api_client(context)
 
 
 def build_ledger_store(context: str | None, namespace: str) -> LedgerStore:
@@ -234,15 +231,11 @@ def build_undoers(context: str | None) -> dict[str, Undoer]:
 
 
 def current_context() -> str | None:
-    """The kubeconfig's current context name, or None if it cannot be read."""
-    try:
-        from kubernetes import config
+    """The context a run without --context uses: ``in-cluster`` in a pod, else the
+    kubeconfig's current context, or None if it cannot be read."""
+    from tremor.kube import resolve_context
 
-        _, active = config.list_kube_config_contexts()  # type: ignore[no-untyped-call]
-    except Exception:
-        return None
-    name = active.get("name") if isinstance(active, dict) else None
-    return str(name) if name else None
+    return resolve_context(None)
 
 
 def _node_preflight(
@@ -312,7 +305,19 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     if exp is None:
         return EXIT_USAGE
     print(f"{args.file}: ok ({exp.metadata.name}, fault {exp.fault.type})")
+    if exp.api_version == LEGACY_API_VERSION and not _is_resource_file(args.file):
+        print(resources_cli.legacy_hint(args.file), file=sys.stderr)
     return EXIT_OK
+
+
+def _is_resource_file(path: str) -> bool:
+    import yaml
+
+    try:
+        data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return False
+    return isinstance(data, dict) and data.get("apiVersion") == API_VERSION
 
 
 def _target_text(exp: Experiment) -> str:
@@ -565,6 +570,30 @@ def _cmd_recover(args: argparse.Namespace) -> int:
     return EXIT_RUN_FAILED if failed else EXIT_OK
 
 
+def prepare_sinks(args: argparse.Namespace, tool_config: ToolConfig) -> bool:
+    """Fill sink options from the tool config and check them. Print why and return False
+    if the run must not start."""
+    if not args.no_config_sinks:
+        _apply_config_sinks(args, tool_config)
+    if args.sink:
+        try:
+            validate_sink_url(args.sink)
+        except SinkError as exc:
+            print(f"sink: {exc}", file=sys.stderr)
+            return False
+        if not os.environ.get(SINK_SECRET_ENV):
+            print(
+                f"{_sink_label(args, '--sink')} needs {SINK_SECRET_ENV} to be set; nothing was run",
+                file=sys.stderr,
+            )
+            return False
+    platform_problem = _check_platforms(args)
+    if platform_problem:
+        print(f"{platform_problem}; nothing was run", file=sys.stderr)
+        return False
+    return True
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     exp = _load(args.file)
     if exp is None:
@@ -572,24 +601,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     tool_config = _tool_config_or_none()
     if tool_config is None:
         return EXIT_USAGE
-    if not args.no_config_sinks:
-        _apply_config_sinks(args, tool_config)
-    secret = os.environ.get(SINK_SECRET_ENV)
-    if args.sink:
-        try:
-            validate_sink_url(args.sink)
-        except SinkError as exc:
-            print(f"sink: {exc}", file=sys.stderr)
-            return EXIT_USAGE
-        if not secret:
-            print(
-                f"{_sink_label(args, '--sink')} needs {SINK_SECRET_ENV} to be set; nothing was run",
-                file=sys.stderr,
-            )
-            return EXIT_USAGE
-    platform_problem = _check_platforms(args)
-    if platform_problem:
-        print(f"{platform_problem}; nothing was run", file=sys.stderr)
+    if not prepare_sinks(args, tool_config):
         return EXIT_USAGE
     approved_by: str | None = None
     if args.approved:
@@ -606,26 +618,51 @@ def _cmd_run(args: argparse.Namespace) -> int:
             )
             return EXIT_USAGE
     lifecycle_before = lifecycle_of(args.file, exp, args.approvals_dir, args.report_dir)
+    code, _ = execute_run(
+        args,
+        exp,
+        tool_config=tool_config,
+        file_hash_value=file_hash(args.file),
+        approved_by=approved_by,
+        lifecycle_before=lifecycle_before,
+    )
+    return code
+
+
+def execute_run(
+    args: argparse.Namespace,
+    exp: Experiment,
+    *,
+    tool_config: ToolConfig,
+    file_hash_value: str,
+    approved_by: str | None,
+    lifecycle_before: LifecycleState,
+) -> tuple[int, dict[str, object] | None]:
+    """Run an experiment already loaded and approved; return the exit code and summary.
+
+    The summary is None when the run was refused before it started.
+    """
+    secret = os.environ.get(SINK_SECRET_ENV)
     context: str | None = args.context
     node_config: ToolConfig | None = None
     control_plane = is_control_plane_fault(exp)
     if is_node_fault(exp) or control_plane:
         preflight = _node_preflight(args, exp if control_plane else None)
         if preflight is None:
-            return EXIT_USAGE
+            return EXIT_USAGE, None
         node_config, context = preflight
     ledger: Ledger | None = None
     if not args.dry_run:
         ledger = _ledger_preflight(context, args.ledger_namespace, tool_config)
         if ledger is None:
-            return EXIT_USAGE
+            return EXIT_USAGE, None
     if not args.yes and not args.dry_run:
         if not sys.stdin.isatty():
             print("refusing to run without a terminal; pass --yes to confirm", file=sys.stderr)
-            return EXIT_USAGE
+            return EXIT_USAGE, None
         if not _confirm(exp, context, args.engine):
             print("cancelled", file=sys.stderr)
-            return EXIT_USAGE
+            return EXIT_USAGE, None
     try:
         if node_config is not None and control_plane:
             engine = build_control_plane_engine(context, exp, node_config)
@@ -635,7 +672,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             engine = build_engine(args.context, args.engine)
     except EngineError as exc:
         print(f"engine error: {exc}", file=sys.stderr)
-        return EXIT_RUN_FAILED
+        return EXIT_RUN_FAILED, None
 
     report_out: list[Path] = []
 
@@ -663,7 +700,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             context=context,
             expect=args.expect,
             started_by=args.started_by or os.environ.get("TREMOR_STARTED_BY") or None,
-            file_hash=file_hash(args.file),
+            file_hash=file_hash_value,
             approved_by=approved_by,
             checkpoint=checkpoint if control_plane else None,
             ledger=ledger,
@@ -696,26 +733,23 @@ def _cmd_run(args: argparse.Namespace) -> int:
             f"run: tremor recover --run-id {result.run_id}",
             file=sys.stderr,
         )
+    summary: dict[str, object] = {
+        "experiment": exp.metadata.name,
+        "status": result.status.value,
+        "verdict": result.verdict.value,
+        "restoreOk": None if result.restore is None else result.restore.ok,
+        "lifecycleState": result.lifecycle_state.value,
+        "runId": result.run_id,
+        "ledgerState": None if result.ledger is None else result.ledger.state,
+        "abortReason": result.abort_reason,
+        "error": result.error,
+        "reportJson": str(json_path),
+        "reportMd": str(md_path),
+        "exitCode": code,
+    }
     if args.json:
-        print(
-            json.dumps(
-                {
-                    "experiment": exp.metadata.name,
-                    "status": result.status.value,
-                    "verdict": result.verdict.value,
-                    "restoreOk": None if result.restore is None else result.restore.ok,
-                    "lifecycleState": result.lifecycle_state.value,
-                    "runId": result.run_id,
-                    "ledgerState": None if result.ledger is None else result.ledger.state,
-                    "abortReason": result.abort_reason,
-                    "error": result.error,
-                    "reportJson": str(json_path),
-                    "reportMd": str(md_path),
-                    "exitCode": code,
-                }
-            )
-        )
-        return code
+        print(json.dumps(summary))
+        return code, summary
     print(
         f"{exp.metadata.name}: {result.status.value}, verdict {result.verdict.value}, "
         f"lifecycle {result.lifecycle_state.value}"
@@ -727,7 +761,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if result.restore is not None:
         print(f"  restore: {'ok' if result.restore.ok else 'FAILED'} ({result.restore.detail})")
     print(f"  report: {md_path}\n  json:   {json_path}")
-    return code
+    return code, summary
 
 
 def _read_approval_or_none(approvals_dir: str, name: str) -> Approval | None:
@@ -838,6 +872,8 @@ def _cmd_approve(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return EXIT_USAGE
+    if args.as_resource:
+        return resources_cli.approve_as_resource(args)
     try:
         path = write_approval(args.file, args.approvals_dir, approved_by=args.by, note=args.note)
     except ApprovalError as exc:
@@ -1397,7 +1433,21 @@ def _parser() -> argparse.ArgumentParser:
     approve.add_argument(
         "--approvals-dir", default=DEFAULT_APPROVALS_DIR, help="default: %(default)s"
     )
+    approve.add_argument(
+        "--as-resource",
+        action="store_true",
+        help="print an ExperimentApproval resource for the in-cluster runner instead of "
+        "writing a record to --approvals-dir",
+    )
+    approve.add_argument(
+        "--approval-name", help="name of the ExperimentApproval (default: generated)"
+    )
+    approve.add_argument("--namespace", help="namespace of the ExperimentApproval")
     approve.set_defaults(func=_cmd_approve)
+
+    resources_cli.add_parsers(sub)
+    run_resource.add_parser(sub)
+    runner_loop.add_parser(sub)
 
     findings = sub.add_parser("findings", help="derive findings from past run reports")
     findings.add_argument("--report-dir", default=DEFAULT_REPORT_DIR, help="default: %(default)s")
