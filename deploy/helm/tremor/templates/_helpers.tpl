@@ -168,3 +168,9 @@ that sets one of them to something else is refused rather than silently changed.
 {{- $runner := (include "tremor.toolConfig" . | fromYaml).runner -}}
 {{- default "" $runner.credentialsSecret -}}
 {{- end -}}
+
+{{/* The claim run Jobs keep reports in, empty when reports.volume is not configured. */}}
+{{- define "tremor.reportsClaim" -}}
+{{- $reports := default dict (include "tremor.toolConfig" . | fromYaml).reports -}}
+{{- default "" (default dict $reports.volume).claim -}}
+{{- end -}}

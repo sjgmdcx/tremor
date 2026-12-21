@@ -12,6 +12,11 @@ Configured in values under guardRails.
 {{- $label := printf "%s/chaos" (include "tremor.apiGroup" .) }}
 {{- $labelled := printf "has(namespaceObject.metadata.labels) && %s in namespaceObject.metadata.labels && namespaceObject.metadata.labels[%s] == 'allowed'" (squote $label) (squote $label) }}
 {{- $protected := list "kube-system" "kube-public" "kube-node-lease" $ns }}
+{{- $claim := include "tremor.reportsClaim" . }}
+{{- $claimRule := "" }}
+{{- if $claim }}
+{{- $claimRule = printf " || (has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName == %s)" (squote $claim) }}
+{{- end }}
 {{- $needLabel := printf "'namespace ' + request.namespace + ' is not labelled %s=allowed, so Tremor may not inject faults there'" $label }}
 # Pod deletes and evictions only in namespaces whose owner labelled them for chaos.
 apiVersion: admissionregistration.k8s.io/v1
@@ -123,8 +128,8 @@ spec:
       message: "a run Job runs tremor run-resource and nothing else"
     - expression: {{ printf "has(variables.pod.serviceAccountName) && variables.pod.serviceAccountName == %s" (include "tremor.jobName" . | squote) | quote }}
       message: "a run Job uses the Job service account"
-    - expression: {{ printf "variables.pod.volumes.all(v, (has(v.configMap) && v.configMap.name == %s) || has(v.emptyDir) || (has(v.persistentVolumeClaim) && v.name == 'reports'))" (include "tremor.configName" . | squote) | quote }}
-      message: "a run Job mounts only the tool config, scratch space and a reports volume"
+    - expression: {{ printf "variables.pod.volumes.all(v, (has(v.configMap) && v.configMap.name == %s) || has(v.emptyDir)%s)" (include "tremor.configName" . | squote) $claimRule | quote }}
+      message: "a run Job mounts only the tool config, scratch space and the configured reports claim"
     - expression: "variables.pod.containers.all(c, !has(c.env) || c.env.all(e, !has(e.valueFrom) && (e.name != 'TREMOR_CONFIG' || e.value == '/etc/tremor/config.yaml')))"
       message: "a run Job reads the mounted tool config and takes no other value by reference"
     - expression: {{ printf "variables.pod.containers.all(c, !has(c.envFrom) || c.envFrom.all(e, has(e.secretRef) && e.secretRef.name == %s))" (include "tremor.credentialsSecret" . | squote) | quote }}

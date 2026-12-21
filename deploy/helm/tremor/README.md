@@ -70,7 +70,7 @@ RBAC says which verbs an account has. These ValidatingAdmissionPolicies say wher
 | --- | --- |
 | Fault guard | Deleting or evicting a pod in a namespace not labelled for chaos, and always in `kube-system`, `kube-public`, `kube-node-lease` and the release namespace |
 | Chaos Mesh guard | Creating or changing a Chaos Mesh object under the same rule, or one that selects pods outside its own namespace. Deleting one is always allowed, as that undoes the fault |
-| Job guard | Any Job from the runner other than a run Job: this chart's image (or `runner.jobImage`), the `run-resource` command, the `tremor-job` account, and no volume or Secret beyond the tool config, scratch space, the configured credentials and a volume named `reports` |
+| Job guard | Any Job from the runner other than a run Job: this chart's image (or `runner.jobImage`), the `run-resource` command, the `tremor-job` account, and no volume or Secret beyond the tool config, scratch space, the configured credentials and the claim in `reports.volume.claim` |
 | Config guard | Changing the tool config ConfigMap or the kill switch |
 
 **Label every namespace you experiment in**, as well as listing it under `faults`. The values file says what Tremor may do. The label is the namespace owner's consent, and removing it withdraws that consent at once:
