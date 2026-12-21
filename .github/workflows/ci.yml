@@ -113,3 +113,37 @@ jobs:
           name: tremor-node-report-${{ matrix.k8s }}
           path: /tmp/pytest-of-*/**/report.*
           if-no-files-found: ignore
+
+  kind-runtime:
+    # Stops and freezes a real containerd on a kind worker, through a real chaosd.
+    needs: check
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        k8s: ["v1.37.0"]
+    env:
+      KIND_VERSION: v0.33.0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+      - name: Install kind
+        run: |
+          curl -fsSLo kind "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
+          sudo install kind /usr/local/bin/kind
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.2"
+          cache: false
+      - run: uv sync --locked
+      - run: make kind-nodes-up K8S_VERSION=${{ matrix.k8s }}
+      - run: make e2e-runtime
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tremor-runtime-report-${{ matrix.k8s }}
+          path: /tmp/pytest-of-*/**/report.*
+          if-no-files-found: ignore

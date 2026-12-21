@@ -1,0 +1,35 @@
+apiVersion: tremor.sjgmdcx.github.io/v1alpha1
+kind: Experiment
+metadata:
+  name: web-survives-runtime-outage
+spec:
+  description: Stop containerd on one worker; its running containers keep serving.
+  hypothesis: >-
+    Stopping the container runtime on one worker does not interrupt the web service.
+  steadyState:
+    allowedHosts:
+      - 127.0.0.1
+    intervalSeconds: 2
+    probes:
+      - name: web-responds
+        type: http
+        url: http://127.0.0.1:30090/
+        expectStatus: 200
+        timeoutSeconds: 2
+        toleratedFailures: 2  # a brief blip while endpoints update is not a refutation
+  fault:
+    type: runtime-outage
+    runtime: containerd
+  nodes:
+    names:
+      - tremor-nodes-worker
+  blastRadius:
+    # The workload whose recovery is judged. A drain evicts every eligible pod on the node.
+    namespace: tremor-nodes
+    labelSelector: app=web
+  abortConditions:
+    - probe: web-responds
+      consecutiveFailures: 3
+  duration: 90s
+  restore:
+    timeoutSeconds: 180

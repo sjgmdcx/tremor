@@ -218,6 +218,15 @@
               "type": "boolean"
             }
           }
+        },
+        "runtimeOutage": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          }
         }
       }
     },

@@ -69,6 +69,7 @@ _VERBS = {
     "node-drain": ("Drained", "Would drain"),
     "node-stop": ("Stopped", "Would stop"),
     "host-stress": ("Stressed", "Would stress"),
+    "runtime-outage": ("Took down the runtime on", "Would take down the runtime on"),
     "control-plane-stop": ("Stopped", "Would stop"),
 }
 
