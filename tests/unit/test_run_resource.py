@@ -39,7 +39,7 @@ def cluster(manifest: dict[str, Any]) -> FakeCluster:
 
 @pytest.fixture
 def engine(cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
-    seen: dict[str, Any] = {"engine": FakeEngine(), "contexts": []}  # noqa: F841
+    seen: dict[str, Any] = {"engine": FakeEngine(), "contexts": []}
 
     def build_engine(context: str | None, name: str = "kubernetes") -> object:
         seen["contexts"].append(context)
