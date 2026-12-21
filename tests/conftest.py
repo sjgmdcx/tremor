@@ -64,10 +64,13 @@ def _no_user_tool_config(
 
 @pytest.fixture(autouse=True)
 def _default_api_group(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Every test starts on the default API group, resolved afresh."""
-    from tremor import apigroup
+    """Every test starts on the default owner and API group, resolved afresh."""
+    from tremor import apigroup, project
 
     monkeypatch.delenv("TREMOR_API_GROUP", raising=False)
+    monkeypatch.delenv("TREMOR_OWNER", raising=False)
     apigroup.reset_cache()
+    project.reset_cache()
     yield
     apigroup.reset_cache()
+    project.reset_cache()

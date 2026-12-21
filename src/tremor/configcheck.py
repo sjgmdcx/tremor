@@ -283,7 +283,12 @@ def check_config(
     return report
 
 
-_GROUP_SOURCES = {"env": f"from ${API_GROUP_ENV}", "config": "from apiGroup", "default": "default"}
+_GROUP_SOURCES = {
+    "env": f"from ${API_GROUP_ENV}",
+    "config": "from apiGroup",
+    "owner": "from owner",
+    "default": "default",
+}
 
 
 def summary(config: ToolConfig, api_group: ResolvedGroup | None = None) -> list[str]:

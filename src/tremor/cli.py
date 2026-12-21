@@ -1730,12 +1730,12 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    from tremor.apigroup import ApiGroupError
+    from tremor.project import ConfigValueError
 
     args = _parser().parse_args(argv)
     try:
         code: int = args.func(args)
-    except ApiGroupError as exc:
+    except ConfigValueError as exc:
         print(f"tremor: {exc}", file=sys.stderr)
         return 2
     return code

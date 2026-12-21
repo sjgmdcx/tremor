@@ -1,13 +1,13 @@
 """The API group of Tremor's custom resources, resolved in one place.
 
 Experiments and approvals are Kubernetes resources in an API group, and the
-group must be a DNS name its owner controls. Upstream uses
-:data:`DEFAULT_API_GROUP`. A fork sets its own, without editing code, in one of
-two ways. The first found wins:
+group must be a DNS name its owner controls. The first found wins:
 
 1. ``$TREMOR_API_GROUP``
 2. ``apiGroup`` in the tool config (``$TREMOR_CONFIG``, else
    ``~/.config/tremor/config.yaml``)
+3. ``tremor.<owner>.github.io``, from the owner (see :mod:`tremor.project`), so a
+   fork that sets only ``owner`` gets its own group
 
 Every place that builds an ``apiVersion``, a CRD, an RBAC rule, a label or an
 API call asks :func:`api_group`. It is resolved once per process, so a runner and
@@ -29,10 +29,17 @@ from functools import cache
 from pathlib import Path
 from typing import Literal
 
-import yaml
+from tremor.project import (
+    DEFAULT_OWNER,
+    ConfigValueError,
+    OwnerError,
+    default_api_group,
+    read_config_keys,
+    resolve_owner,
+)
 
-#: Upstream's group. Change this one value to move upstream to another domain.
-DEFAULT_API_GROUP = "tremor.sjgmdcx.github.io"
+#: Upstream's group, derived from upstream's owner (see :mod:`tremor.project`).
+DEFAULT_API_GROUP = default_api_group(DEFAULT_OWNER)
 API_GROUP_ENV = "TREMOR_API_GROUP"
 CONFIG_KEY = "apiGroup"
 
@@ -43,10 +50,11 @@ _LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
 #: Kubernetes reserves these for groups that went through its API review.
 _RESERVED = ("k8s.io", "kubernetes.io")
 
-Source = Literal["env", "config", "default"]
+#: ``owner``: derived from the owner set in $TREMOR_OWNER or the tool config.
+Source = Literal["env", "config", "owner", "default"]
 
 
-class ApiGroupError(ValueError):
+class ApiGroupError(ConfigValueError):
     """The configured API group cannot be used."""
 
 
@@ -90,20 +98,11 @@ def validate_api_group(group: str) -> str:
 
 
 def _config_group(path: Path) -> str | None:
-    # Imported here: toolconfig imports the schema, which imports this module's users.
-    from tremor.toolconfig import writable_by_others
-
-    if not path.exists():
-        return None
-    if writable_by_others(path):
-        raise ApiGroupError(
-            f"{path} is writable by other users; run chmod go-w {path} before Tremor will use it"
-        )
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as exc:
-        raise ApiGroupError(f"cannot read tool config {path}: {exc}") from exc
-    if not isinstance(data, dict) or data.get(CONFIG_KEY) is None:
+        data = read_config_keys(path)
+    except OwnerError as exc:
+        raise ApiGroupError(str(exc)) from exc
+    if data.get(CONFIG_KEY) is None:
         return None
     value = data[CONFIG_KEY]
     if not isinstance(value, str):
@@ -136,7 +135,10 @@ def resolve_api_group(
         return ResolvedGroup(from_env, "env", from_config, path)
     if from_config is not None:
         return ResolvedGroup(from_config, "config", from_config, path)
-    return ResolvedGroup(DEFAULT_API_GROUP, "default", None, path)
+    owner = resolve_owner(environ=env, config_path=path)
+    if owner.source == "default":
+        return ResolvedGroup(DEFAULT_API_GROUP, "default", None, path)
+    return ResolvedGroup(default_api_group(owner.owner), "owner", None, path)
 
 
 @cache

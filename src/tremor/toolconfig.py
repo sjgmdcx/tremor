@@ -6,7 +6,8 @@ the experiment. It lives at ``$TREMOR_CONFIG`` or ``~/.config/tremor/config.yaml
 
 .. code-block:: yaml
 
-    apiGroup: tremor.acme.example      # CRD group; default in tremor.apigroup
+    owner: acme                        # GitHub owner; the defaults below derive from it
+    apiGroup: tremor.acme.example      # CRD group; default tremor.<owner>.github.io
     allowedContexts: [kind-tremor]     # exact kubeconfig context names, default none
     protectedNamespaces: [monitoring]  # added to kube-system, kube-public, kube-node-lease
     nodeFaults:
@@ -79,6 +80,7 @@ from pydantic.alias_generators import to_camel
 from tremor.apigroup import validate_api_group
 from tremor.github_runs import GitHubRunConfig, ProjectConfig
 from tremor.platforms import validate_platform_url
+from tremor.project import validate_owner
 from tremor.schema import (
     MAX_CONTROL_PLANE_DURATION_SECONDS,
     MAX_NODES_CEILING,
@@ -331,6 +333,9 @@ class ToolConfig(_Model):
     #: API group of Tremor's custom resources. Unset: $TREMOR_API_GROUP, else the default.
     #: Set it once, before installing the CRDs; see tremor.apigroup.
     api_group: str | None = None
+    #: GitHub owner of this copy of Tremor. Unset: $TREMOR_OWNER, else upstream's.
+    #: The API group and runner image default from it; see tremor.project.
+    owner: str | None = None
     allowed_contexts: list[str] = Field(default_factory=list)
     protected_namespaces: list[str] = Field(default_factory=list)
     node_faults: NodeFaultConfig = Field(default_factory=NodeFaultConfig)
@@ -342,6 +347,11 @@ class ToolConfig(_Model):
     approvals: ApprovalSettings = Field(default_factory=ApprovalSettings)
     ledger: LedgerSettings = Field(default_factory=LedgerSettings)
     runner: RunnerSettings = Field(default_factory=RunnerSettings)
+
+    @field_validator("owner")
+    @classmethod
+    def _owner(cls, value: str | None) -> str | None:
+        return None if value is None else validate_owner(value)
 
     @field_validator("api_group")
     @classmethod

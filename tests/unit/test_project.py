@@ -30,7 +30,7 @@ def test_defaults_derive_from_the_owner() -> None:
     assert default_api_group("Acme") == "tremor.acme.github.io"
     assert image_repository("Acme") == "ghcr.io/acme/tremor-runner"
     assert source_repository("Acme") == "https://github.com/Acme/tremor"
-    assert apigroup.DEFAULT_API_GROUP == default_api_group(DEFAULT_OWNER)
+    assert default_api_group(DEFAULT_OWNER) == apigroup.DEFAULT_API_GROUP
 
 
 def test_owner_from_env_then_config_then_default(tmp_path: Path) -> None:

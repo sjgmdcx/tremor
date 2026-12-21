@@ -208,9 +208,7 @@ def test_owner_moves_the_runner_image(tmp_path: Path) -> None:
     root = _copy_repo(tmp_path)
     manifests.write(root, "chaos.acme.example", owner="acme")
     docs = [
-        d
-        for d in yaml.safe_load_all((root / "deploy/runner/runner.yaml").read_text("utf-8"))
-        if d
+        d for d in yaml.safe_load_all((root / "deploy/runner/runner.yaml").read_text("utf-8")) if d
     ]
     (deploy,) = [d for d in docs if d["kind"] == "Deployment"]
     (container,) = deploy["spec"]["template"]["spec"]["containers"]

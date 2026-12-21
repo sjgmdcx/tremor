@@ -127,7 +127,12 @@ def cmd_manifests(args: argparse.Namespace) -> int:
     out = Path(args.out) if args.out else None
     experiments = [Path(d) for d in args.experiments]
     resolved = resolved_api_group()
-    where = {"env": "$TREMOR_API_GROUP", "config": "apiGroup", "default": "the default"}
+    where = {
+        "env": "$TREMOR_API_GROUP",
+        "config": "apiGroup",
+        "owner": "owner",
+        "default": "the default",
+    }
     print(f"API group: {resolved.group} (from {where[resolved.source]})")
     if args.check:
         stale = manifests.stale_files(root, out=out, experiments=experiments)
