@@ -13,7 +13,7 @@ from tremor.engines.base import (
     UndoRecorder,
 )
 from tremor.ledger import EntryState, Ledger
-from tremor.runner import RunStatus, Verdict, run_experiment
+from tremor.runner import LedgerNote, RunResult, RunStatus, Verdict, run_experiment
 from tremor.schema import Experiment, parse_experiment
 
 from .fakes import FakeClock, FakeEngine, FakeProber
@@ -58,13 +58,18 @@ class RecordingEngine(FakeEngine):
         return super().inject(experiment, dry_run=dry_run)
 
 
+def _note(result: RunResult) -> LedgerNote:
+    assert result.ledger is not None
+    return result.ledger
+
+
 def _run(
     experiment: Experiment,
     store: MemoryStore,
     engine: FakeEngine | None = None,
     prober: FakeProber | None = None,
     dry_run: bool = False,
-) -> tuple[object, FakeEngine]:
+) -> tuple[RunResult, FakeEngine]:
     clock = FakeClock()
     engine = engine or RecordingEngine(store=store)
     result = run_experiment(
@@ -89,11 +94,11 @@ def test_entry_written_before_inject_and_deleted_after_restore(experiment: Exper
     assert "replace run0001 open" in store.writes  # the undo step
     assert store.writes[-1] == "delete run0001"
     assert store.list() == []
-    assert result.run_id == "run0001"  # type: ignore[attr-defined]
-    assert result.ledger is not None  # type: ignore[attr-defined]
-    assert result.ledger.state == "closed"  # type: ignore[attr-defined]
-    assert result.ledger.entry == "tremor-fault-run0001"  # type: ignore[attr-defined]
-    assert result.verdict is Verdict.HELD  # type: ignore[attr-defined]
+    assert result.run_id == "run0001"
+    assert result.ledger is not None
+    assert _note(result).state == "closed"
+    assert _note(result).entry == "tremor-fault-run0001"
+    assert result.verdict is Verdict.HELD
 
 
 def test_engine_bound_to_run_id_and_unbound_after(experiment: Experiment) -> None:
@@ -108,9 +113,9 @@ def test_open_failure_injects_nothing(experiment: Experiment) -> None:
     result, engine = _run(experiment, store)
     assert not any(c.startswith("inject") for c in engine.calls)
     assert "restore" not in engine.calls
-    assert result.status is RunStatus.FAILED  # type: ignore[attr-defined]
-    assert "ledger" in (result.error or "")  # type: ignore[attr-defined]
-    assert result.ledger.state == "not-written"  # type: ignore[attr-defined]
+    assert result.status is RunStatus.FAILED
+    assert "ledger" in (result.error or "")
+    assert _note(result).state == "not-written"
 
 
 def test_record_failure_stops_the_change_and_restores(experiment: Experiment) -> None:
@@ -122,9 +127,9 @@ def test_record_failure_stops_the_change_and_restores(experiment: Experiment) ->
 
     store = FailAfterCreate()
     result, engine = _run(experiment, store)
-    assert result.status is RunStatus.FAILED  # type: ignore[attr-defined]
+    assert result.status is RunStatus.FAILED
     assert "restore" in engine.calls
-    assert "could not record" in (result.error or "")  # type: ignore[attr-defined]
+    assert "could not record" in (result.error or "")
 
 
 def test_failed_restore_leaves_entry_open(experiment: Experiment) -> None:
@@ -135,14 +140,14 @@ def test_failed_restore_leaves_entry_open(experiment: Experiment) -> None:
     assert stored.entry.state is EntryState.OPEN
     assert stored.entry.restore_detail == "1/2 ready after 120s"
     assert [a.label for a in stored.entry.actions] == ["uncordon worker-1"]
-    assert result.ledger.state == "open"  # type: ignore[attr-defined]
+    assert _note(result).state == "open"
 
 
 def test_abort_still_closes_after_restore(experiment: Experiment) -> None:
     store = MemoryStore()
     prober = FakeProber(script={"demo-responds": [True, False]})
     result, engine = _run(experiment, store, prober=prober)
-    assert result.status is RunStatus.ABORTED  # type: ignore[attr-defined]
+    assert result.status is RunStatus.ABORTED
     assert engine.calls.index("halt") < engine.calls.index("restore")
     assert store.list() == []
 
@@ -150,23 +155,23 @@ def test_abort_still_closes_after_restore(experiment: Experiment) -> None:
 def test_close_failure_is_reported_not_fatal(experiment: Experiment) -> None:
     store = MemoryStore(fail_delete=True)
     result, _ = _run(experiment, store)
-    assert result.verdict is Verdict.HELD  # type: ignore[attr-defined]
-    assert result.ledger.state == "open"  # type: ignore[attr-defined]
-    assert "delete refused" in result.ledger.detail  # type: ignore[attr-defined]
+    assert result.verdict is Verdict.HELD
+    assert _note(result).state == "open"
+    assert "delete refused" in (_note(result).detail or "")
 
 
 def test_dry_run_writes_nothing(experiment: Experiment) -> None:
     store = MemoryStore()
     result, _ = _run(experiment, store, dry_run=True)
     assert store.writes == []
-    assert result.ledger is None  # type: ignore[attr-defined]
+    assert result.ledger is None
 
 
 def test_not_steady_writes_nothing(experiment: Experiment) -> None:
     store = MemoryStore()
     prober = FakeProber(script={"demo-responds": [False]})
     result, _ = _run(experiment, store, prober=prober)
-    assert result.status is RunStatus.NOT_STEADY  # type: ignore[attr-defined]
+    assert result.status is RunStatus.NOT_STEADY
     assert store.writes == []
 
 
@@ -174,14 +179,14 @@ def test_engine_without_recorder_still_gets_an_entry(experiment: Experiment) -> 
     store = MemoryStore()
     result, _ = _run(experiment, store, engine=FakeEngine())
     assert store.writes == ["create run0001", "delete run0001"]
-    assert result.ledger.state == "closed"  # type: ignore[attr-defined]
+    assert _note(result).state == "closed"
 
 
 def test_inject_error_after_open_restores_and_closes(experiment: Experiment) -> None:
     store = MemoryStore()
     engine = RecordingEngine(store=store, fail_inject=True)
     result, _ = _run(experiment, store, engine=engine)
-    assert result.status is RunStatus.FAILED  # type: ignore[attr-defined]
+    assert result.status is RunStatus.FAILED
     assert "restore" in engine.calls
     assert store.list() == []
 
@@ -191,5 +196,5 @@ def test_run_id_generated_when_not_given(experiment: Experiment) -> None:
     result = run_experiment(
         experiment, FakeEngine(), prober=FakeProber(), sleep=clock.sleep, clock=clock
     )
-    assert len(result.run_id) == 12
+    assert len(result.run_id or "") == 12
     assert result.ledger is None
