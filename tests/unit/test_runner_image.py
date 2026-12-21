@@ -289,3 +289,23 @@ def test_workflow_checks_the_image_before_publishing_and_signs_keyless() -> None
     assert "image" in publish["needs"]
     # Pull requests build and check the image but never publish or sign it.
     assert "github.event_name != 'pull_request'" in publish["if"]
+
+
+# --- example pod ----------------------------------------------------------------------
+
+
+def test_example_pod_meets_pod_security_restricted() -> None:
+    docs = list(yaml.safe_load_all((ROOT / "examples" / "runner" / "pod.yaml").read_text()))
+    namespace, pod = docs
+    assert namespace["metadata"]["labels"]["pod-security.kubernetes.io/enforce"] == "restricted"
+    spec = pod["spec"]
+    assert spec["securityContext"]["runAsNonRoot"] is True
+    assert spec["securityContext"]["runAsUser"] == 65532
+    assert spec["securityContext"]["seccompProfile"]["type"] == "RuntimeDefault"
+    assert spec["automountServiceAccountToken"] is False
+    (container,) = spec["containers"]
+    context = container["securityContext"]
+    assert context["allowPrivilegeEscalation"] is False
+    assert context["readOnlyRootFilesystem"] is True
+    assert context["capabilities"]["drop"] == ["ALL"]
+    assert "add" not in context["capabilities"]
