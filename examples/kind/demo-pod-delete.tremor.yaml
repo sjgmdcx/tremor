@@ -1,33 +1,34 @@
-apiVersion: tremor/v1alpha1
+apiVersion: tremor.sjgmdcx.github.io/v1alpha1
 kind: Experiment
 metadata:
   name: demo-survives-pod-loss
+spec:
   description: Delete one of three demo pods and check the service keeps answering.
-hypothesis: >-
-  Deleting one demo pod does not interrupt the service, and the Deployment is
-  back at three ready pods within 90 seconds.
-steadyState:
-  allowedHosts:
-    - 127.0.0.1
-  intervalSeconds: 2
-  probes:
-    - name: demo-responds
-      type: http
-      url: http://127.0.0.1:30080/
-      expectStatus: 200
-      timeoutSeconds: 2
-      toleratedFailures: 2  # a brief blip while endpoints update is not a refutation
-fault:
-  type: pod-delete
-  gracePeriodSeconds: 0
-blastRadius:
-  namespace: tremor-demo
-  labelSelector: app=demo
-  maxPods: 1
-abortConditions:
-  # Tolerate a single blip while endpoints update; three in a row is an outage.
-  - probe: demo-responds
-    consecutiveFailures: 3
-duration: 30s
-restore:
-  timeoutSeconds: 90
+  hypothesis: >-
+    Deleting one demo pod does not interrupt the service, and the Deployment is
+    back at three ready pods within 90 seconds.
+  steadyState:
+    allowedHosts:
+      - 127.0.0.1
+    intervalSeconds: 2
+    probes:
+      - name: demo-responds
+        type: http
+        url: http://127.0.0.1:30080/
+        expectStatus: 200
+        timeoutSeconds: 2
+        toleratedFailures: 2  # a brief blip while endpoints update is not a refutation
+  fault:
+    type: pod-delete
+    gracePeriodSeconds: 0
+  blastRadius:
+    namespace: tremor-demo
+    labelSelector: app=demo
+    maxPods: 1
+  abortConditions:
+    # Tolerate a single blip while endpoints update; three in a row is an outage.
+    - probe: demo-responds
+      consecutiveFailures: 3
+  duration: 30s
+  restore:
+    timeoutSeconds: 90

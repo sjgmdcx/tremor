@@ -1,33 +1,34 @@
-apiVersion: tremor/v1alpha1
+apiVersion: tremor.sjgmdcx.github.io/v1alpha1
 kind: Experiment
 metadata:
   name: web-survives-node-cordon
+spec:
   description: Cordon one worker; running pods stay put.
-hypothesis: >-
-  Cordoning one worker does not interrupt the web service.
-steadyState:
-  allowedHosts:
-    - 127.0.0.1
-  intervalSeconds: 2
-  probes:
-    - name: web-responds
-      type: http
-      url: http://127.0.0.1:30090/
-      expectStatus: 200
-      timeoutSeconds: 2
-      toleratedFailures: 2  # a brief blip while endpoints update is not a refutation
-fault:
-  type: node-cordon
-nodes:
-  names:
-    - tremor-nodes-worker
-blastRadius:
-  # The workload whose recovery is judged. A drain evicts every eligible pod on the node.
-  namespace: tremor-nodes
-  labelSelector: app=web
-abortConditions:
-  - probe: web-responds
-    consecutiveFailures: 3
-duration: 20s
-restore:
-  timeoutSeconds: 120
+  hypothesis: >-
+    Cordoning one worker does not interrupt the web service.
+  steadyState:
+    allowedHosts:
+      - 127.0.0.1
+    intervalSeconds: 2
+    probes:
+      - name: web-responds
+        type: http
+        url: http://127.0.0.1:30090/
+        expectStatus: 200
+        timeoutSeconds: 2
+        toleratedFailures: 2  # a brief blip while endpoints update is not a refutation
+  fault:
+    type: node-cordon
+  nodes:
+    names:
+      - tremor-nodes-worker
+  blastRadius:
+    # The workload whose recovery is judged. A drain evicts every eligible pod on the node.
+    namespace: tremor-nodes
+    labelSelector: app=web
+  abortConditions:
+    - probe: web-responds
+      consecutiveFailures: 3
+  duration: 20s
+  restore:
+    timeoutSeconds: 120
