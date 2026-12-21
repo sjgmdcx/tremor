@@ -19,7 +19,7 @@ If a change can only be made by editing an upstream path, that is a gap in Tremo
 
 ## Where settings come from
 
-Tremor reads one YAML file, the tool config. Its path is `$TREMOR_CONFIG`, else `~/.config/tremor/config.yaml`. Every organisation setting lives there: allowed contexts, protected namespaces, fault limits, chaosd TLS paths, GitHub-hosted runs, sinks, trackers and approvers. `config/tremor.example.yaml` lists every key.
+Tremor reads one YAML file, the tool config. Its path is `$TREMOR_CONFIG`, else `~/.config/tremor/config.yaml`. Every organisation setting lives there: allowed contexts, protected namespaces, fault limits, chaosd TLS paths, GitHub-hosted runs, sinks, trackers, approvers and the fault ledger namespace. `config/tremor.example.yaml` lists every key.
 
 Credentials never go in the file. Each sink and tracker reads its credential from an environment variable, which a pod fills from a Secret. Unknown keys are refused, so a `token:` key is an error rather than a secret quietly committed to git.
 

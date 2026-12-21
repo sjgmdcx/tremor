@@ -15,8 +15,9 @@ whichever engine injected the fault.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
@@ -101,3 +102,59 @@ class PlansRestore(Protocol):
     def planned_restore(self, experiment: Experiment) -> list[str]:
         """Manual undo steps, written into the report before the fault starts."""
         ...
+
+
+#: The kinds of undo step the fault ledger knows how to carry out without the run.
+UndoKind = Literal[
+    "delete-chaos-object",
+    "uncordon",
+    "start-vm",
+    "recover-chaosd",
+    "restore-manifest",
+]
+
+
+class UndoAction(BaseModel):
+    """One step that undoes a change an engine is about to make.
+
+    Engines record it in the fault ledger *before* making the change, with every
+    detail needed to undo it later from another process that has never seen the
+    experiment file. Each undo must be safe to repeat and safe to run when the change
+    never happened.
+    """
+
+    model_config = ConfigDict(frozen=True, alias_generator=to_camel, populate_by_name=True)
+
+    kind: UndoKind
+    label: str
+    #: The command a person runs if Tremor cannot undo the change itself.
+    manual: str
+    params: dict[str, str] = Field(default_factory=dict)
+
+
+#: Called by an engine before each change. Raises if the step could not be recorded,
+#: in which case the engine must not make the change.
+UndoRecorder = Callable[[UndoAction], None]
+
+
+@runtime_checkable
+class RecordsUndo(Protocol):
+    """An engine that reports each change it makes to the fault ledger before making it."""
+
+    def set_undo_recorder(self, recorder: UndoRecorder | None, run_id: str) -> None:
+        """Use ``recorder`` for this run. ``run_id`` names the run in any marker it leaves."""
+        ...
+
+
+def record_undo(recorder: UndoRecorder | None, action: UndoAction) -> None:
+    """Record ``action`` before a change. Raises :class:`EngineError` if it was not recorded."""
+    if recorder is None:
+        return
+    try:
+        recorder(action)
+    except EngineError:
+        raise
+    except Exception as exc:
+        raise EngineError(
+            f"could not record {action.label!r} in the fault ledger, so it was not done: {exc}"
+        ) from exc

@@ -57,3 +57,10 @@ trackers: {}
 # approval label for GitHub-hosted runs. Empty means anyone.
 approvals:
   approvers: []
+
+# Namespace of the fault ledger in each target cluster: one ConfigMap per fault in
+# progress, so tremor recover can undo it if the run is killed. Unset means the
+# runner pod's own namespace, else default. TREMOR_LEDGER_NAMESPACE and
+# --ledger-namespace override it.
+ledger: {}
+#   namespace: tremor-system

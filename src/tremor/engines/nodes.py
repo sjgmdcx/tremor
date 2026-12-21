@@ -34,7 +34,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from tremor.engines.base import EngineError, Injection, RestoreResult, TargetSnapshot
+from tremor.engines.base import (
+    EngineError,
+    Injection,
+    RestoreResult,
+    TargetSnapshot,
+    UndoAction,
+    UndoRecorder,
+    record_undo,
+)
 from tremor.engines.chaosd import ChaosdClient, ChaosdNotFoundError
 from tremor.engines.cloud import VmAdapter, VmRef
 from tremor.engines.kubernetes import DEFAULT_REQUEST_TIMEOUT, KubernetesEngine, _describe
@@ -49,6 +57,9 @@ from tremor.toolconfig import ToolConfig
 
 #: Set on nodes Tremor cordons, so a run killed with SIGKILL leaves a trace.
 CORDON_ANNOTATION = "tremor/cordoned-by"
+#: Set with it: the run that cordoned the node, so ``tremor recover`` only uncordons
+#: nodes this run cordoned.
+RUN_ID_ANNOTATION = "tremor/run-id"
 NODE_NAME_ENV = "TREMOR_NODE_NAME"
 CONTROL_PLANE_LABELS = (
     "node-role.kubernetes.io/control-plane",
@@ -197,6 +208,12 @@ class NodeEngine:
         self._cordoned: set[str] = set()
         #: Nodes Tremor changed, or tried to change. Restore checks only these.
         self._touched: set[str] = set()
+        self._recorder: UndoRecorder | None = None
+        self._run_id: str | None = None
+
+    def set_undo_recorder(self, recorder: UndoRecorder | None, run_id: str) -> None:
+        self._recorder = recorder
+        self._run_id = run_id
 
     @classmethod
     def from_kubeconfig(
@@ -342,6 +359,16 @@ class NodeEngine:
         )
 
     def _cordon(self, name: str, experiment: Experiment) -> None:
+        if name not in self._cordoned:
+            record_undo(
+                self._recorder,
+                UndoAction(
+                    kind="uncordon",
+                    label=f"uncordon {name}",
+                    manual=self._manual_uncordon(name),
+                    params={"node": name, "runId": self._run_id or ""},
+                ),
+            )
         self._touched.add(name)
         if name not in self._cordoned:
             self._cordoned.add(name)
@@ -349,7 +376,7 @@ class NodeEngine:
                 _Undo(
                     label=f"uncordon {name}",
                     run=lambda: self._patch_cordon(name, None),
-                    manual=f"kubectl --context {self._context or '<context>'} uncordon {name}",
+                    manual=self._manual_uncordon(name),
                 )
             )
         stamp = f"{experiment.metadata.name}@{datetime.now(timezone.utc).isoformat()}"
@@ -358,10 +385,14 @@ class NodeEngine:
         except Exception as exc:
             raise EngineError(f"cordoning node {name!r} failed: {_describe(exc)}") from exc
 
+    def _manual_uncordon(self, name: str) -> str:
+        return f"kubectl --context {self._context or '<context>'} uncordon {name}"
+
     def _patch_cordon(self, name: str, stamp: str | None) -> None:
+        run_id = self._run_id if stamp is not None else None
         body = {
             "spec": {"unschedulable": stamp is not None},
-            "metadata": {"annotations": {CORDON_ANNOTATION: stamp}},
+            "metadata": {"annotations": {CORDON_ANNOTATION: stamp, RUN_ID_ANNOTATION: run_id}},
         }
         self._api.patch_node(name, body, _request_timeout=self._timeout)
 
@@ -512,6 +543,20 @@ class NodeEngine:
         vm = self._vm
         if vm is None:  # checked in _plan_stop
             raise EngineError("no VM adapter")
+        record_undo(
+            self._recorder,
+            UndoAction(
+                kind="start-vm",
+                label=f"start {ref.instance_id} (node {name})",
+                manual=vm.manual_start(ref),
+                params={
+                    "provider": ref.provider,
+                    "instanceId": ref.instance_id,
+                    "region": ref.region,
+                    "node": name,
+                },
+            ),
+        )
         self._touched.add(name)
         self._undo.append(
             _Undo(
@@ -563,6 +608,15 @@ class NodeEngine:
             except ChaosdNotFoundError:
                 return
 
+        record_undo(
+            self._recorder,
+            UndoAction(
+                kind="recover-chaosd",
+                label=f"recover chaosd attack {uid} on node {name}",
+                manual=client.manual_recover(host, uid),
+                params={"host": host, "uid": uid, "node": name},
+            ),
+        )
         self._touched.add(name)
         self._undo.append(
             _Undo(
@@ -661,3 +715,76 @@ class NodeEngine:
                     ],
                 )
             self._sleep(min(RESTORE_POLL_SECONDS, max(deadline - self._clock(), 0)))
+
+
+# --- undo from the fault ledger, without the run ------------------------------------
+
+Undo = Callable[[UndoAction], tuple[str, str]]
+
+
+def uncordon_undoer(core_v1: Any, *, request_timeout: float = DEFAULT_REQUEST_TIMEOUT) -> Undo:
+    """Uncordon a node, but only if this run's marker is still on it."""
+
+    def undo(action: UndoAction) -> tuple[str, str]:
+        name = action.params["node"]
+        run_id = action.params.get("runId", "")
+        try:
+            node = core_v1.read_node(name, _request_timeout=request_timeout)
+        except Exception as exc:
+            if getattr(exc, "status", None) == 404:
+                return "left-alone", f"node {name} not found; nothing to uncordon"
+            raise EngineError(f"reading node {name} failed: {_describe(exc)}") from exc
+        annotations = getattr(node.metadata, "annotations", None) or {}
+        marker = annotations.get(RUN_ID_ANNOTATION)
+        if run_id and marker == run_id:
+            body = {
+                "spec": {"unschedulable": False},
+                "metadata": {"annotations": {CORDON_ANNOTATION: None, RUN_ID_ANNOTATION: None}},
+            }
+            try:
+                core_v1.patch_node(name, body, _request_timeout=request_timeout)
+            except Exception as exc:
+                raise EngineError(f"uncordoning {name} failed: {_describe(exc)}") from exc
+            return "undone", f"uncordoned {name}"
+        if not getattr(node.spec, "unschedulable", False):
+            return "already-undone", f"node {name} is schedulable"
+        return (
+            "left-alone",
+            f"node {name} is cordoned, but not by this run (marker {marker!r}); left as it is",
+        )
+
+    return undo
+
+
+def vm_undoer(adapter_for: Callable[[str], VmAdapter]) -> Undo:
+    """Start a stopped VM. A running or starting VM is left as it is."""
+
+    def undo(action: UndoAction) -> tuple[str, str]:
+        p = action.params
+        vm = adapter_for(p["provider"])
+        ref = VmRef(provider=p["provider"], instance_id=p["instanceId"], region=p["region"])
+        state = vm.describe(ref).state
+        if state in {"running", "pending"}:
+            return "already-undone", f"instance {ref.instance_id} is {state}"
+        if state != "stopped":
+            raise EngineError(
+                f"instance {ref.instance_id} is {state}; it can be started once it is stopped"
+            )
+        vm.start(ref)
+        return "undone", f"started instance {ref.instance_id}"
+
+    return undo
+
+
+def chaosd_undoer(client: ChaosdClient) -> Undo:
+    """Recover a chaosd attack. An attack chaosd no longer knows is already gone."""
+
+    def undo(action: UndoAction) -> tuple[str, str]:
+        host, uid = action.params["host"], action.params["uid"]
+        try:
+            client.recover(host, uid)
+        except ChaosdNotFoundError:
+            return "already-undone", f"chaosd on {host} has no attack {uid}"
+        return "undone", f"recovered chaosd attack {uid} on {host}"
+
+    return undo

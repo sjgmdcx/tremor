@@ -2,6 +2,21 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## Fault ledger and `tremor recover`
+
+**New**
+
+- Before a real injection, `tremor run` writes a fault ledger entry (a ConfigMap named `tremor-fault-<run id>`) in the target cluster, and deletes it after a successful restore. See [Fault ledger and recovery](../README.md#fault-ledger-and-recovery).
+- `tremor recover` undoes faults left by runs that were killed before they could restore.
+- `ledger.namespace` in the tool config sets the ledger's namespace. `$TREMOR_LEDGER_NAMESPACE` and `--ledger-namespace` override it. Unset, it is the runner pod's namespace, else `default`.
+- `report.json` has two new fields, `runId` and `ledger`.
+
+**Changed behaviour**
+
+- Every real `tremor run` now needs `get`, `list`, `create`, `patch` and `delete` on `configmaps` in the ledger namespace. Without them the run stops before it touches the cluster. Dry runs do not need them.
+- `tremor run` refuses to start while the ledger holds a fault from an earlier run that was never undone. Run `tremor recover` first.
+- Nodes cordoned by Tremor carry a new `tremor/run-id` annotation, and Chaos Mesh objects a `tremor.dev/run-id` label.
+
 ## Fork config model and `tremor config check`
 
 **New**
