@@ -171,7 +171,7 @@ def _layer(files: dict[str, bytes]) -> bytes:
 
 
 def _layout(
-    tmp_path: Path, files: dict[str, bytes], user: str = "65532", flat: bool = False
+    tmp_path: Path, files: dict[str, bytes], user: str = "65532", apko: bool = False
 ) -> Path:
     layout = tmp_path / "oci"
     layout.mkdir()
@@ -202,25 +202,23 @@ def _layout(
                 **manifest,
             }
         )
-    index = _blob(
-        layout,
-        json.dumps(
-            {
-                "schemaVersion": 2,
-                "mediaType": "application/vnd.oci.image.index.v1+json",
-                "manifests": manifests,
-            }
-        ).encode(),
-    )
+    index_bytes = json.dumps(
+        {
+            "schemaVersion": 2,
+            "mediaType": "application/vnd.oci.image.index.v1+json",
+            "manifests": manifests,
+        }
+    ).encode()
+    if apko:
+        # apko writes the multi-architecture index itself as index.json.
+        (layout / "index.json").write_bytes(index_bytes)
+        return layout
+    index = _blob(layout, index_bytes)
     (layout / "index.json").write_text(
         json.dumps(
             {
                 "schemaVersion": 2,
-                # apko also lists each image manifest next to the index.
-                "manifests": [
-                    {"mediaType": "application/vnd.oci.image.index.v1+json", **index},
-                    *(manifests if flat else []),
-                ],
+                "manifests": [{"mediaType": "application/vnd.oci.image.index.v1+json", **index}],
             }
         )
     )
@@ -239,10 +237,21 @@ def test_clean_image_passes_and_reports_each_architecture(tmp_path: Path) -> Non
     assert re.fullmatch(r"sha256:[0-9a-f]{64}", result.index_digest)
 
 
-def test_layout_listing_the_index_and_its_manifests_reads_the_index(tmp_path: Path) -> None:
-    result = inspect_image.inspect(_layout(tmp_path, CLEAN, flat=True), BUDGET)
+def test_apko_layout_is_read_and_wrapped_for_skopeo(tmp_path: Path) -> None:
+    layout = _layout(tmp_path, CLEAN, apko=True)
+    expected = "sha256:" + hashlib.sha256((layout / "index.json").read_bytes()).hexdigest()
+    result = inspect_image.inspect(layout, BUDGET)
     assert result.ok, result.problems
     assert len(result.images) == 2
+    assert result.index_digest == expected
+    # Wrapped, index.json names the index by ref so `skopeo copy --all oci:DIR:REF` copies
+    # every architecture and keeps the digest.
+    inspect_image.wrap(layout, "tremor-runner")
+    top = json.loads((layout / "index.json").read_text())
+    (entry,) = top["manifests"]
+    assert entry["digest"] == expected
+    assert entry["annotations"]["org.opencontainers.image.ref.name"] == "tremor-runner"
+    assert inspect_image.inspect(layout, BUDGET).index_digest == expected
 
 
 @pytest.mark.parametrize(
