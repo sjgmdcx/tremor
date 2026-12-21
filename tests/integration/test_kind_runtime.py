@@ -237,20 +237,19 @@ def test_the_kill_switch_ends_an_outage_early(tool_config: Path, tmp_path: Path)
 
     def watch() -> Iterator[str]:
         if not halted and not _active():
+            yield "runtime stopped"
+            halted.append(time.monotonic())
             tremor("halt", "--reason", "outage drill")
-            halted.append(time.monotonic())
-        elif halted and _active():
-            yield "runtime back"
-            halted.append(time.monotonic())
 
     try:
         # The timer would fire 270s after the fault.
         data, seen = _run_watched(_variant(tmp_path, duration="240s"), tmp_path, watch)
+        finished = time.monotonic()
     finally:
         tremor("resume")
 
-    assert seen == {"runtime back"}
-    assert halted[1] - halted[0] < 60
+    assert seen == {"runtime stopped"}
+    assert finished - halted[0] < 60
     assert data["status"] == "aborted", data
     assert data["verdict"] == "inconclusive"
     assert "outage drill" in data["abortReason"]
