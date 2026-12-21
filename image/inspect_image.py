@@ -42,6 +42,7 @@ class ImageSummary:
     compressed_bytes: int
     uncompressed_bytes: int
     files: int
+    largest: list[tuple[str, int]] = field(default_factory=list)
 
 
 @dataclass
@@ -90,7 +91,12 @@ class _Counter:
         return data
 
 
-def _scan_layer(path: Path) -> tuple[int, list[str], int]:
+# Sizes are grouped by this many leading path parts, which separates site-packages
+# entries and stdlib from each other: usr/lib/python3.13/site-packages/kubernetes.
+GROUP_DEPTH = 5
+
+
+def _scan_layer(path: Path, sizes: dict[str, int]) -> tuple[int, list[str], int]:
     """Uncompressed size, forbidden paths and file count of one gzip layer."""
     bad: list[str] = []
     files = 0
@@ -99,8 +105,12 @@ def _scan_layer(path: Path) -> tuple[int, list[str], int]:
         with tarfile.open(fileobj=counter, mode="r|") as tar:  # type: ignore[call-overload]
             for member in tar:
                 files += 1
-                if _forbidden(member.name):
-                    bad.append(member.name.lstrip("./"))
+                name = member.name.lstrip("./")
+                if _forbidden(name):
+                    bad.append(name)
+                if member.isfile():
+                    group = "/".join(PurePosixPath(name).parts[:GROUP_DEPTH])
+                    sizes[group] = sizes.get(group, 0) + member.size
         while counter.read(1 << 20):
             pass
     return counter.count, bad, files
@@ -159,8 +169,9 @@ def inspect(layout: Path, budget: dict[str, int]) -> Result:
         compressed = sum(int(layer["size"]) for layer in manifest["layers"])
         uncompressed = 0
         files = 0
+        sizes: dict[str, int] = {}
         for layer in manifest["layers"]:
-            size, bad, count = _scan_layer(_blob(layout, layer["digest"]))
+            size, bad, count = _scan_layer(_blob(layout, layer["digest"]), sizes)
             uncompressed += size
             files += count
             result.problems.extend(f"{arch}: forbidden path {p}" for p in bad)
@@ -172,8 +183,9 @@ def inspect(layout: Path, budget: dict[str, int]) -> Result:
                     f"{arch}: {key} {actual} is over the budget of {budget[key]} "
                     "(image/budget.json)"
                 )
+        largest = sorted(sizes.items(), key=lambda item: (-item[1], item[0]))[:15]
         result.images.append(
-            ImageSummary(arch, ref["digest"], user, compressed, uncompressed, files)
+            ImageSummary(arch, ref["digest"], user, compressed, uncompressed, files, largest)
         )
     return result
 
@@ -195,6 +207,10 @@ def main(argv: list[str] | None = None) -> int:
             f"{image.uncompressed_bytes / 1e6:.1f} MB uncompressed, {image.files} files, "
             f"user {image.user}, {image.digest}"
         )
+    if result.images:
+        print(f"largest directories ({result.images[0].arch}, uncompressed):")
+        for path, size in result.images[0].largest:
+            print(f"  {size / 1e6:7.1f} MB  {path}")
     print(
         f"budget: {budget['compressedBytes'] / 1e6:.1f} MB compressed, "
         f"{budget['uncompressedBytes'] / 1e6:.1f} MB uncompressed"
