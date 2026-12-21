@@ -2,6 +2,21 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## Helm chart
+
+**New**
+
+- `deploy/helm/tremor/` installs the runner, the CRDs, both service accounts, their Roles, one ClusterRole per fault type, NetworkPolicies and a policy guarding the tool config. See its README.
+- `config/helm-values.example.yaml` is the template for the fork's `config/helm-values.yaml`.
+- `make crds` regenerates the CRDs in `deploy/crds/` and in the chart.
+
+**Changed behaviour**
+
+- `deploy/runner/` is removed. Install with the chart, or `helm template` it for plain manifests. If you applied `deploy/runner/` by hand, uninstall those objects first: the chart creates objects with the same names.
+- No fault is granted by default. List the namespaces for pod faults and enable node faults one by one in the values. The old example RoleBinding for `tremor-demo` is gone.
+- Run Jobs may reach only DNS and the Kubernetes API until you add egress rules for their probes, sinks and trackers (`networkPolicy.job.extraEgress`).
+- The chart has no default image. Set `image.repository` and `image.digest` to the image your fork's workflow published.
+
 ## Experiments as resources and the in-cluster runner
 
 **New**
@@ -10,7 +25,7 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 - `tremor convert FILE` rewrites an old `tremor/v1alpha1` file as a resource. `--in-place` overwrites it. YAML comments are not kept.
 - `tremor approve --as-resource` prints an `ExperimentApproval` for a resource, to commit where reviewers merge.
 - `tremor crds` prints the CRDs. `--write DIR` refreshes them.
-- `tremor runner` runs the in-cluster runner. It starts one Job per approved run. `tremor run-resource` is the Job's entrypoint. It checks the approval again before injecting. Manifests are in `deploy/runner/`.
+- `tremor runner` runs the in-cluster runner. It starts one Job per approved run. `tremor run-resource` is the Job's entrypoint. It checks the approval again before injecting. Manifests were in `deploy/runner/` (replaced by the Helm chart).
 - Pods authenticate with their service account. The kubeconfig is not read in a pod. `in-cluster` is the context name for that cluster.
 - `runner:` section in the tool config. See `config/tremor.example.yaml`.
 
@@ -18,7 +33,7 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 
 - Old `tremor/v1alpha1` files still validate and run. `tremor validate` prints how to convert them.
 - `metadata.description` moves to `spec.description` in resources, because Kubernetes drops unknown metadata fields.
-- The runner needs a Role, the leader Lease and the ledger ConfigMaps. See `deploy/runner/rbac.yaml`.
+- The runner needs a Role, the leader Lease and the ledger ConfigMaps. The Helm chart now creates these.
 
 ## Runner image
 

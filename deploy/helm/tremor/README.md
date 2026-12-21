@@ -1,0 +1,96 @@
+# Tremor Helm chart
+
+Installs Tremor's in-cluster runner into one namespace, with:
+
+- the `Experiment` and `ExperimentApproval` CRDs, kept on uninstall,
+- the runner Deployment (two replicas, leader election, a PodDisruptionBudget),
+- the `tremor-runner` and `tremor-job` service accounts, with a Role each in the release namespace,
+- one ClusterRole per fault type, bound only where you opt in,
+- NetworkPolicies for the runner and its Jobs,
+- a ValidatingAdmissionPolicy that keeps Tremor's own accounts off its tool config.
+
+Everything passes Pod Security `restricted`: non-root, no capabilities, no privilege escalation, `RuntimeDefault` seccomp and a read-only root filesystem. It needs Kubernetes 1.30 or later and is tested on kind with 1.35 and 1.37. It does not need SSH, host access or a privileged pod, so it suits Talos and other API-only clusters as well as EKS, GKE and AKS.
+
+The optional console pod is not part of this chart yet.
+
+## Install from a fork
+
+Forks own `config/`, so their values and tool config live there and merging upstream never conflicts with them. Do not edit `deploy/helm/tremor/values.yaml`.
+
+```sh
+cp config/helm-values.example.yaml config/helm-values.yaml
+cp config/tremor.example.yaml config/tremor.yaml     # if you have not already
+$EDITOR config/helm-values.yaml config/tremor.yaml
+uv run tremor config check config/tremor.yaml
+
+kubectl create namespace tremor-system
+kubectl label namespace tremor-system pod-security.kubernetes.io/enforce=restricted
+helm upgrade --install tremor deploy/helm/tremor --namespace tremor-system \
+  -f config/helm-values.yaml --set-file config.toolConfig=config/tremor.yaml
+```
+
+The chart fills in `runner.jobServiceAccount`, `runner.configMap`, `runner.credentialsSecret` and `ledger.namespace` in the tool config. A file that sets one of them to something else is refused. Unknown values are refused too, so a typo fails the install instead of being ignored.
+
+Flux and Argo CD can install the chart from the fork's Git repository with the same two files. For plain manifests, use `helm template` with the same arguments.
+
+### Your own image
+
+The chart has no default image. A fork builds and signs its own with the image workflow (`.github/workflows/image.yml`), which publishes to `ghcr.io/<your-owner>/tremor-runner` from the fork's default branch, and sets `image.repository` and `image.digest` to what that run printed. Nothing in the chart or its defaults points at the upstream project's registry or any other service it runs, so a fork's install never depends on upstream infrastructure.
+
+### The API group must be yours
+
+The upstream API group, `tremor.sjgmdcx.github.io`, belongs to the upstream project. **If you are anyone else, change it to a domain you control before your first install.** It is set in one place, `GROUP` in `src/tremor/resources.py`. Then run `make crds`, which regenerates `deploy/crds/` and this chart's `files/crds/`, and build your image from that commit. The chart reads the group from those files, so no template or value names it. Changing the group after Experiments exist means re-creating them under the new group.
+
+This is the one change a fork makes to an upstream path. Carry it as a single commit until upstream makes the group configurable.
+
+## What each account can do
+
+| Account | Where | Can | Cannot |
+| --- | --- | --- | --- |
+| `tremor-runner` | Release namespace | Read Experiments and approvals, patch their status, create Jobs, read pods (Job results), Leases, ledger ConfigMaps | Delete or create pods, read Secrets, touch any other namespace |
+| `tremor-job` | Release namespace | Read Experiments and approvals, Leases, ledger ConfigMaps | Change Experiments or approvals, read Secrets |
+| `tremor-job` | Namespaces you list | What the fault type's ClusterRole allows | Anything in a namespace you did not list |
+
+Check it on a live cluster:
+
+```sh
+kubectl auth can-i delete pods -n shop --as=system:serviceaccount:tremor-system:tremor-job
+kubectl auth can-i delete pods -n default --as=system:serviceaccount:tremor-system:tremor-job
+```
+
+The runner starts Jobs that run as `tremor-job`, so anyone who controls the runner can reach the Job account's rights. Approvals limit what a Job will do, but they are not an admission control. A policy that admits only the chart's image and command for Jobs is planned with the admission guard rails.
+
+## Fault types
+
+Every fault ClusterRole is rendered whether or not it is used, so a cluster owner can read exactly what each one allows with `kubectl describe clusterrole tremor-fault-<type>`. None is bound by default.
+
+| Values key | ClusterRole | Bound by | Allows |
+| --- | --- | --- | --- |
+| `faults.podDelete.namespaces` | `tremor-fault-pod-delete` | RoleBinding per namespace | get, list, delete pods |
+| `faults.podDeleteChaosMesh.namespaces` | `tremor-fault-pod-delete-chaos-mesh` | RoleBinding per namespace | get, list pods; get, create, delete PodChaos |
+| `faults.nodeCordon.enabled` | `tremor-fault-node-cordon` | ClusterRoleBinding | get, list, patch nodes; get, list pods |
+| `faults.nodeDrain.enabled` | `tremor-fault-node-drain` | ClusterRoleBinding | node-cordon plus create pod evictions |
+| `faults.nodeStop.enabled` | `tremor-fault-node-stop` | ClusterRoleBinding | get, list nodes and pods. The stop itself uses cloud credentials |
+| `faults.hostStress.enabled` | `tremor-fault-host-stress` | ClusterRoleBinding | get, list nodes and pods. The stress itself is a chaosd call |
+
+`kube-system`, `kube-public`, `kube-node-lease` and the release namespace are refused as fault namespaces. Control-plane faults cannot be enabled: they stop components through `docker exec` on a kind node, which no pod can do.
+
+`tremor recover` runs inside the runner, so two faults give the runner an undo right as well: `tremor-recover-chaos-mesh` (delete PodChaos, in the Chaos Mesh namespaces) and `tremor-recover-nodes` (get and patch nodes, to uncordon, when node-cordon or node-drain is on).
+
+Node faults also need `allowedContexts: [in-cluster]` in the tool config. For `node-stop`, give the Job account workload identity through `serviceAccounts.job.annotations` (EKS IRSA or Pod Identity, GKE Workload Identity, AKS Workload Identity). Recovering a stopped VM runs in the runner, so it needs the same identity on `serviceAccounts.runner.annotations`. `host-stress` needs chaosd on the nodes, which Talos does not allow.
+
+## Network policy
+
+Neither pod accepts any ingress. Both may reach DNS on port 53 and the Kubernetes API on ports 443 and 6443 (`networkPolicy.apiServer`). Run Jobs need more: the hosts their probes call, sinks, trackers and chaosd. Add one rule per destination in `networkPolicy.job.extraEgress`. Nothing else is allowed by default, so a probe that times out after install usually means a missing rule.
+
+Policies only work where the CNI enforces them. kind's default CNI, Calico, Cilium and the managed CNIs on EKS (with network policy enabled), GKE Dataplane V2 and AKS do.
+
+## Values
+
+See `values.yaml` for every key, and `values.schema.json` for what is accepted.
+
+## Tests
+
+- `make helm-lint` lints the chart.
+- `uv run pytest tests/unit/test_helm_chart.py` renders it and checks Pod Security, RBAC (who can do what, where), network policy and the tool config.
+- `make kind-up helm-image helm-up e2e-helm` installs it on kind with a local image, runs `kubectl auth can-i` checks for both accounts and one real experiment that deletes a demo pod with only the chart's permissions. CI does this in the image workflow with the image built for the commit.

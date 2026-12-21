@@ -8,14 +8,17 @@ Every path is owned by one side. A fork that edits only its own paths can merge 
 
 | Path | Owner | What goes there |
 | --- | --- | --- |
-| `src/`, `tests/`, `schemas/`, `console/`, `examples/`, `docs/`, `image/`, `Makefile`, `pyproject.toml`, `uv.lock`, `.github/workflows/ci.yml`, `.github/workflows/image.yml` | Upstream | Tremor itself. Do not edit in a fork. Send a pull request upstream instead |
-| `config/tremor.example.yaml` | Upstream | The template. Read it, do not edit it |
+| `src/`, `tests/`, `schemas/`, `console/`, `examples/`, `docs/`, `image/`, `deploy/`, `Makefile`, `pyproject.toml`, `uv.lock`, `.github/workflows/ci.yml`, `.github/workflows/image.yml`, `.github/workflows/chart-kind.yml` | Upstream | Tremor itself. Do not edit in a fork. Send a pull request upstream instead |
+| `config/tremor.example.yaml`, `config/helm-values.example.yaml` | Upstream | Templates. Read them, do not edit them |
 | `config/tremor.yaml` | Fork | The organisation's tool config. Upstream never ships this file |
+| `config/helm-values.yaml` | Fork | The organisation's Helm values: image, fault namespaces, network policy. Upstream never ships this file |
 | `config/` (any other file) | Fork | Files the config points to, such as `config/jira-fields.json` |
 | `experiments/` | Fork | The organisation's experiment files |
 | `.github/workflows/fork-*.yml` | Fork | The fork's own CI. Prefix the name with `fork-` so it never collides with an upstream workflow |
 
-If a change can only be made by editing an upstream path, that is a gap in Tremor. Raise it upstream rather than carrying a patch.
+One upstream path is changed on purpose: the Experiment API group, `GROUP` in `src/tremor/resources.py`, with the CRDs `make crds` regenerates. The upstream group belongs to the upstream project, so a fork sets one on a domain it controls. See `deploy/helm/tremor/README.md`.
+
+If any other change can only be made by editing an upstream path, that is a gap in Tremor. Raise it upstream rather than carrying a patch.
 
 ## Where settings come from
 

@@ -7,7 +7,7 @@ NODES_CLUSTER ?= tremor-nodes
 
 .PHONY: check psa-check kind-up demo-up chaos-mesh-up experiment experiment-chaos-mesh abort-demo e2e e2e-chaos-mesh kind-down \
 	kind-nodes-up nodes-demo-up e2e-nodes kind-nodes-down e2e-control-plane \
-	helm-lint helm-image helm-up e2e-helm
+	helm-lint helm-image helm-up e2e-helm crds
 
 check:
 	uv run ruff check .
@@ -106,3 +106,8 @@ helm-up: demo-up
 
 e2e-helm: helm-up
 	TREMOR_KIND_HELM=1 uv run pytest -m kind_helm -v
+
+# Regenerate the CRDs from src/tremor/resources.py, for kubectl and for the chart.
+crds:
+	uv run tremor crds --write deploy/crds
+	uv run tremor crds --write deploy/helm/tremor/files/crds

@@ -37,7 +37,7 @@ the experiment. It lives at ``$TREMOR_CONFIG`` or ``~/.config/tremor/config.yaml
       approvers: [alice, bob]          # who may approve; empty means anyone
     ledger:
       namespace: tremor-system         # fault ledger; default: the runner pod's, else default
-    runner:                            # the in-cluster runner; see deploy/runner
+    runner:                            # the in-cluster runner; see deploy/helm/tremor
       jobImage: ghcr.io/acme/tremor-runner@sha256:...  # default: $TREMOR_RUNNER_IMAGE
       jobServiceAccount: tremor-job
       configMap: tremor-config
