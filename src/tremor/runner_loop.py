@@ -99,6 +99,29 @@ def serve(
         release(leases, namespace, LEADER_LEASE, holder=holder)
 
 
+def preflight(api: ClusterApi, namespace: str) -> str | None:
+    """None if the cluster serves Experiments in this runner's group, else why not.
+
+    A 404 on the list means no CRD for the group is installed: the CRDs were never
+    applied, or the group was changed after they were. Other errors are left to
+    the poll loop, which logs and retries them.
+    """
+    from tremor.apigroup import api_group
+
+    try:
+        api.list_experiments(namespace)
+    except Exception as exc:
+        if getattr(exc, "status", None) != 404:
+            return None
+        return (
+            f"this cluster serves no Experiment resource in API group {api_group()}. "
+            "Install the CRDs generated for this group (tremor manifests), or, if the "
+            "group was changed after installing, see 'Changing the API group' in "
+            "docs/fork-guide.md"
+        )
+    return None
+
+
 def run_forever(config: ToolConfig, namespace: str) -> int:
     """The process entrypoint: the live cluster, stopping on SIGTERM."""
     from tremor.run_resource import build_cluster_api
@@ -112,6 +135,10 @@ def run_forever(config: ToolConfig, namespace: str) -> int:
     signal.signal(signal.SIGTERM, _on_term)
     signal.signal(signal.SIGINT, _on_term)
     api, leases = build_cluster_api()
+    problem = preflight(api, namespace)
+    if problem is not None:
+        log.error("%s", problem)
+        return 2
     serve(
         api,
         leases,
@@ -125,6 +152,7 @@ def run_forever(config: ToolConfig, namespace: str) -> int:
 
 
 def cmd_runner(args: Any) -> int:
+    from tremor.apigroup import ApiGroupError, resolved_api_group
     from tremor.kube import pod_namespace
     from tremor.toolconfig import ToolConfigError, load_tool_config
 
@@ -134,9 +162,11 @@ def cmd_runner(args: Any) -> int:
         return 2
     try:
         config = load_tool_config()
-    except ToolConfigError as exc:
+        resolved = resolved_api_group()
+    except (ToolConfigError, ApiGroupError) as exc:
         print(f"tremor runner: {exc}")
         return 2
+    print(f"tremor runner: API group {resolved.group} (from {resolved.source})")
     return run_forever(config, namespace)
 
 
