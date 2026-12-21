@@ -62,6 +62,14 @@ def test_runner_is_available_under_pod_security_restricted() -> None:
     kubectl("-n", NS, "rollout", "status", "deploy/tremor-runner", "--timeout=180s")
 
 
+def test_crds_are_in_the_group_the_values_chose() -> None:
+    """values-kind.yaml sets an owner, so the group is not upstream's."""
+    from tremor.apigroup import DEFAULT_API_GROUP
+
+    assert api_group() != DEFAULT_API_GROUP, "run with TREMOR_OWNER=tremor-ci (make e2e-helm)"
+    kubectl("get", "crd", f"experiments.{api_group()}")
+
+
 @pytest.mark.parametrize(
     ("who", "verb", "resource", "namespace", "allowed"),
     [

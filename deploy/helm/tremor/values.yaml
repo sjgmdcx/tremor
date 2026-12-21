@@ -4,6 +4,14 @@
 # config/helm-values.yaml, which your fork owns, and pass it with -f. See
 # deploy/helm/tremor/README.md.
 
+# Who owns this copy of Tremor: your GitHub user or organisation. The API group
+# defaults from it, as tremor.<owner>.github.io. Leave empty to use the owner or
+# apiGroup in config.toolConfig, else the group the generated CRDs carry, which is
+# upstream's. A fork must set one of the two before its first install.
+owner: ""
+# A DNS name you control, to use instead of tremor.<owner>.github.io.
+apiGroup: ""
+
 # The runner image, used by the runner and by every run Job it starts. Pin it by
 # digest: the image workflow prints the digest it published and signed.
 image:
@@ -14,8 +22,8 @@ image:
 
 imagePullSecrets: []
 
-# The Experiment and ExperimentApproval CRDs. Their API group is set in
-# src/tremor/resources.py and nowhere else; this chart reads it from the CRDs.
+# The Experiment and ExperimentApproval CRDs, in the API group resolved from
+# owner and apiGroup above.
 crds:
   # Set false when another tool (Flux, Argo CD, a platform team) manages CRDs.
   install: true

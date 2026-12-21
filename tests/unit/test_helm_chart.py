@@ -433,10 +433,10 @@ def test_owner_value_sets_the_group_everywhere(tmp_path: Path) -> None:
     assert _crd_groups(docs) == {group}
     for crd in of_kind(docs, "CustomResourceDefinition"):
         assert crd["metadata"]["name"] == f"{crd['spec']['names']['plural']}.{group}"
-        assert GROUP not in json.dumps(crd)
+        assert api_group() not in json.dumps(crd)
     rbac = Rbac(docs)
     assert rbac.can(RUNNER, "list", "experiments", group=group, namespace=NAMESPACE)
-    assert not rbac.can(RUNNER, "list", "experiments", group=GROUP, namespace=NAMESPACE)
+    assert not rbac.can(RUNNER, "list", "experiments", group=api_group(), namespace=NAMESPACE)
     env = _env(docs)
     assert env["TREMOR_OWNER"] == "Acme-Corp"
     assert env["TREMOR_API_GROUP"] == group
@@ -456,8 +456,8 @@ def test_api_group_value_wins_over_owner(tmp_path: Path) -> None:
 
 def test_without_values_the_generated_group_is_used(tmp_path: Path) -> None:
     docs = render(tmp_path)
-    assert _crd_groups(docs) == {GROUP}
-    assert _env(docs)["TREMOR_API_GROUP"] == GROUP
+    assert _crd_groups(docs) == {api_group()}
+    assert _env(docs)["TREMOR_API_GROUP"] == api_group()
     assert "TREMOR_OWNER" not in _env(docs)
 
 
