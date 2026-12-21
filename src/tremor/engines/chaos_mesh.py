@@ -147,12 +147,11 @@ class ChaosMeshEngine:
 
     @classmethod
     def from_kubeconfig(cls, context: str | None = None) -> ChaosMeshEngine:
-        from kubernetes import client, config
+        from kubernetes import client
 
-        try:
-            config.load_kube_config(context=context)  # type: ignore[no-untyped-call]
-        except Exception as exc:
-            raise EngineError(f"cannot load kubeconfig (context={context!r}): {exc}") from exc
+        from tremor.kube import load_config
+
+        load_config(context)
         return cls(core_v1=client.CoreV1Api(), custom_objects=client.CustomObjectsApi())
 
     # --- observation stays native -------------------------------------------------

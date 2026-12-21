@@ -157,7 +157,6 @@ def build_control_plane_engine(context: str | None, exp: Experiment, config: Too
 
 
 _heartbeat_seconds = DEFAULT_HEARTBEAT_SECONDS
-_SA_NAMESPACE_FILE = Path("/var/run/secrets/kubernetes.io/serviceaccount/namespace")
 
 
 def default_ledger_namespace(config: ToolConfig | None = None) -> str:
@@ -168,28 +167,16 @@ def default_ledger_namespace(config: ToolConfig | None = None) -> str:
         return env
     if config is not None and config.ledger.namespace:
         return config.ledger.namespace
-    if os.environ.get("KUBERNETES_SERVICE_HOST"):
-        try:
-            return _SA_NAMESPACE_FILE.read_text(encoding="utf-8").strip() or DEFAULT_NAMESPACE
-        except OSError:
-            pass
-    return DEFAULT_NAMESPACE
+    from tremor.kube import pod_namespace
+
+    return pod_namespace() or DEFAULT_NAMESPACE
 
 
 def _api_client(context: str | None) -> object:
-    """A Kubernetes API client from the kubeconfig, or the pod's service account."""
-    from kubernetes import client, config
+    """A Kubernetes API client: the pod's service account, else the kubeconfig."""
+    from tremor.kube import api_client
 
-    try:
-        return config.new_client_from_config(context=context)  # type: ignore[no-untyped-call]
-    except Exception as exc:
-        if context is None and os.environ.get("KUBERNETES_SERVICE_HOST"):
-            try:
-                config.load_incluster_config()  # type: ignore[no-untyped-call]
-            except Exception as inner:
-                raise EngineError(f"cannot load in-cluster config: {inner}") from inner
-            return client.ApiClient()
-        raise EngineError(f"cannot load kubeconfig (context={context!r}): {exc}") from exc
+    return api_client(context)
 
 
 def build_ledger_store(context: str | None, namespace: str) -> LedgerStore:
@@ -242,15 +229,11 @@ def build_undoers(context: str | None) -> dict[str, Undoer]:
 
 
 def current_context() -> str | None:
-    """The kubeconfig's current context name, or None if it cannot be read."""
-    try:
-        from kubernetes import config
+    """The context a run without --context uses: ``in-cluster`` in a pod, else the
+    kubeconfig's current context, or None if it cannot be read."""
+    from tremor.kube import resolve_context
 
-        _, active = config.list_kube_config_contexts()  # type: ignore[no-untyped-call]
-    except Exception:
-        return None
-    name = active.get("name") if isinstance(active, dict) else None
-    return str(name) if name else None
+    return resolve_context(None)
 
 
 def _node_preflight(

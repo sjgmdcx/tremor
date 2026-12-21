@@ -89,9 +89,7 @@ def test_named_context_uses_the_kubeconfig_even_in_a_pod(
     assert kube.resolve_context("kind-tremor") == "kind-tremor"
 
 
-def test_outside_a_pod_uses_the_kubeconfig(
-    monkeypatch: pytest.MonkeyPatch, calls: _Calls
-) -> None:
+def test_outside_a_pod_uses_the_kubeconfig(monkeypatch: pytest.MonkeyPatch, calls: _Calls) -> None:
     monkeypatch.delenv("KUBERNETES_SERVICE_HOST", raising=False)
     kube.load_config(None)
     assert calls.calls == [("kubeconfig", None)]
