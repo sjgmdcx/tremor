@@ -3,7 +3,8 @@
 {{- $accounts := list (printf "system:serviceaccount:%s:%s" $ns (include "tremor.runnerName" .)) (printf "system:serviceaccount:%s:%s" $ns (include "tremor.jobName" .)) }}
 # The runner and its Jobs manage ledger ConfigMaps in this namespace, and RBAC cannot
 # narrow create, list or patch to some names. This policy keeps them off the tool
-# config, so a run can never widen its own allowed contexts or approvers.
+# config, so a run can never widen its own allowed contexts or approvers, and off the
+# kill switch (tremor.killswitch), so no run can clear a halt or fake one.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -22,6 +23,8 @@ spec:
     - name: tremor-accounts-only
       expression: 'request.userInfo.username in {{ toJson $accounts }}'
   validations:
+    - expression: 'request.name != "tremor-halt"'
+      message: "Tremor's own accounts may not change the kill switch"
     - expression: 'request.name != {{ include "tremor.configName" . | quote }}'
       message: "Tremor's own accounts may not change the tool config ConfigMap"
 ---

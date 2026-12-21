@@ -98,3 +98,15 @@ that sets one of them to something else is refused rather than silently changed.
 {{- $_ := set $cfg "ledger" $ledger -}}
 {{- toYaml $cfg -}}
 {{- end -}}
+
+{{/* The image run Jobs use: runner.jobImage in the tool config, else the runner's own. */}}
+{{- define "tremor.jobImage" -}}
+{{- $runner := (include "tremor.toolConfig" . | fromYaml).runner -}}
+{{- default (include "tremor.image" .) $runner.jobImage -}}
+{{- end -}}
+
+{{/* The Secret run Jobs read, or a name no Secret can have when none is configured. */}}
+{{- define "tremor.credentialsSecret" -}}
+{{- $runner := (include "tremor.toolConfig" . | fromYaml).runner -}}
+{{- default "" $runner.credentialsSecret -}}
+{{- end -}}

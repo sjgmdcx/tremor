@@ -215,6 +215,15 @@
         }
       }
     },
+    "guardRails": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
     "configGuard": {
       "type": "object",
       "additionalProperties": false,
