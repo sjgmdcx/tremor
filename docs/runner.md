@@ -18,9 +18,11 @@ Each approval runs once. A new run needs a new approval.
 
 - The runner never injects. Jobs run as `tremor-job` with only the permissions their fault needs.
 - One run per blast radius, enforced by a Lease. Node faults share one cluster-wide key.
+- The API server refuses a pod delete or eviction in a namespace not labelled for chaos, and any Job from the runner that is not a run Job. See the [chart README](../deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces).
+- While the [kill switch](../README.md#kill-switch) is on, running Jobs stop and restore, and approvals wait with the reason in their status. They start when it is turned off.
 - `tremor recover` runs on start-up, so a fault left open by a killed pod is undone before new runs.
 - Replicas elect a leader with a Lease. Only the leader starts Jobs.
-- Job pods are checked statically against Pod Security `restricted` (non-root, no capabilities, RuntimeDefault seccomp, read-only root filesystem). CI also installs the chart on kind in a namespace enforcing `restricted` and runs one experiment there.
+- Job pods are checked statically against Pod Security `restricted` (non-root, no capabilities, RuntimeDefault seccomp, read-only root filesystem). CI also installs the chart on kind in a namespace enforcing `restricted` and runs experiments there.
 
 ## Reports
 

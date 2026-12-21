@@ -1,0 +1,151 @@
+{{- /*
+Admission policies for Tremor's own accounts only; nobody else's requests are
+matched. RBAC says which verbs an account has. These say where and in what shape it
+may use them, and the API server enforces them even if Tremor itself is wrong.
+Configured in values under guardRails.
+*/ -}}
+{{- if .Values.guardRails.enabled }}
+{{- $ns := .Release.Namespace }}
+{{- $prefix := printf "%s-%s" (include "tremor.fullname" .) $ns }}
+{{- $runner := printf "system:serviceaccount:%s:%s" $ns (include "tremor.runnerName" .) }}
+{{- $job := printf "system:serviceaccount:%s:%s" $ns (include "tremor.jobName" .) }}
+{{- $label := printf "%s/chaos" (include "tremor.apiGroup" .) }}
+{{- $labelled := printf "has(namespaceObject.metadata.labels) && %s in namespaceObject.metadata.labels && namespaceObject.metadata.labels[%s] == 'allowed'" (squote $label) (squote $label) }}
+{{- $protected := list "kube-system" "kube-public" "kube-node-lease" $ns }}
+{{- $claim := include "tremor.reportsClaim" . }}
+{{- $claimRule := "" }}
+{{- if $claim }}
+{{- $claimRule = printf " || (has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName == %s)" (squote $claim) }}
+{{- end }}
+{{- $needLabel := printf "'namespace ' + request.namespace + ' is not labelled %s=allowed, so Tremor may not inject faults there'" $label }}
+# Pod deletes and evictions only in namespaces whose owner labelled them for chaos.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $prefix }}-fault-guard
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["DELETE"]
+        resources: ["pods"]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods/eviction"]
+  matchConditions:
+    - name: tremor-accounts-only
+      expression: {{ printf "request.userInfo.username in %s" (toJson (list $runner $job)) | quote }}
+  validations:
+    - expression: {{ printf "!(request.namespace in %s)" (toJson $protected) | quote }}
+      message: "Tremor never injects faults in system namespaces or its own"
+    - expression: {{ $labelled | quote }}
+      messageExpression: {{ $needLabel | quote }}
+      message: "the namespace is not labelled for chaos"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $prefix }}-fault-guard
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $prefix }}-fault-guard
+  validationActions: ["Deny"]
+---
+# The same rule for faults Chaos Mesh injects on Tremor's behalf. A PodChaos can name
+# pods in any namespace, so it is held to its own. Deleting one is never refused: that
+# is how a fault is undone.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $prefix }}-chaos-mesh-guard
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["chaos-mesh.org"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["*"]
+  matchConditions:
+    - name: tremor-accounts-only
+      expression: {{ printf "request.userInfo.username in %s" (toJson (list $runner $job)) | quote }}
+  validations:
+    - expression: {{ printf "!(request.namespace in %s)" (toJson $protected) | quote }}
+      message: "Tremor never injects faults in system namespaces or its own"
+    - expression: {{ $labelled | quote }}
+      messageExpression: {{ $needLabel | quote }}
+      message: "the namespace is not labelled for chaos"
+    - expression: "has(object.spec.selector.namespaces) && size(object.spec.selector.namespaces) > 0 && object.spec.selector.namespaces.all(n, n == request.namespace) && !has(object.spec.selector.pods)"
+      message: "a Chaos Mesh object from Tremor must select pods in its own namespace only"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $prefix }}-chaos-mesh-guard
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $prefix }}-chaos-mesh-guard
+  validationActions: ["Deny"]
+---
+# The runner can create Jobs that run as {{ include "tremor.jobName" . }}, so without this it could reach
+# that account's rights and any Secret here through a Job of its own making. It may
+# create only the run Job tremor.controller.build_job describes.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $prefix }}-job-guard
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["jobs"]
+  matchConditions:
+    - name: tremor-accounts-only
+      expression: {{ printf "request.userInfo.username in %s" (toJson (list $runner $job)) | quote }}
+  variables:
+    - name: pod
+      expression: "object.spec.template.spec"
+  validations:
+    - expression: "size(variables.pod.containers) == 1 && !has(variables.pod.initContainers)"
+      message: "a run Job has exactly one container"
+    - expression: {{ printf "variables.pod.containers.all(c, c.image == %s)" (include "tremor.jobImage" . | squote) | quote }}
+      message: "a run Job uses the image this chart was installed with"
+    - expression: "variables.pod.containers.all(c, !has(c.command) && has(c.args) && c.args[0] == 'run-resource' && !has(c.lifecycle))"
+      message: "a run Job runs tremor run-resource and nothing else"
+    - expression: {{ printf "has(variables.pod.serviceAccountName) && variables.pod.serviceAccountName == %s" (include "tremor.jobName" . | squote) | quote }}
+      message: "a run Job uses the Job service account"
+    - expression: {{ printf "variables.pod.volumes.all(v, (has(v.configMap) && v.configMap.name == %s) || has(v.emptyDir)%s)" (include "tremor.configName" . | squote) $claimRule | quote }}
+      message: "a run Job mounts only the tool config, scratch space and the configured reports claim"
+    - expression: "variables.pod.containers.all(c, !has(c.env) || c.env.all(e, !has(e.valueFrom) && (e.name != 'TREMOR_CONFIG' || e.value == '/etc/tremor/config.yaml')))"
+      message: "a run Job reads the mounted tool config and takes no other value by reference"
+    - expression: {{ printf "variables.pod.containers.all(c, !has(c.envFrom) || c.envFrom.all(e, has(e.secretRef) && e.secretRef.name == %s))" (include "tremor.credentialsSecret" . | squote) | quote }}
+      message: "a run Job reads only the configured credentials Secret"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $prefix }}-job-guard
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $prefix }}-job-guard
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ $ns }}
+{{- end }}

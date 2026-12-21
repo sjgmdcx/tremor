@@ -319,6 +319,46 @@ def test_drain_refuses_more_evictions_than_the_cap(valid_yaml: str) -> None:
     assert api.patches == []
 
 
+def test_drain_refused_by_admission_changes_nothing(valid_yaml: str) -> None:
+    """A policy limits evictions to labelled namespaces. Find out before the cordon."""
+    api = _cluster()
+    api.admission_denies = {"tremor-demo"}
+    with pytest.raises(NodeGuardError, match=r"demo-a.*not labelled for chaos"):
+        _engine(api).inject(_experiment(valid_yaml, DRAIN))
+    assert api.patches == []
+    assert api.evictions == []
+
+
+def test_drain_asks_admission_about_every_pod_first(valid_yaml: str) -> None:
+    api = _cluster()
+    _engine(api).inject(_experiment(valid_yaml, DRAIN), dry_run=True)
+    assert api.dry_run_evictions == [("tremor-demo", "demo-a")]
+    assert api.evictions == []
+
+
+def test_drain_can_be_stopped_while_a_budget_blocks_it(valid_yaml: str) -> None:
+    class Stop(Exception):
+        pass
+
+    api = _cluster()
+    api.pdb_blocks = {"demo-a": -1}
+    engine = _engine(api)
+    asked = {"n": 0}
+
+    def check() -> None:
+        asked["n"] += 1
+        if asked["n"] > 3:
+            raise Stop
+
+    engine.set_stop_check(check)
+    exp = _experiment(valid_yaml, DRAIN)
+    with pytest.raises(Stop):
+        engine.inject(exp)
+    engine.set_stop_check(None)
+    assert engine.restore(exp, None) is not None
+    assert not api._node("worker-1").spec.unschedulable
+
+
 def test_drain_retries_evictions_blocked_by_a_disruption_budget(valid_yaml: str) -> None:
     api = _cluster()
     api.pdb_blocks = {"demo-a": 2}

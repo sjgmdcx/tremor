@@ -43,10 +43,10 @@ A platform engineer or SRE on a small team that wants repeatable resilience chec
 Tremor does not try to out-feature Chaos Mesh, LitmusChaos, Gremlin or the cloud providers' fault injection services. Those tools are good at injecting faults. Tremor owns the part around the fault: the experiment definition, the safety limits, the steady-state checks, abort and restore, and the evidence.
 
 - **Bring your own fault injection tool.** The experiment file describes the fault, not the tool that injects it. Tremor injects through its own engines, Chaos Mesh or chaosd. For tools it does not drive, such as Gremlin or AWS Fault Injection Service, observe mode applies the same probes and verdict while the tool injects, but Tremor then cannot enforce the blast radius or restore.
-- **Safe by construction.** System namespaces are refused, a label selector is mandatory, pod counts, node counts and durations are capped, and the run always tries to restore before it reports. If the run itself is killed, `tremor recover` undoes what it left behind.
+- **Safe by construction.** System namespaces are refused, a label selector is mandatory, pod counts, node counts and durations are capped, and the run always tries to restore before it reports. If the run itself is killed, `tremor recover` undoes what it left behind. One [kill switch](#kill-switch) stops every run in a cluster, and in a cluster the API server itself refuses deletes outside namespaces labelled for chaos.
 - **A named person signs off.** An approval is bound to the exact bytes of the experiment, and `--approved` refuses to run anything else. An AI agent can read, plan and request a run, but cannot approve one through Tremor's tools.
 - **Evidence as a first-class output.** Every run, including aborted and failed ones, leaves a report. Findings from those reports can become tracked work.
-- **Testable abort paths.** `--expect aborted` passes only if the run aborted and the cluster recovered, which suits a CI gate.
+- **Testable abort paths.** `--expect aborted` passes only if an abort condition tripped and the cluster recovered, which suits a CI gate.
 
 Whether this gap matters to enough teams is an open question we are testing, not a settled fact.
 
@@ -54,7 +54,7 @@ Whether this gap matters to enough teams is an open question we are testing, not
 
 - **Running experiments:** the faults above, HTTP and Prometheus probes, abort, restore, and the [fault ledger](#fault-ledger-and-recovery) that lets `tremor recover` clean up after a killed run.
 - **Control:** [plan, approve and run](#staged-commands-and-approval) as separate steps, lifecycle states, and one [tool config](#tool-config) for an organisation's settings.
-- **In the cluster:** a [runner](#in-cluster-runner) that starts a Job for each approved `Experiment` resource, a [distroless image](#runner-image) and a Helm chart with separate permissions for each fault type.
+- **In the cluster:** a [runner](#in-cluster-runner) that starts a Job for each approved `Experiment` resource, a [distroless image](#runner-image) and a Helm chart with separate permissions for each fault type and [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces) that limit where they apply.
 - **Results:** [findings](#findings), a signed [webhook](#webhook-sink), [incident.io, PagerDuty and Komodor](#platform-sinks), [GitHub and Jira issues](#trackers), and [draft pull requests](#remediation-proposals-and-draft-prs) that propose a fix for a person to review.
 - **Agents and other tools:** an [MCP server](#mcp-server-read-tools), [GitHub-hosted runs](#github-hosted-runs), observe mode, and an [AWS FIS](#aws-fis-integration) trigger.
 
@@ -145,15 +145,40 @@ A push run follows these steps:
 4. Restore: undo the fault where there is something to undo, such as a cordon or a stopped scheduler, then wait up to `restore.timeoutSeconds` for the ready pod count to return to the baseline. Deleted pods are replaced by their controller.
 5. Run every probe again and write the report.
 
-The verdict is `held` only if the run completed, no probe failed during the fault more often than its `toleratedFailures` (default 0), restore succeeded and the final probes passed. An abort, a probe that fails during the fault beyond its tolerance, a failed final probe or a failed restore is `refuted`. A probe that blips while the fault is active therefore refutes the hypothesis unless you say how many blips are acceptable. Set `toleratedFailures` on the probe to allow some, as `examples/kind/demo-pod-delete.tremor.yaml` does. Not steady, an engine error, an operator interrupt or a dry run is `inconclusive`. `tremor run` exits 0 when the verdict is `held`; with `--expect aborted` it exits 0 when the run aborted and restore succeeded, which suits a CI gate for abort paths.
+The verdict is `held` only if the run completed, no probe failed during the fault more often than its `toleratedFailures` (default 0), restore succeeded and the final probes passed. An abort, a probe that fails during the fault beyond its tolerance, a failed final probe or a failed restore is `refuted`. A probe that blips while the fault is active therefore refutes the hypothesis unless you say how many blips are acceptable. Set `toleratedFailures` on the probe to allow some, as `examples/kind/demo-pod-delete.tremor.yaml` does. Not steady, an engine error, an operator interrupt, the [kill switch](#kill-switch) or a dry run is `inconclusive`. `tremor run` exits 0 when the verdict is `held`; with `--expect aborted` it exits 0 when an abort condition tripped and restore succeeded, which suits a CI gate for abort paths.
 
 Ctrl-C and SIGTERM take the same path: the run aborts, the fault is halted, the blast radius is restored and the report is written. SIGTERM is what Kubernetes sends to stop a Job. A second signal during halt or restore is ignored so cleanup always finishes. SIGKILL cannot be caught, so Tremor writes a ledger entry in the cluster before it injects anything. A run killed outright (SIGKILL, an OOM kill, a lost node or a deleted pod) is undone by `tremor recover`. See [Fault ledger and recovery](#fault-ledger-and-recovery).
+
+## Kill switch
+
+`tremor halt` stops every run in a cluster. Each one halts its fault, restores and reports `aborted` with an `inconclusive` verdict, and nothing new starts until `tremor resume`.
+
+```sh
+tremor halt --reason "checkout is down" --by alice --ledger-namespace tremor-system
+tremor halt --status --ledger-namespace tremor-system
+tremor resume --ledger-namespace tremor-system
+```
+
+The switch is a ConfigMap named `tremor-halt`, and it is on for as long as that ConfigMap exists, whatever it contains. So it works without Tremor to hand:
+
+```sh
+kubectl -n tremor-system create configmap tremor-halt
+kubectl -n tremor-system delete configmap tremor-halt
+```
+
+**How fast.** A run reads the switch just before it injects, then every `intervalSeconds`, and at least every 10 seconds if the interval is longer. A probe already waiting for an answer finishes first, so a probe whose `timeoutSeconds` is longer than the interval can add that much. Drains and Chaos Mesh injections check it while they wait, and the other node faults check it before each node. Restoring then takes as long as the fault needs.
+
+**It fails closed.** A run that cannot read the switch does not inject. If it can no longer read it during a fault, it tries three times in a few seconds, then stops and restores.
+
+**Where it lives.** In the same namespace as the [fault ledger](#fault-ledger-and-recovery), found by the same rules. It covers the runs whose ledger is there, so give every Tremor in a cluster the same `ledger.namespace`. `tremor halt` lists the runs it is stopping and warns if it finds none, which usually means the wrong namespace.
+
+**What it does not do.** It does not stop faults that another tool injects while Tremor observes them (`tremor observe`, `tremor fis`), and it does not reach a run whose process is already dead: that is what `tremor recover` is for, and the runner still recovers while the switch is on. If a run dies during a [runtime outage](#runtime-outage), the switch cannot reach the node, and the node's own timer ends the outage. An approval whose run was stopped is spent. Approvals that were waiting start when you resume, so delete any you no longer want first.
 
 ## In-cluster runner
 
 The runner is a Deployment that watches for `Experiment` and `ExperimentApproval` resources, which Flux, Argo CD or `kubectl` can deliver. For each approved experiment it starts one Job. The Job checks the approval against the experiment's current spec, takes a Lease on the blast radius so two runs do not overlap there, injects, restores and records the outcome. Each approval runs once. The runner itself never injects.
 
-`tremor approve FILE --by NAME --as-resource` prints the approval resource. The Helm chart gives the Job no fault permissions until you list the namespaces, or enable the node faults, that it may act on. Control-plane faults cannot run from a pod. CI installs the chart on kind and runs one `pod-delete` experiment through it. The other faults have not been run from the runner on a real cluster.
+`tremor approve FILE --by NAME --as-resource` prints the approval resource. The Helm chart gives the Job no fault permissions until you list the namespaces, or enable the node faults, that it may act on. The namespaces must also carry a label that allows chaos, which the API server enforces with [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces). Control-plane faults cannot run from a pod. CI installs the chart on kind, checks the policies refuse what they should, runs a `pod-delete` experiment through it and stops another with the kill switch. The other faults have not been run from the runner on a real cluster.
 
 A Job's disk goes with its pod, so set `reports` in the [tool config](#tool-config) to hand each full report to [a volume or an S3-compatible bucket](docs/runner.md#reports). A run is refused before its fault starts if the report would have nowhere to go.
 
@@ -584,7 +609,7 @@ It needs:
 - chaosd running as a service on the host, not in a container, with `--CA` so that only your client certificate is accepted. These commands run as root, so Tremor refuses without `certFile` and `keyFile`. It cannot tell whether chaosd was started with `--CA`, and without it chaosd lets anyone who can reach the port run commands.
 - A CA certificate with a key usage extension (`keyCertSign`). Python 3.13 verifies strictly and refuses one without it.
 - A node with systemd, bash, and `containerd.service` or `crio.service` plus `kubelet.service`. k3s and other distributions that embed the runtime are refused when the node checks its units.
-- The label `<API group>/chaos=allowed` on each node. The chart's admission policies cannot see this fault, because it makes no Kubernetes write, so the label is checked by Tremor itself.
+- The label `<API group>/chaos=allowed` on each node. The chart's admission policies cannot see this fault, because it makes no Kubernetes write, so the label is checked by Tremor itself, not by the API server. The [kill switch](#kill-switch) does stop it.
 
 **Talos is not supported.** It has no systemd or shell, and its API can restart the kubelet and stop extension services but not the runtime (read from the Talos source, December 2026).
 

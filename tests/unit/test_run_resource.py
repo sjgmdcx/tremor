@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from tremor import cli, run_resource
+from tremor.killswitch import HaltFlag
 from tremor.kube import IN_CLUSTER
 from tremor.lease import lease_name, try_acquire
 from tremor.resources import approval_manifest, to_manifest
@@ -222,6 +223,21 @@ def test_refuted_run_still_reports_a_verdict(
     assert code == 1
     assert summary["verdict"] in {"refuted", "inconclusive"}
     assert "refused" not in summary
+
+
+def test_a_job_refuses_while_the_kill_switch_is_on(
+    cluster: FakeCluster, engine: dict[str, Any], tmp_path: Path
+) -> None:
+    cluster.halt = HaltFlag(reason="incident", by="alice")
+    _refused(tmp_path, engine, "incident")
+    assert cluster.leases.objects == {}
+
+
+def test_a_job_refuses_when_the_kill_switch_cannot_be_read(
+    cluster: FakeCluster, engine: dict[str, Any], tmp_path: Path
+) -> None:
+    cluster.fail_read_halt = True
+    _refused(tmp_path, engine, "API server unavailable")
 
 
 # --- report handoff ---------------------------------------------------------------------

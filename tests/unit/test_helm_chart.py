@@ -319,8 +319,8 @@ def test_service_account_annotations_reach_the_job_account(tmp_path: Path) -> No
 def test_the_tool_config_cannot_be_changed_by_tremor_itself(tmp_path: Path) -> None:
     """Both accounts manage ledger ConfigMaps, so a policy keeps them off the tool config."""
     docs = render(tmp_path)
-    (policy,) = of_kind(docs, "ValidatingAdmissionPolicy")
-    (binding,) = of_kind(docs, "ValidatingAdmissionPolicyBinding")
+    policy = named(docs, "ValidatingAdmissionPolicy", f"tremor-{NAMESPACE}-config-guard")
+    binding = named(docs, "ValidatingAdmissionPolicyBinding", f"tremor-{NAMESPACE}-config-guard")
     assert binding["spec"]["policyName"] == policy["metadata"]["name"]
     assert binding["spec"]["validationActions"] == ["Deny"]
     text = json.dumps(policy)
@@ -415,6 +415,121 @@ def test_job_egress_for_probes_and_sinks_is_added_by_the_fork(tmp_path: Path) ->
 
 def test_network_policies_can_be_turned_off(tmp_path: Path) -> None:
     assert of_kind(render(tmp_path, {"networkPolicy": {"enabled": False}}), "NetworkPolicy") == []
+
+
+# Cluster-enforced guard rails
+
+
+def _policy(docs: list[dict[str, Any]], name: str) -> dict[str, Any]:
+    policy = named(docs, "ValidatingAdmissionPolicy", f"tremor-{NAMESPACE}-{name}")
+    binding = named(docs, "ValidatingAdmissionPolicyBinding", f"tremor-{NAMESPACE}-{name}")
+    assert binding["spec"]["policyName"] == policy["metadata"]["name"]
+    assert binding["spec"]["validationActions"] == ["Deny"]
+    assert policy["spec"]["failurePolicy"] == "Fail"
+    return policy
+
+
+def _expressions(policy: dict[str, Any]) -> str:
+    return "\n".join(v["expression"] for v in policy["spec"]["validations"])
+
+
+def test_every_policy_matches_only_tremors_own_accounts(tmp_path: Path) -> None:
+    """A guard rail for Tremor must never block anyone else's deletes."""
+    policies = of_kind(render(tmp_path), "ValidatingAdmissionPolicy")
+    assert len(policies) == 4
+    for policy in policies:
+        (condition,) = policy["spec"]["matchConditions"]
+        assert "request.userInfo.username in" in condition["expression"]
+        assert f"system:serviceaccount:{NAMESPACE}:tremor-" in condition["expression"]
+
+
+def test_deletes_and_evictions_need_a_labelled_namespace(tmp_path: Path) -> None:
+    policy = _policy(render(tmp_path), "fault-guard")
+    rules = {
+        (op, resource)
+        for r in policy["spec"]["matchConstraints"]["resourceRules"]
+        for op in r["operations"]
+        for resource in r["resources"]
+    }
+    assert rules == {("DELETE", "pods"), ("CREATE", "pods/eviction")}
+    assert f"{api_group()}/chaos" in _expressions(policy)
+    # A label cannot open the system namespaces or Tremor's own.
+    for ns in ("kube-system", "kube-public", "kube-node-lease", NAMESPACE):
+        assert ns in _expressions(policy)
+
+
+def test_the_chaos_label_follows_the_owner(tmp_path: Path) -> None:
+    text = _expressions(_policy(render(tmp_path, {"owner": "Acme"}), "fault-guard"))
+    assert "tremor.acme.github.io/chaos" in text
+    assert f"{api_group()}/chaos" not in text
+
+
+def test_the_fault_guard_covers_every_namespace(tmp_path: Path) -> None:
+    binding = named(
+        render(tmp_path), "ValidatingAdmissionPolicyBinding", f"tremor-{NAMESPACE}-fault-guard"
+    )
+    assert "matchResources" not in binding["spec"]
+
+
+def test_chaos_mesh_objects_are_held_to_the_same_label(tmp_path: Path) -> None:
+    """Chaos Mesh does the delete, so the PodChaos is where Tremor can be stopped."""
+    policy = _policy(render(tmp_path), "chaos-mesh-guard")
+    (rule,) = policy["spec"]["matchConstraints"]["resourceRules"]
+    assert rule["apiGroups"] == ["chaos-mesh.org"]
+    assert "DELETE" not in rule["operations"]  # undoing a fault is never blocked
+    assert f"{api_group()}/chaos" in _expressions(policy)
+    assert "selector.namespaces" in _expressions(policy)
+
+
+def test_run_jobs_are_pinned_to_the_charts_image_and_command(tmp_path: Path) -> None:
+    docs = render(tmp_path)
+    policy = _policy(docs, "job-guard")
+    image = _deployment(docs)["spec"]["template"]["spec"]["containers"][0]["image"]
+    text = _expressions(policy)
+    assert image in text
+    assert "run-resource" in text
+    assert "tremor-job" in text
+
+
+def test_the_job_guard_allows_only_the_configured_reports_claim(tmp_path: Path) -> None:
+    tool_config = "reports:\n  volume:\n    claim: acme-reports\n"
+    docs = render(tmp_path, {"config": {"toolConfig": tool_config}})
+    text = _expressions(_policy(docs, "job-guard"))
+    assert "v.persistentVolumeClaim.claimName == 'acme-reports'" in text
+
+
+def test_the_job_guard_allows_no_claim_when_reports_have_no_volume(tmp_path: Path) -> None:
+    tool_config = "reports:\n  bucket:\n    name: acme-chaos\n    region: eu-west-1\n"
+    for values in ({}, {"config": {"toolConfig": tool_config}}):
+        assert "persistentVolumeClaim" not in _expressions(
+            _policy(render(tmp_path, values), "job-guard")
+        )
+
+
+def test_the_job_guard_follows_a_job_image_in_the_tool_config(tmp_path: Path) -> None:
+    config = "runner: {jobImage: 'registry.example/other@sha256:abc'}"
+    docs = render(tmp_path, {"config": {"toolConfig": config}})
+    assert "registry.example/other@sha256:abc" in _expressions(_policy(docs, "job-guard"))
+
+
+def test_tremors_accounts_cannot_touch_the_kill_switch(tmp_path: Path) -> None:
+    from tremor.killswitch import KILL_SWITCH_NAME
+
+    text = _expressions(_policy(render(tmp_path), "config-guard"))
+    assert KILL_SWITCH_NAME in text
+    assert "tremor-config" in text
+
+
+def test_both_accounts_can_read_the_kill_switch(tmp_path: Path) -> None:
+    rbac = Rbac(render(tmp_path))
+    for who in (RUNNER, JOB):
+        assert rbac.can(who, "get", "configmaps", namespace=NAMESPACE)
+
+
+def test_guard_rails_can_be_left_to_another_policy_engine(tmp_path: Path) -> None:
+    docs = render(tmp_path, {"guardRails": {"enabled": False}})
+    names = {d["metadata"]["name"] for d in of_kind(docs, "ValidatingAdmissionPolicy")}
+    assert names == {f"tremor-{NAMESPACE}-config-guard"}
 
 
 # Owner and API group values

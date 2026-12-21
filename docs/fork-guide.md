@@ -101,7 +101,7 @@ If you must move an installed Tremor to a new group:
 
 1. Stop new runs: let running Jobs finish, then scale the runner to zero. Run `tremor recover` and check the fault ledger is empty.
 2. Set `apiGroup` (or `owner`) to the new value and run `tremor manifests --experiments experiments`. Commit the result.
-3. Upgrade the Helm release. It installs the new CRDs beside the old ones and points the RBAC at the new group.
+3. Upgrade the Helm release. It installs the new CRDs beside the old ones and points the RBAC at the new group. Label your experiment namespaces again with the new `<group>/chaos=allowed`, as the key follows the group.
 4. Apply the moved Experiments. Approvals are single use, so create new `ExperimentApproval`s for any run still wanted. The spec hash does not include the group, so a reviewer's approval of the same spec gives the same hash.
 5. Start the runner. Its log names the group it uses.
 6. When nothing references the old group, delete its CRDs. That deletes every old Experiment and approval with them, including their status history, so export any you want to keep first (`kubectl get experiments.<old-group> -A -o yaml`).

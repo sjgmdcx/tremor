@@ -86,6 +86,9 @@ class FakeNodeCoreApi:
     pods: list[SimpleNamespace] = field(default_factory=list)
     patches: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     evictions: list[tuple[str, str]] = field(default_factory=list)
+    dry_run_evictions: list[tuple[str, str]] = field(default_factory=list)
+    #: Namespaces where an admission policy refuses evictions.
+    admission_denies: set[str] = field(default_factory=set)
     #: Number of patch calls that fail before patches succeed. -1 fails forever.
     patch_failures: int = 0
     #: Pod name -> number of 429 responses before the eviction is accepted. -1 forever.
@@ -150,7 +153,14 @@ class FakeNodeCoreApi:
     def create_namespaced_pod_eviction(
         self, name: str, namespace: str, body: dict[str, Any], **kw: Any
     ) -> Any:
+        if namespace in self.admission_denies:
+            raise ApiStatusError(403, "namespace is not labelled for chaos")
         remaining = self.pdb_blocks.get(name, 0)
+        if kw.get("dry_run") == "All":
+            self.dry_run_evictions.append((namespace, name))
+            if remaining != 0:
+                raise ApiStatusError(429, "Cannot evict pod")
+            return SimpleNamespace(status="Success")
         if remaining != 0:
             if remaining > 0:
                 self.pdb_blocks[name] = remaining - 1

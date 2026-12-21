@@ -7,15 +7,17 @@ Sequence:
 2. Inject the fault.
 3. Hold for the duration, running every probe each ``intervalSeconds``.
    When a probe named in an abort condition fails that many times in a row,
-   abort: halt the fault and move straight to restore.
+   abort: halt the fault and move straight to restore. The cluster's kill switch
+   (:mod:`tremor.killswitch`) is read before injection and at least as often as
+   the probes, and aborts the run the same way.
 4. Restore: ask the engine to bring the blast radius back to its baseline.
 5. Check steady state again and snapshot.
 
 The verdict is ``held`` only if the run completed, restore succeeded and
 every final probe passed. A probe-driven abort, a failed final probe or a
 failed restore is ``refuted``. Anything that stops the experiment from
-testing the hypothesis (not steady, engine error, operator interrupt, dry
-run) is ``inconclusive``.
+testing the hypothesis (not steady, engine error, operator interrupt, kill
+switch, dry run) is ``inconclusive``.
 """
 
 from __future__ import annotations
@@ -41,9 +43,11 @@ from tremor.engines.base import (
     PlansRestore,
     RecordsUndo,
     RestoreResult,
+    StopsEarly,
     TargetSnapshot,
     UndoAction,
 )
+from tremor.killswitch import HaltWatch, KillSwitch, KillSwitchEngaged
 from tremor.ledger import Ledger, OpenFault, entry_name
 from tremor.lifecycle import LifecycleState
 from tremor.platforms import PlatformDelivery
@@ -187,6 +191,8 @@ class _Session:
         self.clock = clock
         self.enforce_aborts = enforce_aborts
         self.on_result = on_result
+        #: Called before each probe during the fault, so slow probes cannot delay a stop.
+        self.poll_stop: Callable[[], None] | None = None
         self.t0 = clock()
         self.results: list[ProbeResult] = []
         self._streaks: dict[str, int] = {}
@@ -219,6 +225,8 @@ class _Session:
         """Run all probes once; raise :class:`_Aborted` if an abort condition trips."""
         tripped: str | None = None
         for probe in self.experiment.steady_state.probes:
+            if self.poll_stop is not None:
+                self.poll_stop()
             result = self._one(probe, "during")
             streak = 0 if result.ok else self._streaks.get(probe.name, 0) + 1
             self._streaks[probe.name] = streak
@@ -243,6 +251,8 @@ def _hold(
     deadline = start + seconds
     next_check = start
     while (now := clock()) < deadline:
+        if session.poll_stop is not None:
+            session.poll_stop()
         if now >= next_check:
             session.check_during()
             next_check += interval
@@ -377,6 +387,7 @@ def run_experiment(
     approved_by: str | None = None,
     checkpoint: Callable[[RunResult], None] | None = None,
     ledger: Ledger | None = None,
+    kill_switch: KillSwitch | None = None,
     run_id: str | None = None,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
@@ -391,6 +402,10 @@ def run_experiment(
     records each undo step in it before making the change. The entry is deleted
     after a successful restore and left open otherwise, for ``tremor recover``. If
     the entry cannot be written, nothing is injected and the run fails.
+
+    ``kill_switch``, if given, is read just before a real injection and on a timer
+    until the fault window ends. When it is on or unreadable the run aborts, halts and
+    restores, and proves nothing about the hypothesis.
     """
     global _cleanup_active
     started = datetime.now(timezone.utc)
@@ -451,6 +466,16 @@ def run_experiment(
     open_fault: OpenFault | None = None
     ledger_note: LedgerNote | None = None
     bound = False
+    watch = (
+        HaltWatch(
+            kill_switch,
+            interval_seconds=experiment.steady_state.interval_seconds,
+            sleep=sleep,
+            clock=clock,
+        )
+        if kill_switch is not None and not observe and not dry_run
+        else None
+    )
 
     try:
         if engine is not None and not observe:
@@ -470,6 +495,11 @@ def run_experiment(
         else:
             if engine is None:
                 raise RuntimeError("engine is required for a push run")
+            if watch is not None:
+                watch.check()
+                session.poll_stop = watch.poll
+                if isinstance(engine, StopsEarly):
+                    engine.set_stop_check(watch.poll)
             if ledger is not None and not dry_run:
                 try:
                     open_fault = ledger.open(
@@ -518,6 +548,10 @@ def run_experiment(
         status = RunStatus.ABORTED
         abort_reason = str(exc)
         tripped = True
+    except KillSwitchEngaged as exc:
+        status = RunStatus.ABORTED
+        abort_reason = str(exc)
+        interrupted = True
     except KeyboardInterrupt as exc:
         status = RunStatus.ABORTED
         abort_reason = (
@@ -558,6 +592,8 @@ def run_experiment(
             open_fault.stop_heartbeat()
         if bound and isinstance(engine, RecordsUndo):
             engine.set_undo_recorder(None, run_id)
+        if watch is not None and isinstance(engine, StopsEarly):
+            engine.set_stop_check(None)
 
     return RunResult(
         tremor_version=__version__,

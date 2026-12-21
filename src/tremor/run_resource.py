@@ -4,8 +4,8 @@ The runner creates one Job per approval and records its name on the approval
 before creating it. The Job checks everything again itself, because the runner
 is only a scheduler: the approval must still exist, name this experiment, name
 this Job, and match the Experiment's current spec hash. It must also be on the
-approvers list, its blast radius must be free, and every configured report store
-must accept a write. Only then does it inject.
+approvers list, the kill switch must be off, its blast radius must be free, and
+every configured report store must accept a write. Only then does it inject.
 
 The pod's disk goes with the pod, so after the run the full report is handed to the
 stores under ``reports`` in the tool config (see :mod:`tremor.handoff`).
@@ -32,6 +32,7 @@ from tremor.handoff import (
     check_stores,
     hand_off,
 )
+from tremor.killswitch import ConfigMapSwitch, HaltFlag, KillSwitchError
 from tremor.kube import IN_CLUSTER
 from tremor.lease import LeaseApi, blast_radius_key, lease_name, release, try_acquire
 from tremor.resources import ExperimentApproval, ResourceError, spec_hash
@@ -81,6 +82,9 @@ class KubeClusterApi:
     def _status(exc: Exception) -> int | None:
         status = getattr(exc, "status", None)
         return status if isinstance(status, int) else None
+
+    def read_halt(self, namespace: str) -> HaltFlag | None:
+        return ConfigMapSwitch(self._core, namespace).read()
 
     def _list(self, plural: str, namespace: str) -> list[dict[str, Any]]:
         out = self._custom.list_namespaced_custom_object(
@@ -166,6 +170,12 @@ def _load_checked(
     cluster: ClusterApi, args: argparse.Namespace, config: ToolConfig
 ) -> tuple[dict[str, Any], Experiment, ExperimentApproval]:
     """Every check before injection. Raises Refused with the first one that fails."""
+    try:
+        flag = cluster.read_halt(args.namespace)
+    except KillSwitchError as exc:
+        raise Refused(f"the kill switch cannot be read: {exc}") from exc
+    if flag is not None:
+        raise Refused(f"the kill switch is on: {flag.describe()}")
     apr_obj = cluster.get_approval(args.namespace, args.approval)
     if apr_obj is None:
         raise Refused(f"no ExperimentApproval named {args.approval!r} in {args.namespace}")

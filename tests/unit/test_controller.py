@@ -11,6 +11,7 @@ import yaml
 
 from tremor import controller
 from tremor.controller import RunnerContext, job_name_for, reconcile_once
+from tremor.killswitch import HaltFlag
 from tremor.lease import lease_name, try_acquire
 from tremor.resources import (
     api_group,
@@ -425,6 +426,58 @@ def test_one_broken_object_does_not_stop_the_others(
     _reconcile(cluster)
     assert len(cluster.jobs) == 1
     assert cluster.approvals["garbage"]["status"]["phase"] == "Refused"
+
+
+# --- the kill switch ----------------------------------------------------------------
+
+
+def test_no_job_starts_while_halted_and_approvals_wait(
+    cluster: FakeCluster, manifest: dict[str, Any]
+) -> None:
+    _approve(cluster, manifest)
+    cluster.halt = HaltFlag(reason="incident", by="alice")
+    assert _reconcile(cluster).jobs_created == []
+    assert cluster.jobs == {}
+    status = _apr_status(cluster)
+    assert status["phase"] == "Waiting"
+    assert "incident" in status["message"]
+
+    cluster.halt = None
+    assert len(_reconcile(cluster).jobs_created) == 1
+
+
+def test_an_unreadable_switch_starts_nothing(
+    cluster: FakeCluster, manifest: dict[str, Any]
+) -> None:
+    _approve(cluster, manifest)
+    cluster.fail_read_halt = True
+    assert _reconcile(cluster).jobs_created == []
+    assert "API server unavailable" in _apr_status(cluster)["message"]
+
+
+def test_a_job_named_but_not_created_waits_for_the_switch(
+    cluster: FakeCluster, manifest: dict[str, Any]
+) -> None:
+    _approve(cluster, manifest)
+    cluster.fail_create_job = True
+    _reconcile(cluster)
+    cluster.fail_create_job = False
+    cluster.halt = HaltFlag()
+    assert _reconcile(cluster).jobs_created == []
+    assert _apr_status(cluster)["phase"] == "Starting"
+    cluster.halt = None
+    assert len(_reconcile(cluster).jobs_created) == 1
+
+
+def test_running_jobs_are_still_followed_while_halted(
+    cluster: FakeCluster, manifest: dict[str, Any]
+) -> None:
+    _approve(cluster, manifest)
+    (job,) = _reconcile(cluster).jobs_created
+    cluster.halt = HaltFlag()
+    cluster.finish_job(job, succeeded=False, message=_summary(verdict="inconclusive"))
+    _reconcile(cluster)
+    assert _apr_status(cluster)["phase"] == "Completed"
 
 
 def test_module_exposes_phases() -> None:

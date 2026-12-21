@@ -97,8 +97,18 @@ faults:
   runtimeOutage:
     enabled: false
 
-# Stops the runner and Jobs changing or deleting the tool config ConfigMap. They
-# need ConfigMap rights for the fault ledger, which RBAC cannot narrow by name.
+# Admission policies the API server enforces on the runner and Job accounts, and on
+# nobody else:
+# - pods are deleted or evicted only in namespaces labelled <API group>/chaos=allowed,
+#   and Chaos Mesh objects are held to the same rule;
+# - the runner creates only run Jobs, with this chart's image, command and account.
+# The label is the namespace owner's consent, on top of faults.* above. Turn this off
+# only if another policy engine enforces the same.
+guardRails:
+  enabled: true
+
+# Stops the runner and Jobs changing or deleting the tool config ConfigMap or the
+# kill switch (tremor halt). They need ConfigMap rights for the fault ledger, which RBAC cannot narrow by name.
 configGuard:
   enabled: true
 

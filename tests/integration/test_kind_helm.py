@@ -14,6 +14,8 @@ import json
 import os
 import subprocess
 import time
+from collections.abc import Callable, Iterator
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +23,8 @@ import pytest
 import yaml
 
 from tremor import cli
-from tremor.resources import APPROVAL_PLURAL, api_group, api_version
+from tremor.killswitch import KILL_SWITCH_NAME
+from tremor.resources import APPROVAL_PLURAL, api_group, api_version, label_prefix
 
 pytestmark = [
     pytest.mark.kind_helm,
@@ -132,10 +135,354 @@ def test_tremor_accounts_cannot_change_the_tool_config() -> None:
         kubectl("create", "-f", "-", f"--as={who}", "--dry-run=server", stdin=cm)
 
 
+# --- cluster-enforced guard rails -----------------------------------------------------
+
+DEMO = "tremor-demo"
+UNLABELLED = "tremor-unlabelled"
+CHAOS_CRD = {
+    "apiVersion": "apiextensions.k8s.io/v1",
+    "kind": "CustomResourceDefinition",
+    "metadata": {"name": "podchaos.chaos-mesh.org"},
+    "spec": {
+        "group": "chaos-mesh.org",
+        "scope": "Namespaced",
+        "names": {"plural": "podchaos", "singular": "podchaos", "kind": "PodChaos"},
+        "versions": [
+            {
+                "name": "v1alpha1",
+                "served": True,
+                "storage": True,
+                "schema": {
+                    "openAPIV3Schema": {
+                        "type": "object",
+                        "x-kubernetes-preserve-unknown-fields": True,
+                    }
+                },
+            }
+        ],
+    },
+}
+
+
+def chaos_label(value: str = "=allowed") -> str:
+    return f"{label_prefix()}/chaos{value}"
+
+
+@pytest.fixture
+def demo_labelled() -> None:
+    kubectl("label", "namespace", DEMO, chaos_label(), "--overwrite")
+
+
+@pytest.fixture(scope="module")
+def widened() -> Iterator[str]:
+    """Give the Job account more RBAC than the chart does, so that only the admission
+    policies stand in its way. Returns the name of a pod in an unlabelled namespace."""
+    role = "tremor-guard-test"
+    manifests: list[dict[str, Any]] = [
+        {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": UNLABELLED}},
+        {
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {"name": "bystander", "namespace": UNLABELLED},
+            "spec": {
+                "automountServiceAccountToken": False,
+                "containers": [{"name": "c", "image": "localhost/none:none"}],
+            },
+        },
+        {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "ClusterRole",
+            "metadata": {"name": role},
+            "rules": [
+                {"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list", "delete"]},
+                {"apiGroups": [""], "resources": ["pods/eviction"], "verbs": ["create"]},
+                {
+                    "apiGroups": ["chaos-mesh.org"],
+                    "resources": ["podchaos"],
+                    "verbs": ["get", "create", "delete"],
+                },
+            ],
+        },
+        {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "ClusterRoleBinding",
+            "metadata": {"name": role},
+            "roleRef": {
+                "apiGroup": "rbac.authorization.k8s.io",
+                "kind": "ClusterRole",
+                "name": role,
+            },
+            "subjects": [{"kind": "ServiceAccount", "name": "tremor-job", "namespace": NS}],
+        },
+    ]
+    had_chaos_mesh = "podchaos.chaos-mesh.org" in kubectl("get", "crd", "-o", "name")
+    if not had_chaos_mesh:
+        manifests.append(CHAOS_CRD)
+    everything = yaml.safe_dump_all(manifests)
+    kubectl("apply", "-f", "-", stdin=yaml.safe_dump(manifests[0]))
+    _retry(lambda: kubectl("apply", "-f", "-", stdin=everything))
+    kubectl("wait", "--for=condition=Established", "crd/podchaos.chaos-mesh.org", "--timeout=60s")
+    yield "bystander"
+    kubectl("delete", "--ignore-not-found", "--wait=false", "-f", "-", stdin=everything)
+
+
+def _retry(call: Callable[[], str], seconds: int = 30) -> str:
+    """The default service account of a new namespace takes a moment to appear."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            return call()
+        except AssertionError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(1)
+
+
+def _delete_pod(namespace: str, name: str) -> str:
+    return kubectl(
+        "-n", namespace, "delete", "pod", name, f"--as={JOB}", "--dry-run=server", check=False
+    )
+
+
+def _evict_pod(namespace: str, name: str) -> str:
+    body = {
+        "apiVersion": "policy/v1",
+        "kind": "Eviction",
+        "metadata": {"name": name, "namespace": namespace},
+    }
+    path = f"/api/v1/namespaces/{namespace}/pods/{name}/eviction?dryRun=All"
+    return kubectl(
+        "create", "--raw", path, "-f", "-", f"--as={JOB}", stdin=json.dumps(body), check=False
+    )
+
+
+def _pod_chaos(namespace: str, *selects: str) -> str:
+    body = {
+        "apiVersion": "chaos-mesh.org/v1alpha1",
+        "kind": "PodChaos",
+        "metadata": {"name": "tremor-guard-check", "namespace": namespace},
+        "spec": {
+            "action": "pod-kill",
+            "mode": "one",
+            "selector": {"namespaces": list(selects), "labelSelectors": {"app": "demo"}},
+        },
+    }
+    return kubectl(
+        "create", "-f", "-", f"--as={JOB}", "--dry-run=server", stdin=json.dumps(body), check=False
+    )
+
+
+def _demo_pod() -> str:
+    out = kubectl("-n", DEMO, "get", "pods", "-l", "app=demo", "-o", "json")
+    return str(json.loads(out)["items"][0]["metadata"]["name"])
+
+
+def test_faults_need_the_namespaces_label_even_where_rbac_allows_them(
+    widened: str, demo_labelled: None
+) -> None:
+    for refused in (
+        _delete_pod(UNLABELLED, widened),
+        _evict_pod(UNLABELLED, widened),
+        _pod_chaos(UNLABELLED, UNLABELLED),
+    ):
+        assert f"is not labelled {chaos_label()}" in refused
+
+    assert "deleted" in _delete_pod(DEMO, _demo_pod())
+    assert '"status":"Success"' in _evict_pod(DEMO, _demo_pod())
+    assert "created" in _pod_chaos(DEMO, DEMO)
+
+
+def test_the_label_must_say_allowed(widened: str) -> None:
+    kubectl("label", "namespace", UNLABELLED, chaos_label("=no"), "--overwrite")
+    try:
+        assert "is not labelled" in _delete_pod(UNLABELLED, widened)
+    finally:
+        kubectl("label", "namespace", UNLABELLED, chaos_label("-"))
+
+
+def test_a_label_does_not_open_tremors_own_namespace(widened: str) -> None:
+    kubectl("label", "namespace", NS, chaos_label(), "--overwrite")
+    try:
+        pods = json.loads(kubectl("-n", NS, "get", "pods", "-o", "json"))["items"]
+        out = _delete_pod(NS, pods[0]["metadata"]["name"])
+        assert "never injects faults in system namespaces" in out
+    finally:
+        kubectl("label", "namespace", NS, chaos_label("-"))
+
+
+def test_a_chaos_mesh_object_cannot_reach_another_namespace(
+    widened: str, demo_labelled: None
+) -> None:
+    for selects in ([UNLABELLED], [DEMO, UNLABELLED], []):
+        assert "its own namespace only" in _pod_chaos(DEMO, *selects)
+
+
+def test_other_users_are_not_affected(widened: str) -> None:
+    out = kubectl("-n", UNLABELLED, "delete", "pod", widened, "--dry-run=server")
+    assert "deleted" in out
+
+
+def _run_job(**pod: Any) -> dict[str, Any]:
+    """A run Job as the runner builds it, for this install, with ``pod`` merged in."""
+    from tremor.controller import RunnerContext, build_job
+    from tremor.schema import experiment_from_document
+    from tremor.toolconfig import ToolConfig
+
+    experiment = yaml.safe_load((HERE / "demo-in-cluster.yaml").read_text(encoding="utf-8"))
+    experiment["apiVersion"] = api_version()
+    experiment["metadata"]["uid"] = "00000000-0000-0000-0000-000000000000"
+    config = yaml.safe_load(
+        json.loads(kubectl("-n", NS, "get", "configmap", "tremor-config", "-o", "json"))["data"][
+            "config.yaml"
+        ]
+    )
+    deploy = json.loads(kubectl("-n", NS, "get", "deploy", "tremor-runner", "-o", "json"))
+    image = deploy["spec"]["template"]["spec"]["containers"][0]["image"]
+    body = build_job(
+        experiment,
+        experiment_from_document(experiment),
+        {"metadata": {"name": "guard-check"}},
+        RunnerContext(namespace=NS, config=ToolConfig.model_validate(config), holder="test"),
+        job_name="tremor-guard-check",
+        image=image,
+        key="test",
+    )
+    container = pod.pop("container", {})
+    body["spec"]["template"]["spec"].update(pod)
+    body["spec"]["template"]["spec"]["containers"][0].update(container)
+    return body
+
+
+def _create_job(body: dict[str, Any]) -> str:
+    return kubectl(
+        "create",
+        "-f",
+        "-",
+        f"--as={RUNNER}",
+        "--dry-run=server",
+        stdin=json.dumps(body),
+        check=False,
+    )
+
+
+SCRATCH = {"name": "tmp", "emptyDir": {}}
+REPORTS = {"name": "reports", "persistentVolumeClaim": {"claimName": "tremor-reports"}}
+
+
+def test_the_runner_can_create_the_job_it_builds() -> None:
+    """With the reports volume the values configure, as the controller adds it."""
+    volumes = _run_job()["spec"]["template"]["spec"]["volumes"]
+    assert REPORTS in volumes
+    assert "created" in _create_job(_run_job())
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"container": {"image": "docker.io/library/busybox"}}, "uses the image"),
+        ({"container": {"command": ["sh"]}}, "runs tremor run-resource"),
+        ({"container": {"args": ["recover"]}}, "runs tremor run-resource"),
+        ({"container": {"args": []}}, "runs tremor run-resource"),
+        ({"serviceAccountName": "default"}, "Job service account"),
+        (
+            {"volumes": [{"name": "config", "secret": {"secretName": "other"}}, SCRATCH, REPORTS]},
+            "mounts only the tool config",
+        ),
+        (
+            {"volumes": [{"name": "config", "configMap": {"name": "forged"}}, SCRATCH, REPORTS]},
+            "mounts only the tool config",
+        ),
+        (
+            {
+                "volumes": [
+                    {"name": "config", "configMap": {"name": "tremor-config"}},
+                    SCRATCH,
+                    {"name": "reports", "persistentVolumeClaim": {"claimName": "someone-elses"}},
+                ]
+            },
+            "mounts only the tool config",
+        ),
+        (
+            {"container": {"env": [{"name": "TREMOR_CONFIG", "value": "/etc/forged.yaml"}]}},
+            "reads the mounted tool config",
+        ),
+        (
+            {
+                "container": {
+                    "env": [
+                        {
+                            "name": "X",
+                            "valueFrom": {"secretKeyRef": {"name": "other", "key": "k"}},
+                        }
+                    ]
+                }
+            },
+            "reads the mounted tool config",
+        ),
+        (
+            {"container": {"envFrom": [{"secretRef": {"name": "other"}}]}},
+            "only the configured credentials",
+        ),
+        (
+            {"initContainers": [{"name": "i", "image": "docker.io/library/busybox"}]},
+            "exactly one container",
+        ),
+    ],
+)
+def test_the_runner_cannot_create_any_other_job(change: dict[str, Any], message: str) -> None:
+    out = _create_job(_run_job(**change))
+    assert "job-guard" in out, out
+    assert message in out, out
+
+
+def test_tremor_accounts_cannot_change_the_kill_switch() -> None:
+    cm = yaml.safe_dump(
+        {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {"name": KILL_SWITCH_NAME, "namespace": NS},
+        }
+    )
+    for who in (RUNNER, JOB):
+        out = kubectl("create", "-f", "-", f"--as={who}", "--dry-run=server", stdin=cm, check=False)
+        assert "may not change the kill switch" in out, out
+    kubectl("create", "-f", "-", stdin=cm)
+    try:
+        for who in (RUNNER, JOB):
+            assert can_i(who, "get", f"configmaps/{KILL_SWITCH_NAME}", NS)
+            out = kubectl(
+                "-n",
+                NS,
+                "delete",
+                "configmap",
+                KILL_SWITCH_NAME,
+                f"--as={who}",
+                "--dry-run=server",
+                check=False,
+            )
+            assert "may not change the kill switch" in out, out
+    finally:
+        kubectl("-n", NS, "delete", "configmap", KILL_SWITCH_NAME)
+
+
+# --- real runs ------------------------------------------------------------------------
+
+
 def _approval_status(name: str) -> dict[str, Any]:
     out = kubectl("-n", NS, "get", f"{APPROVAL_PLURAL}.{api_group()}", name, "-o", "json")
     status: dict[str, Any] = json.loads(out).get("status") or {}
     return status
+
+
+@pytest.fixture
+def reports_reader() -> dict[str, Any]:
+    """Create the reports volume claim. Returns a pod that can read the volume.
+
+    values-kind.yaml sets reports.volume, so every run Job needs the claim.
+    """
+    claim, reader = yaml.safe_load_all((HERE / "reports.yaml").read_text(encoding="utf-8"))
+    kubectl("-n", NS, "apply", "-f", "-", stdin=yaml.safe_dump(claim))
+    return dict(reader)
 
 
 def _read_stored_report(location: str, reader: dict[str, Any]) -> dict[str, Any]:
@@ -156,53 +503,73 @@ def _read_stored_report(location: str, reader: dict[str, Any]) -> dict[str, Any]
     return report
 
 
-def test_a_basic_run_with_only_the_charts_permissions(tmp_path: Path) -> None:
+def _start(tmp_path: Path, duration: str | None = None) -> str:
+    """Apply the demo experiment and approve it. Returns the approval's name."""
+    experiment = yaml.safe_load((HERE / "demo-in-cluster.yaml").read_text(encoding="utf-8"))
+    experiment["apiVersion"] = api_version()
+    if duration is not None:
+        experiment["spec"]["duration"] = duration
+    path = tmp_path / "experiment.yaml"
+    path.write_text(yaml.safe_dump(experiment), encoding="utf-8")
+    kubectl("apply", "-f", str(path))
+    return _approve(path)
+
+
+def _approve(path: Path) -> str:
+    name = f"demo-in-cluster-ci-{time.time_ns()}"
+    args = ["approve", str(path), "--as-resource", "--by", "ci"]
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = cli.main([*args, "--approval-name", name, "--namespace", NS])
+    assert code == 0
+    kubectl("apply", "-f", "-", stdin=buf.getvalue())
+    return name
+
+
+def _wait_for(name: str, phases: set[str], seconds: int = 300) -> dict[str, Any]:
+    deadline = time.monotonic() + seconds
+    status: dict[str, Any] = {}
+    while time.monotonic() < deadline:
+        status = _approval_status(name)
+        if status.get("phase") in phases:
+            return status
+        time.sleep(2)
+    raise AssertionError(f"{name} never reached {phases}: {status}\n{_logs(status.get('job'))}")
+
+
+def _logs(job: str | None) -> str:
+    return kubectl("-n", NS, "logs", f"job/{job}", "--tail=80", check=False) if job else ""
+
+
+FINISHED = {"Completed", "Failed", "Refused"}
+
+
+def test_a_run_in_an_unlabelled_namespace_changes_nothing(
+    tmp_path: Path, reports_reader: dict[str, Any]
+) -> None:
+    kubectl("label", "namespace", DEMO, chaos_label("-"))
+    before = kubectl("-n", DEMO, "get", "pods", "-l", "app=demo", "-o", "name")
+    name = _start(tmp_path)
+    status = _wait_for(name, FINISHED)
+    assert status.get("runStatus") == "failed", f"{status}\n{_logs(status.get('job'))}"
+    assert "is not labelled" in status["message"]
+    assert kubectl("-n", DEMO, "get", "pods", "-l", "app=demo", "-o", "name") == before
+
+
+def test_a_basic_run_with_only_the_charts_permissions(
+    tmp_path: Path, demo_labelled: None, reports_reader: dict[str, Any]
+) -> None:
     """Experiment and approval in, Job out, the demo pod deleted and the run held.
 
     The full report is still readable from the volume once the Job and its pod are gone.
     """
-    claim, reader = yaml.safe_load_all((HERE / "reports.yaml").read_text(encoding="utf-8"))
-    kubectl("-n", NS, "apply", "-f", "-", stdin=yaml.safe_dump(claim))
-
-    experiment = yaml.safe_load((HERE / "demo-in-cluster.yaml").read_text(encoding="utf-8"))
-    experiment["apiVersion"] = api_version()
-    path = tmp_path / "experiment.yaml"
-    path.write_text(yaml.safe_dump(experiment), encoding="utf-8")
-    kubectl("apply", "-f", str(path))
-
-    approval_file = tmp_path / "approval.yaml"
-    name = f"demo-in-cluster-ci-{int(time.time())}"
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        code = cli.main(
-            [
-                "approve",
-                str(path),
-                "--as-resource",
-                "--by",
-                "ci",
-                "--approval-name",
-                name,
-                "--namespace",
-                NS,
-            ]
-        )
-    assert code == 0
-    approval_file.write_text(buf.getvalue(), encoding="utf-8")
-    kubectl("apply", "-f", str(approval_file))
-
-    deadline = time.monotonic() + 300
-    status: dict[str, Any] = {}
-    while time.monotonic() < deadline:
-        status = _approval_status(name)
-        if status.get("phase") in {"Completed", "Failed", "Refused"}:
-            break
-        time.sleep(5)
+    name = _start(tmp_path)
+    status = _wait_for(name, FINISHED)
     job = status.get("job")
-    logs = kubectl("-n", NS, "logs", f"job/{job}", "--tail=80", check=False) if job else ""
-    assert status.get("phase") == "Completed", f"{status}\n{logs}"
-    assert status.get("verdict") == "held", f"{status}\n{logs}"
-    assert status.get("restoreOk") is True, f"{status}\n{logs}"
+    detail = f"{status}\n{_logs(job)}"
+    assert status.get("phase") == "Completed", detail
+    assert status.get("verdict") == "held", detail
+    assert status.get("restoreOk") is True, detail
 
     # The fault ran as the Job account, and the ledger entry was closed.
     pod = json.loads(kubectl("-n", NS, "get", "pods", "-l", f"job-name={job}", "-o", "json"))
@@ -212,7 +579,49 @@ def test_a_basic_run_with_only_the_charts_permissions(tmp_path: Path) -> None:
     (stored,) = status["reports"]
     assert stored["delivered"] is True, stored
     kubectl("-n", NS, "delete", "job", str(job), "--cascade=foreground", "--wait")
-    report = _read_stored_report(stored["location"], reader)
+    report = _read_stored_report(stored["location"], reports_reader)
     assert report["runId"] == status["runId"]
     assert report["verdict"] == "held"
     assert report["approvedBy"] == "ci"
+
+
+def test_the_kill_switch_stops_a_run_and_holds_the_next(
+    tmp_path: Path, demo_labelled: None, reports_reader: dict[str, Any]
+) -> None:
+    """A two-minute fault window is cut short, restored, and nothing starts until resume."""
+    where = ["--context", CONTEXT, "--ledger-namespace", NS]
+    first = _start(tmp_path, duration="120s")
+    job = _wait_for(first, {"Running", *FINISHED})["job"]
+    deadline = time.monotonic() + 120
+    # The entry is written just before the fault, so this run is past its first checks.
+    while "tremor-fault-" not in kubectl("-n", NS, "get", "configmaps", "-o", "name"):
+        assert time.monotonic() < deadline, _logs(job)
+        time.sleep(1)
+
+    halted_at = datetime.now(timezone.utc)
+    assert cli.main(["halt", "--reason", "ci drill", "--by", "ci", *where]) == 0
+    try:
+        status = _wait_for(first, FINISHED, seconds=100)
+        detail = f"{status}\n{_logs(job)}"
+        assert status.get("runStatus") == "aborted", detail
+        assert status.get("verdict") == "inconclusive", detail
+        assert status.get("restoreOk") is True, detail
+        assert "ci drill" in status["message"], detail
+        # The evidence of a halted run reaches the volume like any other.
+        assert status["reports"][0]["delivered"] is True, detail
+        (pod,) = json.loads(
+            kubectl("-n", NS, "get", "pods", "-l", f"job-name={job}", "-o", "json")
+        )["items"]
+        ended = pod["status"]["containerStatuses"][0]["state"]["terminated"]["finishedAt"]
+        took = datetime.fromisoformat(ended.replace("Z", "+00:00")) - halted_at
+        # One 2s interval, then the restore: far short of the 120s window.
+        assert took.total_seconds() < 45, detail
+
+        second = _approve(tmp_path / "experiment.yaml")
+        waiting = _wait_for(second, {"Waiting", *FINISHED}, seconds=60)
+        assert waiting["phase"] == "Waiting"
+        assert "kill switch is on" in waiting["message"]
+        assert "job" not in waiting
+        kubectl("-n", NS, "delete", f"{APPROVAL_PLURAL}.{api_group()}", second, "--wait=true")
+    finally:
+        assert cli.main(["resume", *where]) == 0

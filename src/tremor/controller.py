@@ -6,7 +6,7 @@ each approval one step on:
 
 ``Pending`` / ``Stale`` / ``Waiting``
     Not runnable yet: no valid Experiment, the spec changed since approval, or
-    another run holds the experiment or its blast radius.
+    another run holds the experiment or its blast radius, or the kill switch is on.
 ``Starting`` -> ``Running``
     The runner has named a Job for it, then created it, and the Job is active.
 ``Completed`` / ``Failed`` / ``Refused``
@@ -34,6 +34,7 @@ from pydantic import ValidationError
 
 from tremor.apigroup import API_GROUP_ENV
 from tremor.handoff import VOLUME_DIR
+from tremor.killswitch import HaltFlag
 from tremor.lease import LeaseApi, blast_radius_key, holder_of, lease_name
 from tremor.resources import (
     EXPERIMENT_KIND,
@@ -74,6 +75,8 @@ def blast_radius_annotation() -> str:
 
 
 class ClusterApi(Protocol):
+    def read_halt(self, namespace: str) -> HaltFlag | None: ...
+
     def get_experiment(self, namespace: str, name: str) -> dict[str, Any] | None: ...
 
     def get_approval(self, namespace: str, name: str) -> dict[str, Any] | None: ...
@@ -344,8 +347,17 @@ class _Reconciler:
             for j in self.jobs.values()
             if not _job_finished(j)
         } - {None}
+        #: Why no Job may start now, or None. The kill switch being unreadable counts.
+        self.halted = self._halted()
         #: approval name -> desired status
         self.desired: dict[str, dict[str, Any]] = {}
+
+    def _halted(self) -> str | None:
+        try:
+            flag = self.api.read_halt(self.ctx.namespace)
+        except Exception as exc:
+            return f"no run starts while the kill switch cannot be read: {exc}"
+        return None if flag is None else f"the kill switch is on: {flag.describe()}"
 
     # --- approvals ------------------------------------------------------------------
 
@@ -385,6 +397,8 @@ class _Reconciler:
         key = blast_radius_key(parsed.experiment)
         if image is None:
             return {**cur, "message": "no image for run Jobs"}
+        if self.halted is not None:
+            return {**cur, "message": self.halted[:1000]}
         self._create(parsed, apr, cur["job"], image, key)
         return cur
 
@@ -472,6 +486,12 @@ class _Reconciler:
             self.desired[first["metadata"]["name"]] = {
                 "phase": "Waiting",
                 "message": "another run of this experiment is in progress",
+            }
+            return
+        if self.halted is not None:
+            self.desired[first["metadata"]["name"]] = {
+                "phase": "Waiting",
+                "message": self.halted[:1000],
             }
             return
         key = blast_radius_key(parsed.experiment)

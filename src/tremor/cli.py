@@ -42,11 +42,19 @@ from tremor.findings import (
     load_records,
     write_findings,
 )
+from tremor.killswitch import (
+    KILL_SWITCH_NAME,
+    ConfigMapSwitch,
+    HaltFlag,
+    KillSwitch,
+    KillSwitchError,
+)
 from tremor.ledger import (
     DEFAULT_HEARTBEAT_SECONDS,
     DEFAULT_NAMESPACE,
     DEFAULT_STALE_SECONDS,
     LEDGER_NAMESPACE_ENV,
+    EntryState,
     Ledger,
     LedgerError,
     LedgerStore,
@@ -190,6 +198,13 @@ def build_ledger_store(context: str | None, namespace: str) -> LedgerStore:
     return ConfigMapStore(client.CoreV1Api(_api_client(context)), namespace)
 
 
+def build_kill_switch(context: str | None, namespace: str) -> ConfigMapSwitch:
+    """The kill switch in the target cluster, beside the fault ledger."""
+    from kubernetes import client
+
+    return ConfigMapSwitch(client.CoreV1Api(_api_client(context)), namespace)
+
+
 def build_undoers(context: str | None) -> dict[str, Undoer]:
     """How ``tremor recover`` carries out each kind of undo step.
 
@@ -286,8 +301,12 @@ def _succeeded(result: RunResult, expect: str) -> bool:
         return result.status is RunStatus.COMPLETED
     if expect == "aborted":
         # A gate for "this fault must trip the abort and the cluster must recover".
+        # A run a person stopped is inconclusive: no abort condition was tested.
         return (
-            result.status is RunStatus.ABORTED and result.restore is not None and result.restore.ok
+            result.status is RunStatus.ABORTED
+            and result.verdict is Verdict.REFUTED
+            and result.restore is not None
+            and result.restore.ok
         )
     return result.verdict is Verdict.HELD
 
@@ -470,6 +489,132 @@ def _ledger_preflight(
     return Ledger(store, heartbeat_seconds=_heartbeat_seconds)
 
 
+def _switch_preflight(
+    context: str | None, namespace: str | None, config: ToolConfig
+) -> KillSwitch | None:
+    """The kill switch for this run, or None, saying why, if it is on or unreadable."""
+    namespace = namespace or default_ledger_namespace(config)
+    try:
+        switch = build_kill_switch(context, namespace)
+        flag = switch.read()
+    except (KillSwitchError, EngineError) as exc:
+        print(f"refused: {exc}; nothing was run", file=sys.stderr)
+        return None
+    if flag is not None:
+        print(
+            f"refused: the kill switch is on ({switch.location}): {flag.describe()}; "
+            "nothing was run. To allow runs again: tremor resume "
+            f"--ledger-namespace {namespace}",
+            file=sys.stderr,
+        )
+        return None
+    return switch
+
+
+def _ledger_namespace_or_default(args: argparse.Namespace) -> str:
+    """The ledger's namespace for a command that must work even with a broken config."""
+    config: ToolConfig | None = None
+    if not args.ledger_namespace:
+        try:
+            config = load_tool_config()
+        except ToolConfigError as exc:
+            print(
+                f"tool config: {exc}; using the default ledger namespace rules",
+                file=sys.stderr,
+            )
+    return args.ledger_namespace or default_ledger_namespace(config)
+
+
+def _print_runs_stopped(context: str | None, namespace: str) -> None:
+    """Say which runs the switch reaches: in the wrong namespace it would stop none."""
+    now = datetime.now(timezone.utc)
+    try:
+        stored = build_ledger_store(context, namespace).list()
+    except (LedgerError, EngineError) as exc:
+        print(f"cannot list the runs in progress: {exc}", file=sys.stderr)
+        return
+    live = [
+        s.entry for s in stored if not is_orphaned(s, now=now, stale_seconds=DEFAULT_STALE_SECONDS)
+    ]
+    live = [e for e in live if e.state is EntryState.OPEN]
+    for entry in live:
+        print(f"  stopping {entry.run_id}: {entry.experiment} ({entry.fault_type})")
+    if not live:
+        print(
+            f"no run in progress is recorded in namespace {namespace!r}. The switch covers only "
+            "runs whose fault ledger is there; use --ledger-namespace for another",
+            file=sys.stderr,
+        )
+
+
+def _cmd_halt(args: argparse.Namespace) -> int:
+    namespace = _ledger_namespace_or_default(args)
+    try:
+        switch = build_kill_switch(args.context, namespace)
+        if args.status:
+            return _print_switch(switch, as_json=args.json)
+        already = switch.engage(
+            HaltFlag(
+                reason=args.reason,
+                by=args.by or os.environ.get("TREMOR_STARTED_BY") or None,
+                at=datetime.now(timezone.utc).replace(microsecond=0),
+            )
+        )
+    except (KillSwitchError, EngineError) as exc:
+        state = "cannot tell whether the kill switch is on" if args.status else "kill switch NOT on"
+        print(f"{state}: {exc}", file=sys.stderr)
+        if not args.status:
+            print(
+                f"try: kubectl -n {namespace} create configmap {KILL_SWITCH_NAME}", file=sys.stderr
+            )
+        return EXIT_RUN_FAILED
+    if args.json:
+        return _print_switch(switch, as_json=True)
+    if already is not None:
+        print(f"kill switch was already on ({switch.location}): {already.describe()}")
+    else:
+        print(
+            f"kill switch is on ({switch.location}). Runs there halt and restore within one "
+            "probe interval, and no new run starts until: "
+            f"tremor resume --ledger-namespace {namespace}"
+        )
+    _print_runs_stopped(args.context, namespace)
+    return EXIT_OK
+
+
+def _print_switch(switch: KillSwitch, *, as_json: bool) -> int:
+    flag = switch.read()
+    if as_json:
+        body = {
+            "halted": flag is not None,
+            "location": switch.location,
+            "reason": flag.reason if flag else None,
+            "by": flag.by if flag else None,
+            "at": flag.at.isoformat() if flag and flag.at else None,
+        }
+        print(json.dumps(body))
+    elif flag is None:
+        print(f"kill switch is off ({switch.location})")
+    else:
+        print(f"kill switch is on ({switch.location}): {flag.describe()}")
+    return EXIT_OK
+
+
+def _cmd_resume(args: argparse.Namespace) -> int:
+    namespace = _ledger_namespace_or_default(args)
+    try:
+        switch = build_kill_switch(args.context, namespace)
+        cleared = switch.clear()
+    except (KillSwitchError, EngineError) as exc:
+        print(f"kill switch not cleared: {exc}", file=sys.stderr)
+        return EXIT_RUN_FAILED
+    if cleared:
+        print(f"kill switch is off ({switch.location}). Approved runs that waited start now")
+    else:
+        print(f"kill switch was already off ({switch.location})")
+    return EXIT_OK
+
+
 def _print_report(report: RecoveryReport) -> None:
     words = {
         "recovered": "recovered",
@@ -493,17 +638,7 @@ def _cmd_recover(args: argparse.Namespace) -> int:
     if args.force and not args.run_id:
         print("--force needs --run-id, so a live run is never undone by accident", file=sys.stderr)
         return EXIT_USAGE
-    config: ToolConfig | None = None
-    if not args.ledger_namespace:
-        try:
-            config = load_tool_config()
-        except ToolConfigError as exc:
-            # Recovery must still work with a broken config: fall back to the defaults.
-            print(
-                f"tool config: {exc}; using the default ledger namespace rules",
-                file=sys.stderr,
-            )
-    namespace = args.ledger_namespace or default_ledger_namespace(config)
+    namespace = _ledger_namespace_or_default(args)
     context = args.context
     try:
         store = build_ledger_store(context, namespace)
@@ -652,7 +787,11 @@ def execute_run(
             return EXIT_USAGE, None
         node_config, context = preflight
     ledger: Ledger | None = None
+    kill_switch: KillSwitch | None = None
     if not args.dry_run:
+        kill_switch = _switch_preflight(context, args.ledger_namespace, tool_config)
+        if kill_switch is None:
+            return EXIT_USAGE, None
         ledger = _ledger_preflight(context, args.ledger_namespace, tool_config)
         if ledger is None:
             return EXIT_USAGE, None
@@ -704,6 +843,7 @@ def execute_run(
             approved_by=approved_by,
             checkpoint=checkpoint if control_plane else None,
             ledger=ledger,
+            kill_switch=kill_switch,
             sleep=_sleep,
             clock=_clock,
         )
@@ -1697,6 +1837,27 @@ def _parser() -> argparse.ArgumentParser:
         f"${LEDGER_NAMESPACE_ENV}, else the runner pod's namespace, else {DEFAULT_NAMESPACE})",
     )
     run.set_defaults(func=_cmd_run)
+
+    halt = sub.add_parser(
+        "halt",
+        help="turn on the kill switch: every run in the cluster stops and restores, and "
+        "none starts until tremor resume",
+    )
+    halt.add_argument("--reason", help="why, recorded on the switch and in each stopped report")
+    halt.add_argument("--by", help="who is halting (default: $TREMOR_STARTED_BY)")
+    halt.add_argument("--status", action="store_true", help="say whether it is on, change nothing")
+    halt.add_argument("--json", action="store_true", help="print the switch's state as JSON")
+    halt.set_defaults(func=_cmd_halt)
+    resume = sub.add_parser("resume", help="turn off the kill switch, so runs may start again")
+    resume.set_defaults(func=_cmd_resume)
+    for p in (halt, resume):
+        p.add_argument("--context", help="kubeconfig context (default: current context)")
+        p.add_argument(
+            "--ledger-namespace",
+            help="namespace of the fault ledger, which also holds the switch "
+            f"(default: ${LEDGER_NAMESPACE_ENV}, else ledger.namespace in the tool config, "
+            f"else the pod's namespace, else {DEFAULT_NAMESPACE})",
+        )
 
     rec = sub.add_parser(
         "recover",

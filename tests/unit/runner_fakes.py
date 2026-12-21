@@ -6,6 +6,7 @@ import copy
 import itertools
 from typing import Any
 
+from tremor.killswitch import HaltFlag, KillSwitchError
 from tremor.lease import LeaseConflictError
 
 
@@ -60,6 +61,8 @@ class FakeCluster:
         self.leases = FakeLeases()
         self.status_writes: list[tuple[str, str]] = []
         self.fail_create_job = False
+        self.halt: HaltFlag | None = None
+        self.fail_read_halt = False
         self._uid = itertools.count(1)
 
     # --- set-up helpers ---------------------------------------------------------
@@ -89,6 +92,11 @@ class FakeCluster:
         self.jobs[name]["status"] = {"active": 1}
 
     # --- ClusterApi ---------------------------------------------------------------
+
+    def read_halt(self, namespace: str) -> HaltFlag | None:
+        if self.fail_read_halt:
+            raise KillSwitchError("API server unavailable")
+        return self.halt
 
     def list_experiments(self, namespace: str) -> list[dict[str, Any]]:
         return [copy.deepcopy(o) for o in self.experiments.values()]
