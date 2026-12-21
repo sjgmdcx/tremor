@@ -355,3 +355,13 @@ def test_largest_directories_are_reported(tmp_path: Path) -> None:
     (top, size), *_ = result.images[0].largest
     assert top == "usr/lib/python3.13/site-packages/kubernetes"
     assert size == 5000
+
+
+def test_publish_signs_the_digest_the_registry_serves_not_the_local_one() -> None:
+    # apko's index is Docker-typed and skopeo refuses to keep its digest, so the
+    # published digest is read back from the registry and used for signing.
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "--preserve-digests" not in text
+    assert "skopeo inspect --raw" in text
+    assert "PUBLISHED_INDEX" in text
+    assert "jq -r .indexDigest" not in text
