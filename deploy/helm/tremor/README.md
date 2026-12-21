@@ -7,7 +7,7 @@ Installs Tremor's in-cluster runner into one namespace, with:
 - the `tremor-runner` and `tremor-job` service accounts, with a Role each in the release namespace,
 - one ClusterRole per fault type, bound only where you opt in,
 - NetworkPolicies for the runner and its Jobs,
-- a ValidatingAdmissionPolicy that keeps Tremor's own accounts off its tool config.
+- ValidatingAdmissionPolicies that limit where Tremor's own accounts may delete or evict pods and which Jobs they may create, and keep them off the tool config and the kill switch.
 
 Everything passes Pod Security `restricted`: non-root, no capabilities, no privilege escalation, `RuntimeDefault` seccomp and a read-only root filesystem. It needs Kubernetes 1.30 or later and is tested on kind with 1.35 and 1.37. It does not need SSH, host access or a privileged pod, so it suits Talos and other API-only clusters as well as EKS, GKE and AKS.
 
@@ -58,7 +58,36 @@ kubectl auth can-i delete pods -n shop --as=system:serviceaccount:tremor-system:
 kubectl auth can-i delete pods -n default --as=system:serviceaccount:tremor-system:tremor-job
 ```
 
-The runner starts Jobs that run as `tremor-job`, so anyone who controls the runner can reach the Job account's rights. Approvals limit what a Job will do, but they are not an admission control. A policy that admits only the chart's image and command for Jobs is planned with the admission guard rails.
+The runner starts Jobs that run as `tremor-job`, so on RBAC alone whoever controls the runner could reach the Job account's rights through a Job of their own. The job guard below closes that.
+
+## Guard rails the cluster enforces
+
+RBAC says which verbs an account has. These ValidatingAdmissionPolicies say where and in what shape it may use them. The API server applies them, so they hold even if Tremor has a bug or its pod is compromised. They match requests from `tremor-runner` and `tremor-job` only. Nobody else's deletes are affected, which also means they do not cover `tremor run` from a laptop or CI under another identity.
+
+| Policy | Refuses |
+| --- | --- |
+| Fault guard | Deleting or evicting a pod in a namespace not labelled for chaos, and always in `kube-system`, `kube-public`, `kube-node-lease` and the release namespace |
+| Chaos Mesh guard | Creating or changing a Chaos Mesh object under the same rule, or one that selects pods outside its own namespace. Deleting one is always allowed, as that undoes the fault |
+| Job guard | Any Job from the runner other than a run Job: this chart's image (or `runner.jobImage`), the `run-resource` command, the `tremor-job` account, and no volume or Secret beyond the tool config, scratch space, the configured credentials and a volume named `reports` |
+| Config guard | Changing the tool config ConfigMap or the kill switch |
+
+**Label every namespace you experiment in**, as well as listing it under `faults`. The values file says what Tremor may do. The label is the namespace owner's consent, and removing it withdraws that consent at once:
+
+```sh
+kubectl label namespace shop tremor.<owner>.github.io/chaos=allowed
+```
+
+The key is your API group followed by `/chaos`. Tremor's accounts cannot label namespaces. Whoever can label them in your cluster can allow chaos there, so check who that is.
+
+A node drain evicts pods from every namespace on the node, so each of those namespaces needs the label. Tremor asks the API server about every eviction as a dry run first and refuses the drain before it cordons anything.
+
+Cordoning, stopping and stressing a node are not pod deletes, so no namespace label limits them. They stay off until enabled under `faults`.
+
+`guardRails.enabled: false` removes the first three policies, for clusters where Kyverno, Gatekeeper or similar enforces the same. `configGuard.enabled: false` removes the last.
+
+### Kill switch
+
+`kubectl -n tremor-system create configmap tremor-halt`, or `tremor halt --ledger-namespace tremor-system`, stops every run within one probe interval and starts no more until it is deleted. See [Kill switch](../../../README.md#kill-switch). Whoever needs to use it needs `create` and `delete` on ConfigMaps in the release namespace.
 
 ## Fault types
 
@@ -93,4 +122,4 @@ See `values.yaml` for every key, and `values.schema.json` for what is accepted.
 
 - `make helm-lint` lints the chart.
 - `uv run pytest tests/unit/test_helm_chart.py` renders it and checks Pod Security, RBAC (who can do what, where), network policy and the tool config.
-- `make kind-up helm-image helm-up e2e-helm` installs it on kind with a local image, runs `kubectl auth can-i` checks for both accounts and one real experiment that deletes a demo pod with only the chart's permissions. CI does this in the image workflow with the image built for the commit.
+- `make kind-up helm-image helm-up e2e-helm` installs it on kind with a local image, runs `kubectl auth can-i` checks for both accounts, tries requests each policy must refuse, runs one real experiment that deletes a demo pod with only the chart's permissions, and stops another with the kill switch. CI does this in the image workflow with the image built for the commit.

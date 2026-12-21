@@ -2,6 +2,23 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## Cluster guard rails and kill switch
+
+**Do this when you upgrade the chart**
+
+- Label every namespace listed under `faults`, and for node drains every namespace with pods on the node, or runs there fail without changing anything: `kubectl label namespace NAME <API group>/chaos=allowed`. See [Guard rails the cluster enforces](../deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces).
+
+**New**
+
+- Admission policies in the chart limit where Tremor's accounts may delete or evict pods and which Jobs the runner may create. `guardRails.enabled: false` removes them.
+- `tremor halt` and `tremor resume` turn a cluster's kill switch on and off. See [Kill switch](../README.md#kill-switch).
+
+**Changed behaviour**
+
+- Every real `tremor run` reads the ConfigMap `tremor-halt` in the ledger namespace, and refuses to start if it exists or cannot be read. The ledger's `get` on `configmaps` covers it.
+- `tremor run --expect aborted` exits 0 only when an abort condition tripped. A run stopped by Ctrl-C, SIGTERM or the kill switch now exits 1.
+- A node drain first asks the API server about each eviction as a dry run, and is refused before the cordon if any is forbidden.
+
 ## Configurable API group and owner
 
 **New**

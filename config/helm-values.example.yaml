@@ -26,7 +26,8 @@ image:
 credentials:
   existingSecret: ""
 
-# Grant faults only where you run experiments. Nothing is granted by default.
+# Grant faults only where you run experiments. Nothing is granted by default. Each
+# namespace also needs the label <API group>/chaos=allowed, or the API server refuses.
 faults:
   podDelete:
     namespaces: []                # e.g. [shop, checkout]

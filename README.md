@@ -144,15 +144,40 @@ A push run follows these steps:
 4. Restore: undo the fault where there is something to undo, such as a cordon or a stopped scheduler, then wait up to `restore.timeoutSeconds` for the ready pod count to return to the baseline. Deleted pods are replaced by their controller.
 5. Run every probe again and write the report.
 
-The verdict is `held` only if the run completed, no probe failed during the fault more often than its `toleratedFailures` (default 0), restore succeeded and the final probes passed. An abort, a probe that fails during the fault beyond its tolerance, a failed final probe or a failed restore is `refuted`. A probe that blips while the fault is active therefore refutes the hypothesis unless you say how many blips are acceptable. Set `toleratedFailures` on the probe to allow some, as `examples/kind/demo-pod-delete.tremor.yaml` does. Not steady, an engine error, an operator interrupt or a dry run is `inconclusive`. `tremor run` exits 0 when the verdict is `held`; with `--expect aborted` it exits 0 when the run aborted and restore succeeded, which suits a CI gate for abort paths.
+The verdict is `held` only if the run completed, no probe failed during the fault more often than its `toleratedFailures` (default 0), restore succeeded and the final probes passed. An abort, a probe that fails during the fault beyond its tolerance, a failed final probe or a failed restore is `refuted`. A probe that blips while the fault is active therefore refutes the hypothesis unless you say how many blips are acceptable. Set `toleratedFailures` on the probe to allow some, as `examples/kind/demo-pod-delete.tremor.yaml` does. Not steady, an engine error, an operator interrupt, the [kill switch](#kill-switch) or a dry run is `inconclusive`. `tremor run` exits 0 when the verdict is `held`; with `--expect aborted` it exits 0 when an abort condition tripped and restore succeeded, which suits a CI gate for abort paths.
 
 Ctrl-C and SIGTERM take the same path: the run aborts, the fault is halted, the blast radius is restored and the report is written. SIGTERM is what Kubernetes sends to stop a Job. A second signal during halt or restore is ignored so cleanup always finishes. SIGKILL cannot be caught, so Tremor writes a ledger entry in the cluster before it injects anything. A run killed outright (SIGKILL, an OOM kill, a lost node or a deleted pod) is undone by `tremor recover`. See [Fault ledger and recovery](#fault-ledger-and-recovery).
+
+## Kill switch
+
+`tremor halt` stops every run in a cluster. Each one halts its fault, restores and reports `aborted` with an `inconclusive` verdict, and nothing new starts until `tremor resume`.
+
+```sh
+tremor halt --reason "checkout is down" --by alice --ledger-namespace tremor-system
+tremor halt --status --ledger-namespace tremor-system
+tremor resume --ledger-namespace tremor-system
+```
+
+The switch is a ConfigMap named `tremor-halt`, and it is on for as long as that ConfigMap exists, whatever it contains. So it works without Tremor to hand:
+
+```sh
+kubectl -n tremor-system create configmap tremor-halt
+kubectl -n tremor-system delete configmap tremor-halt
+```
+
+**How fast.** A run reads the switch just before it injects, then every `intervalSeconds`, and at least every 10 seconds if the interval is longer. A probe already waiting for an answer finishes first, so a probe whose `timeoutSeconds` is longer than the interval can add that much. Drains and Chaos Mesh injections check it while they wait. Restoring then takes as long as the fault needs.
+
+**It fails closed.** A run that cannot read the switch does not inject. If it can no longer read it during a fault, it tries three times in a few seconds, then stops and restores.
+
+**Where it lives.** In the same namespace as the [fault ledger](#fault-ledger-and-recovery), found by the same rules. It covers the runs whose ledger is there, so give every Tremor in a cluster the same `ledger.namespace`. `tremor halt` lists the runs it is stopping and warns if it finds none, which usually means the wrong namespace.
+
+**What it does not do.** It does not stop faults that another tool injects while Tremor observes them (`tremor observe`, `tremor fis`), and it does not reach a run whose process is already dead: that is what `tremor recover` is for, and the runner still recovers while the switch is on. An approval whose run was stopped is spent. Approvals that were waiting start when you resume, so delete any you no longer want first.
 
 ## In-cluster runner
 
 The runner is a Deployment that watches for `Experiment` and `ExperimentApproval` resources, which Flux, Argo CD or `kubectl` can deliver. For each approved experiment it starts one Job. The Job checks the approval against the experiment's current spec, takes a Lease on the blast radius so two runs do not overlap there, injects, restores and records the outcome. Each approval runs once. The runner itself never injects.
 
-`tremor approve FILE --by NAME --as-resource` prints the approval resource. The Helm chart gives the Job no fault permissions until you list the namespaces, or enable the node faults, that it may act on. Control-plane faults cannot run from a pod. CI installs the chart on kind and runs one `pod-delete` experiment through it. The other faults have not been run from the runner on a real cluster.
+`tremor approve FILE --by NAME --as-resource` prints the approval resource. The Helm chart gives the Job no fault permissions until you list the namespaces, or enable the node faults, that it may act on. The namespaces must also carry a label that allows chaos, which the API server enforces with [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces). Control-plane faults cannot run from a pod. CI installs the chart on kind, checks the policies refuse what they should, runs a `pod-delete` experiment through it and stops another with the kill switch. The other faults have not been run from the runner on a real cluster.
 
 See the [runner guide](docs/runner.md) for the flow and its limits, and the [chart README](deploy/helm/tremor/README.md) for installing it and what each account can do.
 
