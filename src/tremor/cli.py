@@ -33,6 +33,22 @@ from tremor.findings import (
     load_records,
     write_findings,
 )
+from tremor.ledger import (
+    DEFAULT_HEARTBEAT_SECONDS,
+    DEFAULT_NAMESPACE,
+    DEFAULT_STALE_SECONDS,
+    LEDGER_NAMESPACE_ENV,
+    Ledger,
+    LedgerError,
+    LedgerStore,
+    RecoveryReport,
+    Undoer,
+    default_holder,
+    is_orphaned,
+    orphans,
+    prune,
+    recover,
+)
 from tremor.lifecycle import LifecycleState, current_state, state_after_run
 from tremor.platforms import (
     INCIDENT_IO_TOKEN_ENV,
@@ -121,6 +137,88 @@ def build_control_plane_engine(context: str | None, exp: Experiment, config: Too
     from tremor.engines.control_plane import ControlPlaneEngine
 
     return ControlPlaneEngine.from_kubeconfig(context, tool_config=config)
+
+
+_heartbeat_seconds = DEFAULT_HEARTBEAT_SECONDS
+_SA_NAMESPACE_FILE = Path("/var/run/secrets/kubernetes.io/serviceaccount/namespace")
+
+
+def default_ledger_namespace() -> str:
+    """$TREMOR_LEDGER_NAMESPACE, else the runner pod's own namespace, else ``default``."""
+    env = os.environ.get(LEDGER_NAMESPACE_ENV)
+    if env:
+        return env
+    if os.environ.get("KUBERNETES_SERVICE_HOST"):
+        try:
+            return _SA_NAMESPACE_FILE.read_text(encoding="utf-8").strip() or DEFAULT_NAMESPACE
+        except OSError:
+            pass
+    return DEFAULT_NAMESPACE
+
+
+def _api_client(context: str | None) -> object:
+    """A Kubernetes API client from the kubeconfig, or the pod's service account."""
+    from kubernetes import client, config
+
+    try:
+        return config.new_client_from_config(context=context)  # type: ignore[no-untyped-call]
+    except Exception as exc:
+        if context is None and os.environ.get("KUBERNETES_SERVICE_HOST"):
+            try:
+                config.load_incluster_config()  # type: ignore[no-untyped-call]
+            except Exception as inner:
+                raise EngineError(f"cannot load in-cluster config: {inner}") from inner
+            return client.ApiClient()
+        raise EngineError(f"cannot load kubeconfig (context={context!r}): {exc}") from exc
+
+
+def build_ledger_store(context: str | None, namespace: str) -> LedgerStore:
+    """The fault ledger in the target cluster: ConfigMaps in ``namespace``."""
+    from kubernetes import client
+
+    from tremor.ledger import ConfigMapStore
+
+    return ConfigMapStore(client.CoreV1Api(_api_client(context)), namespace)
+
+
+def build_undoers(context: str | None) -> dict[str, Undoer]:
+    """How ``tremor recover`` carries out each kind of undo step.
+
+    Clients are built on first use, so recovering an uncordon never needs AWS or docker.
+    """
+    from kubernetes import client
+
+    from tremor.engines.base import UndoAction
+    from tremor.engines.chaos_mesh import chaos_object_undoer
+    from tremor.engines.chaosd import HttpsChaosdClient
+    from tremor.engines.cloud import build_vm_adapter
+    from tremor.engines.control_plane import DockerNodeShell, manifest_undoer
+    from tremor.engines.nodes import chaosd_undoer, uncordon_undoer, vm_undoer
+
+    api: list[object] = []
+
+    def api_client() -> object:
+        if not api:
+            api.append(_api_client(context))
+        return api[0]
+
+    def chaosd(action: UndoAction) -> tuple[str, str]:
+        config = load_tool_config()
+        if config.chaosd is None:
+            raise EngineError(
+                "recovering a chaosd attack needs the chaosd section of the tool config"
+            )
+        return chaosd_undoer(HttpsChaosdClient(config.chaosd))(action)
+
+    return {
+        "delete-chaos-object": lambda a: chaos_object_undoer(client.CustomObjectsApi(api_client()))(
+            a
+        ),
+        "uncordon": lambda a: uncordon_undoer(client.CoreV1Api(api_client()))(a),
+        "start-vm": vm_undoer(build_vm_adapter),
+        "recover-chaosd": chaosd,
+        "restore-manifest": manifest_undoer(DockerNodeShell()),
+    }
 
 
 def current_context() -> str | None:
@@ -293,6 +391,127 @@ def _send_to_platforms(args: argparse.Namespace, result: RunResult, json_path: P
     json_path.write_text(result.model_dump_json(indent=2, by_alias=True) + "\n", encoding="utf-8")
 
 
+def _ledger_preflight(context: str | None, namespace: str | None) -> Ledger | None:
+    """Open the fault ledger and refuse to run while an orphaned fault is still open."""
+    namespace = namespace or default_ledger_namespace()
+    try:
+        store = build_ledger_store(context, namespace)
+        left = orphans(store)
+    except (LedgerError, EngineError) as exc:
+        print(
+            f"refused: cannot read the fault ledger in namespace {namespace!r}: {exc}; "
+            "nothing was run",
+            file=sys.stderr,
+        )
+        return None
+    if left:
+        print(
+            "refused: the fault ledger has faults from earlier runs that were never undone; "
+            "nothing was run",
+            file=sys.stderr,
+        )
+        for stored in left:
+            entry = stored.entry
+            print(
+                f"  {entry.run_id}: {entry.experiment} ({entry.fault_type}), opened "
+                f"{entry.opened_at.isoformat()} by {entry.holder}",
+                file=sys.stderr,
+            )
+        print(f"run: tremor recover --ledger-namespace {namespace}", file=sys.stderr)
+        return None
+    return Ledger(store, heartbeat_seconds=_heartbeat_seconds)
+
+
+def _print_report(report: RecoveryReport) -> None:
+    words = {
+        "recovered": "recovered",
+        "incomplete": "NOT fully recovered",
+        "would-recover": "would recover",
+        "skipped-live": "skipped, still running",
+        "skipped-conflict": "skipped, another process is acting on it",
+    }
+    print(f"{report.run_id}: {report.experiment} ({report.fault_type}): {words[report.decision]}")
+    if report.detail:
+        print(f"  {report.detail}")
+    if report.decision in {"recovered", "incomplete"} and not report.outcomes:
+        print("  nothing to undo; deleted pods are replaced by their controllers")
+    for outcome in report.outcomes:
+        print(f"  {outcome.result:<15} {outcome.label}: {outcome.detail}")
+        if outcome.result == "failed":
+            print(f"  {'':<15} by hand: {outcome.manual}")
+
+
+def _cmd_recover(args: argparse.Namespace) -> int:
+    if args.force and not args.run_id:
+        print("--force needs --run-id, so a live run is never undone by accident", file=sys.stderr)
+        return EXIT_USAGE
+    namespace = args.ledger_namespace or default_ledger_namespace()
+    context = args.context
+    try:
+        store = build_ledger_store(context, namespace)
+        if args.prune:
+            gone = prune(store)
+            print(f"pruned {len(gone)} recovered entr{'y' if len(gone) == 1 else 'ies'}")
+            return EXIT_OK
+        if args.list:
+            now = datetime.now(timezone.utc)
+            entries = store.list()
+            if args.json:
+                print(
+                    json.dumps(
+                        [
+                            {
+                                **s.entry.model_dump(mode="json", by_alias=True),
+                                "heartbeatAt": s.heartbeat_at.isoformat(),
+                                "orphaned": is_orphaned(
+                                    s, now=now, stale_seconds=args.stale_seconds
+                                ),
+                            }
+                            for s in entries
+                        ],
+                        indent=2,
+                    )
+                )
+                return EXIT_OK
+            if not entries:
+                print(f"no entries in the fault ledger ({store.location})")
+            for s in entries:
+                state = s.entry.state.value
+                if is_orphaned(s, now=now, stale_seconds=args.stale_seconds):
+                    state = "orphaned"
+                print(
+                    f"{s.entry.run_id}  {state:<10} {s.entry.experiment} ({s.entry.fault_type}) "
+                    f"opened {s.entry.opened_at.isoformat()} by {s.entry.holder}, "
+                    f"{len(s.entry.actions)} undo step(s)"
+                )
+            return EXIT_OK
+        reports = recover(
+            store,
+            build_undoers(context),
+            by=args.by or os.environ.get("TREMOR_STARTED_BY") or default_holder(),
+            stale_seconds=args.stale_seconds,
+            run_id=args.run_id,
+            force=args.force,
+            dry_run=args.dry_run,
+        )
+    except (LedgerError, EngineError) as exc:
+        print(f"cannot read the fault ledger in namespace {namespace!r}: {exc}", file=sys.stderr)
+        return EXIT_RUN_FAILED
+    failed = any(r.decision in {"incomplete", "skipped-conflict"} for r in reports)
+    if args.json:
+        print(
+            json.dumps(
+                {"ledger": store.location, "results": [r.to_json() for r in reports]}, indent=2
+            )
+        )
+        return EXIT_RUN_FAILED if failed else EXIT_OK
+    if not reports:
+        print(f"no open faults in the fault ledger ({store.location})")
+    for report in reports:
+        _print_report(report)
+    return EXIT_RUN_FAILED if failed else EXIT_OK
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     exp = _load(args.file)
     if exp is None:
@@ -327,6 +546,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
         if preflight is None:
             return EXIT_USAGE
         node_config, context = preflight
+    ledger: Ledger | None = None
+    if not args.dry_run:
+        ledger = _ledger_preflight(context, args.ledger_namespace)
+        if ledger is None:
+            return EXIT_USAGE
     if not args.yes and not args.dry_run:
         if not sys.stdin.isatty():
             print("refusing to run without a terminal; pass --yes to confirm", file=sys.stderr)
@@ -374,6 +598,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             file_hash=file_hash(args.file),
             approved_by=approved_by,
             checkpoint=checkpoint if control_plane else None,
+            ledger=ledger,
             sleep=_sleep,
             clock=_clock,
         )
@@ -397,6 +622,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print("MANUAL RESTORE NEEDED: Tremor could not undo the fault. Run:", file=sys.stderr)
         for step in result.restore.manual_actions:
             print(f"  {step}", file=sys.stderr)
+    if result.ledger is not None and result.ledger.state == "open":
+        print(
+            f"fault ledger: {result.ledger.entry} is still open ({result.ledger.detail}); "
+            f"run: tremor recover --run-id {result.run_id}",
+            file=sys.stderr,
+        )
     if args.json:
         print(
             json.dumps(
@@ -406,6 +637,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
                     "verdict": result.verdict.value,
                     "restoreOk": None if result.restore is None else result.restore.ok,
                     "lifecycleState": result.lifecycle_state.value,
+                    "runId": result.run_id,
+                    "ledgerState": None if result.ledger is None else result.ledger.state,
                     "abortReason": result.abort_reason,
                     "error": result.error,
                     "reportJson": str(json_path),
@@ -1225,7 +1458,41 @@ def _parser() -> argparse.ArgumentParser:
         metavar="URL",
         help=f"send a Komodor custom event to this endpoint. Needs {KOMODOR_API_KEY_ENV}",
     )
+    run.add_argument(
+        "--ledger-namespace",
+        help="namespace of the fault ledger in the target cluster (default: "
+        f"${LEDGER_NAMESPACE_ENV}, else the runner pod's namespace, else {DEFAULT_NAMESPACE})",
+    )
     run.set_defaults(func=_cmd_run)
+
+    rec = sub.add_parser(
+        "recover",
+        help="undo faults left behind by runs that were killed before they could restore",
+    )
+    rec.add_argument("--context", help="kubeconfig context (default: current context)")
+    rec.add_argument(
+        "--ledger-namespace",
+        help=f"namespace of the fault ledger (default: ${LEDGER_NAMESPACE_ENV}, else the pod's "
+        f"namespace, else {DEFAULT_NAMESPACE})",
+    )
+    rec.add_argument("--run-id", help="recover only this run")
+    rec.add_argument(
+        "--force",
+        action="store_true",
+        help="with --run-id, recover it even though its heartbeat is fresh",
+    )
+    rec.add_argument("--dry-run", action="store_true", help="say what would be undone")
+    rec.add_argument("--list", action="store_true", help="list ledger entries, change nothing")
+    rec.add_argument("--prune", action="store_true", help="delete entries already recovered")
+    rec.add_argument(
+        "--stale-seconds",
+        type=float,
+        default=DEFAULT_STALE_SECONDS,
+        help="a heartbeat older than this means the run is gone (default: %(default)s)",
+    )
+    rec.add_argument("--by", help="who is recovering (default: $TREMOR_STARTED_BY, else host)")
+    rec.add_argument("--json", action="store_true", help="print the result as JSON")
+    rec.set_defaults(func=_cmd_recover)
     return parser
 
 

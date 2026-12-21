@@ -70,13 +70,13 @@ def _undoers(
 
 
 def test_run_writes_and_closes_ledger_entry(
-    experiment_file: Path, tmp_path: Path, _memory_ledger: MemoryStore
+    experiment_file: Path, tmp_path: Path, memory_ledger: MemoryStore
 ) -> None:
     out = tmp_path / "reports"
     code = cli.main(["run", str(experiment_file), "--report-dir", str(out), "--yes"])
     assert code == 0
-    assert _memory_ledger.writes[0].startswith("create ")
-    assert _memory_ledger.writes[-1].startswith("delete ")
+    assert memory_ledger.writes[0].startswith("create ")
+    assert memory_ledger.writes[-1].startswith("delete ")
     (record,) = out.rglob("report.json")
     data = json.loads(record.read_text(encoding="utf-8"))
     assert data["ledger"]["state"] == "closed"
@@ -86,39 +86,39 @@ def test_run_writes_and_closes_ledger_entry(
 def test_run_refuses_while_an_orphaned_fault_is_open(
     experiment_file: Path,
     tmp_path: Path,
-    _memory_ledger: MemoryStore,
+    memory_ledger: MemoryStore,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _orphan(_memory_ledger, "deadbeef0001", UNCORDON)
+    _orphan(memory_ledger, "deadbeef0001", UNCORDON)
     code = cli.main(["run", str(experiment_file), "--report-dir", str(tmp_path), "--yes"])
     assert code == 2
     err = capsys.readouterr().err
     assert "deadbeef0001" in err
     assert "tremor recover" in err
-    assert [w for w in _memory_ledger.writes if not w.startswith("create deadbeef")] == []
+    assert [w for w in memory_ledger.writes if not w.startswith("create deadbeef")] == []
 
 
 def test_run_refuses_when_the_ledger_cannot_be_read(
     experiment_file: Path,
     tmp_path: Path,
-    _memory_ledger: MemoryStore,
+    memory_ledger: MemoryStore,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _memory_ledger.fail_list = True
+    memory_ledger.fail_list = True
     code = cli.main(["run", str(experiment_file), "--report-dir", str(tmp_path), "--yes"])
     assert code == 2
     assert "fault ledger" in capsys.readouterr().err
 
 
 def test_dry_run_does_not_need_the_ledger(
-    experiment_file: Path, tmp_path: Path, _memory_ledger: MemoryStore
+    experiment_file: Path, tmp_path: Path, memory_ledger: MemoryStore
 ) -> None:
-    _memory_ledger.fail_list = True
+    memory_ledger.fail_list = True
     code = cli.main(
         ["run", str(experiment_file), "--report-dir", str(tmp_path), "--yes", "--dry-run"]
     )
     assert code == 0
-    assert _memory_ledger.writes == []
+    assert memory_ledger.writes == []
 
 
 def test_run_passes_the_ledger_namespace(
@@ -169,18 +169,18 @@ def test_json_summary_carries_run_id_and_ledger_state(
 
 
 def test_recover_undoes_orphans_and_reports(
-    _memory_ledger: MemoryStore,
+    memory_ledger: MemoryStore,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _orphan(_memory_ledger, "deadbeef0001", UNCORDON)
+    _orphan(memory_ledger, "deadbeef0001", UNCORDON)
     calls = _undoers(monkeypatch)
     assert cli.main(["recover", "--by", "simon"]) == 0
     assert calls == ["uncordon worker-1"]
     out = capsys.readouterr().out
     assert "deadbeef0001" in out
     assert "recovered" in out
-    (stored,) = _memory_ledger.list()
+    (stored,) = memory_ledger.list()
     assert stored.entry.state is EntryState.RECOVERED
     assert stored.entry.recovered_by == "simon"
 
@@ -191,24 +191,24 @@ def test_recover_with_nothing_open(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 def test_recover_failure_exits_nonzero_and_prints_manual_step(
-    _memory_ledger: MemoryStore,
+    memory_ledger: MemoryStore,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _orphan(_memory_ledger, "deadbeef0001", UNCORDON)
+    _orphan(memory_ledger, "deadbeef0001", UNCORDON)
     _undoers(monkeypatch, result="raise")
     assert cli.main(["recover"]) == 1
     out = capsys.readouterr()
     assert "kubectl uncordon worker-1" in out.out + out.err
-    assert _memory_ledger.list()[0].entry.state is EntryState.OPEN
+    assert memory_ledger.list()[0].entry.state is EntryState.OPEN
 
 
 def test_recover_dry_run_changes_nothing(
-    _memory_ledger: MemoryStore,
+    memory_ledger: MemoryStore,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _orphan(_memory_ledger, "deadbeef0001", UNCORDON)
+    _orphan(memory_ledger, "deadbeef0001", UNCORDON)
     calls = _undoers(monkeypatch)
     assert cli.main(["recover", "--dry-run"]) == 0
     assert calls == []
@@ -216,11 +216,11 @@ def test_recover_dry_run_changes_nothing(
 
 
 def test_recover_json(
-    _memory_ledger: MemoryStore,
+    memory_ledger: MemoryStore,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _orphan(_memory_ledger, "deadbeef0001", UNCORDON)
+    _orphan(memory_ledger, "deadbeef0001", UNCORDON)
     _undoers(monkeypatch)
     assert cli.main(["recover", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
@@ -236,11 +236,11 @@ def test_recover_force_needs_run_id(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 def test_recover_list_shows_entries_without_changing_them(
-    _memory_ledger: MemoryStore,
+    memory_ledger: MemoryStore,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _orphan(_memory_ledger, "deadbeef0001", UNCORDON)
+    _orphan(memory_ledger, "deadbeef0001", UNCORDON)
     calls = _undoers(monkeypatch)
     assert cli.main(["recover", "--list"]) == 0
     out = capsys.readouterr().out
@@ -250,19 +250,19 @@ def test_recover_list_shows_entries_without_changing_them(
 
 
 def test_recover_prune_deletes_recovered_entries(
-    _memory_ledger: MemoryStore,
+    memory_ledger: MemoryStore,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _orphan(_memory_ledger, "deadbeef0001", UNCORDON)
+    _orphan(memory_ledger, "deadbeef0001", UNCORDON)
     _undoers(monkeypatch)
     cli.main(["recover"])
     assert cli.main(["recover", "--prune"]) == 0
-    assert _memory_ledger.list() == []
+    assert memory_ledger.list() == []
 
 
 def test_recover_when_the_ledger_is_unreachable(
-    _memory_ledger: MemoryStore, capsys: pytest.CaptureFixture[str]
+    memory_ledger: MemoryStore, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _memory_ledger.fail_list = True
+    memory_ledger.fail_list = True
     assert cli.main(["recover"]) == 1
     assert "fault ledger" in capsys.readouterr().err
