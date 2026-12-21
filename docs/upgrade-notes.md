@@ -2,13 +2,16 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
-## Configurable API group
+## Configurable API group and owner
 
 **New**
 
-- The API group of `Experiment` and `ExperimentApproval` is a setting. `$TREMOR_API_GROUP` wins, else `apiGroup` in the tool config, else upstream's default, which is written once, as `DEFAULT_API_GROUP` in `src/tremor/apigroup.py`. Set it once, before installing the CRDs. See [Choosing the API group](fork-guide.md#choosing-the-api-group).
-- `tremor manifests` regenerates every file that names the group: `deploy/crds/`, `deploy/runner/rbac.yaml` and the examples. A fork runs `tremor manifests --out config/deploy --experiments experiments` instead, so it never edits an upstream path. `--check` changes nothing and exits 1 if a file is stale.
-- `tremor config check` prints the effective group and where it came from, and warns when `$TREMOR_API_GROUP` overrides a different `apiGroup`.
+- `owner` in the tool config, or `$TREMOR_OWNER`, names the GitHub owner of your copy. The API group (`tremor.<owner>.github.io`) and the runner image in `deploy/runner/runner.yaml` (`ghcr.io/<owner>/tremor-runner`) default from it. Upstream's owner is written once, as `DEFAULT_OWNER` in `src/tremor/project.py`. See [Setting the owner](fork-guide.md#setting-the-owner).
+- The run workflow templates in `examples/github/` install Tremor from the `TREMOR_SOURCE` repository variable, else from `tremor` under the running repository's owner. Copy the new lines into your run repository's workflow.
+
+- The API group of `Experiment` and `ExperimentApproval` is a setting. `$TREMOR_API_GROUP` wins, else `apiGroup` in the tool config, else the group derived from the owner. Set it once, before installing the CRDs. See [Choosing the API group](fork-guide.md#choosing-the-api-group).
+- `tremor manifests` regenerates every file that names the group or the owner: `deploy/crds/`, `deploy/runner/rbac.yaml`, the image lines of `deploy/runner/runner.yaml` and the examples. A fork runs `tremor manifests --out config/deploy --experiments experiments` instead, so it never edits an upstream path. `--check` changes nothing and exits 1 if a file is stale.
+- `tremor config check` prints the effective owner and group and where each came from, and warns when `$TREMOR_API_GROUP` overrides a different `apiGroup`.
 - `tremor convert FILE` also moves a resource from another group to the configured one, keeping comments.
 - The runner checks at start-up that the cluster serves its group, and stops with a clear message if not. It passes its group to each run Job as `TREMOR_API_GROUP`.
 
@@ -17,7 +20,7 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 - A resource whose `apiVersion` names another group is refused with a message naming both groups, rather than as an unknown `apiVersion`.
 - `deploy/runner/rbac.yaml` is generated. The per-namespace rights of run Jobs moved to `deploy/runner/job-target-rbac.example.yaml`, which names no group and is not generated.
 - `GROUP`, `API_VERSION` and `LABEL_PREFIX` in `tremor.resources` are gone. Use `api_group()`, `api_version()` and `label_prefix()`.
-- A test fails if the group is written literally anywhere outside its default and the generated files.
+- A test fails if the group or the owner is written literally anywhere outside its default and the generated files.
 
 ## Experiments as resources and the in-cluster runner
 

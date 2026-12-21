@@ -6,7 +6,8 @@ metadata:
   namespace: tremor-system
 data:
   config.yaml: |
-    # apiGroup: tremor.your-org.example   # set once, before installing the CRDs
+    # owner: your-org                    # API group and image default from it
+    # apiGroup: tremor.your-org.example  # set once, before installing the CRDs
     allowedContexts: [in-cluster]
     runner:
       jobServiceAccount: tremor-job

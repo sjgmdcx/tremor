@@ -8,10 +8,15 @@
 # environment variable, filled from a Kubernetes Secret in a cluster. Run
 # `tremor config check config/tremor.yaml` to validate this file offline.
 
+# GitHub user or organisation that publishes your copy of Tremor. The API group
+# (tremor.<owner>.github.io) and runner image (ghcr.io/<owner>/tremor-runner)
+# default from it. Unset means upstream's. $TREMOR_OWNER overrides it.
+# owner: your-org
+
 # API group of Tremor's Experiment and ExperimentApproval resources: a DNS name
 # your organisation controls. Set it once, before installing the CRDs, then run
 # `tremor manifests --out config/deploy --experiments experiments`. Unset means
-# upstream's default. $TREMOR_API_GROUP overrides it. See docs/fork-guide.md.
+# tremor.<owner>.github.io. $TREMOR_API_GROUP overrides it. See docs/fork-guide.md.
 # apiGroup: tremor.your-org.example
 
 # Exact kubeconfig context names that node faults, control-plane faults and the

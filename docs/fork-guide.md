@@ -45,16 +45,33 @@ Three sources were weighed: a file, environment variables, and reading a ConfigM
 
 So: one file, mounted from a ConfigMap in a cluster, with credentials in environment variables from a Secret.
 
+## Setting the owner
+
+The owner is the GitHub user or organisation that publishes your copy of Tremor. Set it once and the owner-bound values follow it:
+
+```yaml
+# config/tremor.yaml
+owner: acme
+```
+
+| Derived from the owner | Value for `owner: acme` | Override on its own |
+| --- | --- | --- |
+| API group | `tremor.acme.github.io` | `apiGroup`, `$TREMOR_API_GROUP` |
+| Runner image | `ghcr.io/acme/tremor-runner` | `runner.jobImage`, `$TREMOR_RUNNER_IMAGE` |
+| Tremor source in the run workflows | `git+https://github.com/acme/tremor@main` | the `TREMOR_SOURCE` repository variable |
+
+`$TREMOR_OWNER` overrides the file. Upstream's owner is written once, as `DEFAULT_OWNER` in `src/tremor/project.py`, and nowhere else: a test fails if it appears in any other file except the generated ones and Markdown links to upstream. The project name, `tremor`, stays fixed. The run workflow templates in `examples/github/` use the owner of the repository they run in, so they need no edit.
+
 ## Choosing the API group
 
-Experiments and approvals are Kubernetes custom resources, and their API group must be a DNS name the owner controls. Upstream's default belongs to the upstream project, so a fork sets its own, such as `tremor.acme.example`:
+Experiments and approvals are Kubernetes custom resources, and their API group must be a DNS name the owner controls. With only `owner` set, the group is `tremor.<owner>.github.io`, which suits a GitHub organisation. A fork that owns a domain can set the group directly, such as `tremor.acme.example`:
 
 ```yaml
 # config/tremor.yaml
 apiGroup: tremor.acme.example
 ```
 
-`$TREMOR_API_GROUP` overrides the file, for a one-off or a test cluster. Nothing else names the group. The default is written once, as `DEFAULT_API_GROUP` in `src/tremor/apigroup.py`, and the runner, run Jobs, `tremor validate`, `tremor convert`, `tremor approve --as-resource`, labels on Jobs and the CRDs all derive from the effective value. `tremor config check` prints it and where it came from.
+`$TREMOR_API_GROUP` overrides the file, for a one-off or a test cluster. Nothing else names the group. The runner, run Jobs, `tremor validate`, `tremor convert`, `tremor approve --as-resource`, labels on Jobs and the CRDs all derive from the effective value. `tremor config check` prints it and where it came from.
 
 The group must be lower case, contain a dot, and not end in `k8s.io` or `kubernetes.io`, which Kubernetes reserves.
 
@@ -64,7 +81,7 @@ Generate the fork's manifests into a fork-owned path, so merging upstream never 
 uv run tremor manifests --out config/deploy --experiments experiments
 ```
 
-That writes `config/deploy/crds/` and `config/deploy/runner/rbac.yaml` for the fork's group and moves the Tremor resources in `experiments/` to it, keeping comments. Apply the CRDs and RBAC from `config/deploy/` instead of `deploy/`. `deploy/runner/runner.yaml`, `tremor-config.yaml` and `job-target-rbac.example.yaml` name no group, so use them as they are. Add the same command with `--check` to the fork's CI (below) so a stale copy fails the build.
+That writes `config/deploy/crds/`, `config/deploy/runner/rbac.yaml` and `config/deploy/runner/runner.yaml` for the fork's group and owner, and moves the Tremor resources in `experiments/` to the group, keeping comments. Apply those from `config/deploy/` instead of `deploy/`. `deploy/runner/tremor-config.yaml` and `job-target-rbac.example.yaml` name neither, so use them as they are. Add the same command with `--check` to the fork's CI (below) so a stale copy fails the build.
 
 ### Set it once, before installing
 
