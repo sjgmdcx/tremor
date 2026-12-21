@@ -35,6 +35,8 @@ the experiment. It lives at ``$TREMOR_CONFIG`` or ``~/.config/tremor/config.yaml
       # jira: {site: https://acme.atlassian.net, project: OPS, issueType: Task}
     approvals:
       approvers: [alice, bob]          # who may approve; empty means anyone
+    ledger:
+      namespace: tremor-system         # fault ledger; default: the runner pod's, else default
 
 Credentials never go in this file. Each sink and tracker reads its credential from
 an environment variable, which a pod fills from a Secret. Unknown keys are refused,
@@ -50,6 +52,7 @@ volume.
 from __future__ import annotations
 
 import os
+import re
 import stat
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -234,6 +237,23 @@ class TrackerSettings(_Model):
         return self
 
 
+_DNS_LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
+
+
+class LedgerSettings(_Model):
+    """Where the fault ledger lives in each target cluster."""
+
+    #: Namespace of the ledger ConfigMaps. Unset: the runner pod's namespace, else default.
+    namespace: str | None = None
+
+    @field_validator("namespace")
+    @classmethod
+    def _namespace(cls, value: str | None) -> str | None:
+        if value is not None and not _DNS_LABEL.fullmatch(value):
+            raise ValueError(f"ledger namespace {value!r} is not a valid namespace name")
+        return value
+
+
 class ApprovalSettings(_Model):
     """Who may approve experiment files. An empty list means anyone, as before.
 
@@ -272,6 +292,7 @@ class ToolConfig(_Model):
     sinks: SinkSettings = Field(default_factory=SinkSettings)
     trackers: TrackerSettings = Field(default_factory=TrackerSettings)
     approvals: ApprovalSettings = Field(default_factory=ApprovalSettings)
+    ledger: LedgerSettings = Field(default_factory=LedgerSettings)
 
     @field_validator("allowed_contexts")
     @classmethod

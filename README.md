@@ -132,7 +132,7 @@ Restore on abort, Ctrl-C and SIGTERM happens inside the Tremor process. If that 
 
 **What is written, and when.** Before a real injection, `tremor run` writes one ConfigMap named `tremor-fault-<run id>` with the run, the experiment, the fault and when it should be over. Before each change, the engine adds the step that undoes it, with everything needed to undo it without the experiment file. While the fault is open the run renews a heartbeat on the ConfigMap every 10 seconds. After a successful restore the ConfigMap is deleted. If restore fails, it stays open. If the entry cannot be written, nothing is injected. A dry run writes nothing.
 
-**Where it lives.** In the target cluster, in the namespace given by `--ledger-namespace`, else `$TREMOR_LEDGER_NAMESPACE`, else the runner pod's own namespace, else `default`. It is not on the runner's disk, which goes with the pod, and not on a node, which can be the thing that failed. ConfigMaps need no CRD, any later runner or a person with `kubectl` can read them, and the runner needs one namespaced rule: `get`, `list`, `create`, `patch` and `delete` on `configmaps`. Writes check `resourceVersion`, so two recoveries never act on the same entry at once.
+**Where it lives.** In the target cluster, in the namespace given by `--ledger-namespace`, else `$TREMOR_LEDGER_NAMESPACE`, else `ledger.namespace` in the [tool config](#tool-config), else the runner pod's own namespace, else `default`. `tremor recover` still runs if the tool config is invalid, and falls back to the other rules. It is not on the runner's disk, which goes with the pod, and not on a node, which can be the thing that failed. ConfigMaps need no CRD, any later runner or a person with `kubectl` can read them, and the runner needs one namespaced rule: `get`, `list`, `create`, `patch` and `delete` on `configmaps`. Writes check `resourceVersion`, so two recoveries never act on the same entry at once.
 
 **Refusing to stack faults.** `tremor run` refuses to start while the ledger holds an orphaned entry, and names it. It also refuses if it cannot read the ledger.
 
@@ -647,6 +647,8 @@ trackers:                              # default for track, status and verify; g
   github: {repo: acme/reliability}
 approvals:
   approvers: [alice, bob]              # who tremor approve --by may name; empty means anyone
+ledger:
+  namespace: tremor-system             # fault ledger ConfigMaps; unset: runner pod's namespace, else default
 ```
 
 Unknown keys and wildcards are rejected. Credentials never go in this file: each sink and tracker reads its credential from the same environment variable as its flag, so a `token:` key is an error. Tremor refuses a config file that other users can write to, because anyone who can edit it can widen the allowlist, unless it sits on a read-only mount such as a ConfigMap volume. Keep it outside any path an agent can write to.

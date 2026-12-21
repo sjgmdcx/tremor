@@ -299,11 +299,12 @@ def test_ledger_namespace_from_tool_config(
 def test_flag_and_env_override_tool_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _write_config(tmp_path, monkeypatch, "ledger:\n  namespace: from-config\n")
     seen: list[str] = []
-    monkeypatch.setattr(
-        cli,
-        "build_ledger_store",
-        lambda context, namespace: seen.append(namespace) or MemoryStore(),
-    )
+
+    def build(context: str | None, namespace: str) -> MemoryStore:
+        seen.append(namespace)
+        return MemoryStore()
+
+    monkeypatch.setattr(cli, "build_ledger_store", build)
     monkeypatch.setenv("TREMOR_LEDGER_NAMESPACE", "from-env")
     cli.main(["recover"])
     cli.main(["recover", "--ledger-namespace", "from-flag"])

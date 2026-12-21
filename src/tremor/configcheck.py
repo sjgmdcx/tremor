@@ -270,6 +270,7 @@ def summary(config: ToolConfig) -> list[str]:
     lines.append(f"approvers: {', '.join(approvers) if approvers else 'anyone'}")
     if config.control_plane_faults.enabled:
         lines.append("control-plane faults: enabled")
+    lines.append(f"fault ledger namespace: {config.ledger.namespace or 'default rules'}")
     return lines
 
 

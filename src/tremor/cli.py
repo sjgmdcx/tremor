@@ -152,11 +152,14 @@ _heartbeat_seconds = DEFAULT_HEARTBEAT_SECONDS
 _SA_NAMESPACE_FILE = Path("/var/run/secrets/kubernetes.io/serviceaccount/namespace")
 
 
-def default_ledger_namespace() -> str:
-    """$TREMOR_LEDGER_NAMESPACE, else the runner pod's own namespace, else ``default``."""
+def default_ledger_namespace(config: ToolConfig | None = None) -> str:
+    """$TREMOR_LEDGER_NAMESPACE, else ``ledger.namespace`` in the tool config, else the
+    runner pod's own namespace, else ``default``."""
     env = os.environ.get(LEDGER_NAMESPACE_ENV)
     if env:
         return env
+    if config is not None and config.ledger.namespace:
+        return config.ledger.namespace
     if os.environ.get("KUBERNETES_SERVICE_HOST"):
         try:
             return _SA_NAMESPACE_FILE.read_text(encoding="utf-8").strip() or DEFAULT_NAMESPACE
@@ -429,9 +432,11 @@ def _send_to_platforms(args: argparse.Namespace, result: RunResult, json_path: P
     json_path.write_text(result.model_dump_json(indent=2, by_alias=True) + "\n", encoding="utf-8")
 
 
-def _ledger_preflight(context: str | None, namespace: str | None) -> Ledger | None:
+def _ledger_preflight(
+    context: str | None, namespace: str | None, config: ToolConfig
+) -> Ledger | None:
     """Open the fault ledger and refuse to run while an orphaned fault is still open."""
-    namespace = namespace or default_ledger_namespace()
+    namespace = namespace or default_ledger_namespace(config)
     try:
         store = build_ledger_store(context, namespace)
         left = orphans(store)
@@ -483,7 +488,17 @@ def _cmd_recover(args: argparse.Namespace) -> int:
     if args.force and not args.run_id:
         print("--force needs --run-id, so a live run is never undone by accident", file=sys.stderr)
         return EXIT_USAGE
-    namespace = args.ledger_namespace or default_ledger_namespace()
+    config: ToolConfig | None = None
+    if not args.ledger_namespace:
+        try:
+            config = load_tool_config()
+        except ToolConfigError as exc:
+            # Recovery must still work with a broken config: fall back to the defaults.
+            print(
+                f"tool config: {exc}; using the default ledger namespace rules",
+                file=sys.stderr,
+            )
+    namespace = args.ledger_namespace or default_ledger_namespace(config)
     context = args.context
     try:
         store = build_ledger_store(context, namespace)
@@ -601,7 +616,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         node_config, context = preflight
     ledger: Ledger | None = None
     if not args.dry_run:
-        ledger = _ledger_preflight(context, args.ledger_namespace)
+        ledger = _ledger_preflight(context, args.ledger_namespace, tool_config)
         if ledger is None:
             return EXIT_USAGE
     if not args.yes and not args.dry_run:
