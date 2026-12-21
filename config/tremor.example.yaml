@@ -8,6 +8,12 @@
 # environment variable, filled from a Kubernetes Secret in a cluster. Run
 # `tremor config check config/tremor.yaml` to validate this file offline.
 
+# API group of Tremor's Experiment and ExperimentApproval resources: a DNS name
+# your organisation controls. Set it once, before installing the CRDs, then run
+# `tremor manifests --out config/deploy --experiments experiments`. Unset means
+# upstream's default. $TREMOR_API_GROUP overrides it. See docs/fork-guide.md.
+# apiGroup: tremor.your-org.example
+
 # Exact kubeconfig context names that node faults, control-plane faults and the
 # MCP run tool may target. Empty means none.
 allowedContexts: []

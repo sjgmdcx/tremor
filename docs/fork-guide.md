@@ -8,10 +8,10 @@ Every path is owned by one side. A fork that edits only its own paths can merge 
 
 | Path | Owner | What goes there |
 | --- | --- | --- |
-| `src/`, `tests/`, `schemas/`, `console/`, `examples/`, `docs/`, `image/`, `Makefile`, `pyproject.toml`, `uv.lock`, `.github/workflows/ci.yml`, `.github/workflows/image.yml` | Upstream | Tremor itself. Do not edit in a fork. Send a pull request upstream instead |
+| `src/`, `tests/`, `schemas/`, `console/`, `examples/`, `deploy/`, `docs/`, `image/`, `Makefile`, `pyproject.toml`, `uv.lock`, `.github/workflows/ci.yml`, `.github/workflows/image.yml` | Upstream | Tremor itself. Do not edit in a fork. Send a pull request upstream instead |
 | `config/tremor.example.yaml` | Upstream | The template. Read it, do not edit it |
 | `config/tremor.yaml` | Fork | The organisation's tool config. Upstream never ships this file |
-| `config/` (any other file) | Fork | Files the config points to, such as `config/jira-fields.json` |
+| `config/` (any other file) | Fork | Files the config points to, such as `config/jira-fields.json`, and the fork's generated manifests in `config/deploy/` |
 | `experiments/` | Fork | The organisation's experiment files |
 | `.github/workflows/fork-*.yml` | Fork | The fork's own CI. Prefix the name with `fork-` so it never collides with an upstream workflow |
 
@@ -45,6 +45,44 @@ Three sources were weighed: a file, environment variables, and reading a ConfigM
 
 So: one file, mounted from a ConfigMap in a cluster, with credentials in environment variables from a Secret.
 
+## Choosing the API group
+
+Experiments and approvals are Kubernetes custom resources, and their API group must be a DNS name the owner controls. Upstream's default belongs to the upstream project, so a fork sets its own, such as `tremor.acme.example`:
+
+```yaml
+# config/tremor.yaml
+apiGroup: tremor.acme.example
+```
+
+`$TREMOR_API_GROUP` overrides the file, for a one-off or a test cluster. Nothing else names the group. The default is written once, as `DEFAULT_API_GROUP` in `src/tremor/apigroup.py`, and the runner, run Jobs, `tremor validate`, `tremor convert`, `tremor approve --as-resource`, labels on Jobs and the CRDs all derive from the effective value. `tremor config check` prints it and where it came from.
+
+The group must be lower case, contain a dot, and not end in `k8s.io` or `kubernetes.io`, which Kubernetes reserves.
+
+Generate the fork's manifests into a fork-owned path, so merging upstream never conflicts:
+
+```sh
+uv run tremor manifests --out config/deploy --experiments experiments
+```
+
+That writes `config/deploy/crds/` and `config/deploy/runner/rbac.yaml` for the fork's group and moves the Tremor resources in `experiments/` to it, keeping comments. Apply the CRDs and RBAC from `config/deploy/` instead of `deploy/`. `deploy/runner/runner.yaml`, `tremor-config.yaml` and `job-target-rbac.example.yaml` name no group, so use them as they are. Add the same command with `--check` to the fork's CI (below) so a stale copy fails the build.
+
+### Set it once, before installing
+
+Kubernetes treats a different group as a different resource. Change the group after the CRDs are installed and the runner stops seeing the existing Experiments and approvals: they stay in the cluster under the old group, orphaned, and the runner stops at start-up if the new group's CRDs are missing. Annotations on run Jobs are prefixed with the group too, so a runner on the new group does not see an old Job as busy. The blast-radius Leases and the fault ledger do not depend on the group, so they still guard against overlapping runs and open faults.
+
+### Changing the API group
+
+If you must move an installed Tremor to a new group:
+
+1. Stop new runs: let running Jobs finish, then scale the runner to zero. Run `tremor recover` and check the fault ledger is empty.
+2. Set `apiGroup` to the new group and run `tremor manifests --out config/deploy --experiments experiments`. Commit the result.
+3. Apply the new CRDs and RBAC. They sit beside the old ones.
+4. Apply the moved Experiments. Approvals are single use, so create new `ExperimentApproval`s for any run still wanted. The spec hash does not include the group, so a reviewer's approval of the same spec gives the same hash.
+5. Start the runner. Its log names the group it uses.
+6. When nothing references the old group, delete its CRDs. That deletes every old Experiment and approval with them, including their status history, so export any you want to keep first (`kubectl get experiments.<old-group> -A -o yaml`).
+
+With Flux or Argo CD, let the GitOps tool prune the old objects once the files in git use the new group.
+
 ## Setting up a fork
 
 ```sh
@@ -69,6 +107,14 @@ Add a workflow such as `.github/workflows/fork-config.yml` with this step after 
 
 ```yaml
 - run: uv run tremor config check config/tremor.yaml
+```
+
+Add a second step so the generated manifests never drift from the group:
+
+```yaml
+- run: uv run tremor manifests --out config/deploy --experiments experiments --check
+  env:
+    TREMOR_CONFIG: config/tremor.yaml
 ```
 
 `tremor config check` reports every problem with its key, such as `sinks.webhook.url: sink URL must use https`, and exits 1 if any is an error. Missing credential variables and certificate files are warnings offline, because CI has no Secrets.

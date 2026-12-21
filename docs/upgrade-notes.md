@@ -2,14 +2,31 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## Configurable API group
+
+**New**
+
+- The API group of `Experiment` and `ExperimentApproval` is a setting. `$TREMOR_API_GROUP` wins, else `apiGroup` in the tool config, else upstream's default, which is written once, as `DEFAULT_API_GROUP` in `src/tremor/apigroup.py`. Set it once, before installing the CRDs. See [Choosing the API group](fork-guide.md#choosing-the-api-group).
+- `tremor manifests` regenerates every file that names the group: `deploy/crds/`, `deploy/runner/rbac.yaml` and the examples. A fork runs `tremor manifests --out config/deploy --experiments experiments` instead, so it never edits an upstream path. `--check` changes nothing and exits 1 if a file is stale.
+- `tremor config check` prints the effective group and where it came from, and warns when `$TREMOR_API_GROUP` overrides a different `apiGroup`.
+- `tremor convert FILE` also moves a resource from another group to the configured one, keeping comments.
+- The runner checks at start-up that the cluster serves its group, and stops with a clear message if not. It passes its group to each run Job as `TREMOR_API_GROUP`.
+
+**Changed behaviour**
+
+- A resource whose `apiVersion` names another group is refused with a message naming both groups, rather than as an unknown `apiVersion`.
+- `deploy/runner/rbac.yaml` is generated. The per-namespace rights of run Jobs moved to `deploy/runner/job-target-rbac.example.yaml`, which names no group and is not generated.
+- `GROUP`, `API_VERSION` and `LABEL_PREFIX` in `tremor.resources` are gone. Use `api_group()`, `api_version()` and `label_prefix()`.
+- A test fails if the group is written literally anywhere outside its default and the generated files.
+
 ## Experiments as resources and the in-cluster runner
 
 **New**
 
-- Experiments can be Kubernetes resources: `apiVersion: tremor.sjgmdcx.github.io/v1alpha1`, `kind: Experiment`, the experiment body under `spec`. Flux or Argo CD can deliver them. Approvals are `ExperimentApproval` resources. CRDs are in `deploy/crds/`. The API group `tremor.sjgmdcx.github.io` belongs to the sjgmdcx project. Anyone who reuses Tremor must change `GROUP` in `src/tremor/resources.py` to a DNS name they control, regenerate `deploy/crds/`, and update `deploy/runner/rbac.yaml`.
+- Experiments can be Kubernetes resources: `apiVersion: <group>/v1alpha1`, `kind: Experiment`, the experiment body under `spec`. Flux or Argo CD can deliver them. Approvals are `ExperimentApproval` resources. CRDs are in `deploy/crds/`. Upstream's default group belongs to the upstream project, so anyone who reuses Tremor sets their own; see [Configurable API group](#configurable-api-group).
 - `tremor convert FILE` rewrites an old `tremor/v1alpha1` file as a resource. `--in-place` overwrites it. YAML comments are not kept.
 - `tremor approve --as-resource` prints an `ExperimentApproval` for a resource, to commit where reviewers merge.
-- `tremor crds` prints the CRDs. `--write DIR` refreshes them.
+- `tremor crds` prints the CRDs. `--write DIR` writes them. `tremor manifests` now refreshes them with every other group-dependent file.
 - `tremor runner` runs the in-cluster runner. It starts one Job per approved run. `tremor run-resource` is the Job's entrypoint. It checks the approval again before injecting. Manifests are in `deploy/runner/`.
 - Pods authenticate with their service account. The kubeconfig is not read in a pod. `in-cluster` is the context name for that cluster.
 - `runner:` section in the tool config. See `config/tremor.example.yaml`.

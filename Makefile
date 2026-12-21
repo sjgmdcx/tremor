@@ -12,6 +12,7 @@ check:
 	uv run ruff check .
 	uv run ruff format --check .
 	uv run mypy
+	uv run tremor manifests --check
 	uv run pytest
 
 kind-up:

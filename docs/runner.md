@@ -23,11 +23,12 @@ Each approval runs once. A new run needs a new approval.
 
 ## Install
 
-Read `deploy/runner/` and replace the placeholders:
+The CRDs and RBAC name the API group. Upstream's files in `deploy/` use the default. A fork sets its own group first and generates its copies with `tremor manifests --out config/deploy`, then applies those instead; see [Choosing the API group](fork-guide.md#choosing-the-api-group). Read `deploy/runner/` and replace the placeholders:
 
     kubectl apply -f deploy/crds/
     kubectl create namespace tremor-system
     kubectl apply -f deploy/runner/tremor-config.yaml -f deploy/runner/rbac.yaml -f deploy/runner/runner.yaml
+    # and, per target namespace, a copy of deploy/runner/job-target-rbac.example.yaml
 
 Helm chart: feature 24. Not included here.
 

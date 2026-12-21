@@ -24,6 +24,8 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy
+      # Every file that names the API group must match it.
+      - run: uv run tremor manifests --check
       - run: uv run pytest
 
   console:
