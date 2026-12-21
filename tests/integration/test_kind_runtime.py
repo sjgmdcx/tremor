@@ -74,6 +74,12 @@ def _node_ready() -> bool:
     return any(c.type == "Ready" and c.status == "True" for c in conditions)
 
 
+def _healthy() -> bool:
+    # The not-ready taint can outlast the Ready condition by a few seconds, and a
+    # tainted node does not count as somewhere pods could run.
+    return _active() and _node_ready() and not _core().read_node(WORKER).spec.taints
+
+
 def _certificates(out: Path) -> None:
     def openssl(*args: str) -> None:
         _sh("openssl", *args)
@@ -142,7 +148,7 @@ def tool_config(certs: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     )
     path.chmod(0o600)
     monkeypatch.setenv("TREMOR_CONFIG", str(path))
-    lh.wait(lambda: _active() and _node_ready(), 180, "the worker to be healthy")
+    lh.wait(_healthy, 180, "the worker to be healthy")
     return path
 
 
