@@ -15,7 +15,7 @@ import sys
 import tarfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import IO, Any
+from typing import Any
 
 # Paths whose presence means the image is no longer distroless. Python's own `pip` is a
 # package manager as far as a running container is concerned.
@@ -79,7 +79,7 @@ def _non_root(user: str) -> bool:
 
 
 class _Counter:
-    def __init__(self, raw: IO[bytes]) -> None:
+    def __init__(self, raw: gzip.GzipFile) -> None:
         self.raw = raw
         self.count = 0
 

@@ -121,7 +121,9 @@ BUILD_DECISIONS: dict[str, BuildDecision] = {
     "multidict": BuildDecision(
         note="Pure Python (aiohttp dependency).", env={"MULTIDICT_NO_EXTENSIONS": "1"}
     ),
-    "yarl": BuildDecision(note="Pure Python (aiohttp dependency).", env={"YARL_NO_EXTENSIONS": "1"}),
+    "yarl": BuildDecision(
+        note="Pure Python (aiohttp dependency).", env={"YARL_NO_EXTENSIONS": "1"}
+    ),
     "frozenlist": BuildDecision(
         note="Pure Python (aiohttp dependency).", env={"FROZENLIST_NO_EXTENSIONS": "1"}
     ),
@@ -192,9 +194,7 @@ def _locked(raw: dict[str, Any]) -> LockedPackage:
         sdist_url=sdist["url"],
         sdist_sha256=digest,
         has_compiled_wheels=any(not w["url"].endswith("-none-any.whl") for w in wheels),
-        dependencies=tuple(
-            sorted({d["name"] for d in raw.get("dependencies", []) if _applies(d)})
-        ),
+        dependencies=tuple(sorted({d["name"] for d in raw.get("dependencies", []) if _applies(d)})),
     )
 
 
@@ -332,9 +332,7 @@ def render_tremor(lock: Lock, closure: list[LockedPackage]) -> str:
             "copyright": [{"license": "Apache-2.0"}],
             "dependencies": {"runtime": [PYTHON, *(_pin(by_name[d]) for d in direct)]},
         },
-        "environment": _environment(
-            [*BASE_BUILD_PACKAGES, "openssl", *(_pin(p) for p in closure)]
-        ),
+        "environment": _environment([*BASE_BUILD_PACKAGES, "openssl", *(_pin(p) for p in closure)]),
         "pipeline": [{"runs": _install_steps({})}, {"runs": tests}],
     }
     return _dump("# Built from this repository with `melange build --source-dir .`.\n", recipe)
@@ -361,7 +359,7 @@ def main(argv: list[str] | None = None) -> int:
     except RecipeError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    existing = {p.relative_to(OUT).as_posix(): p for p in OUT.rglob("*.yaml")} if OUT.exists() else {}
+    existing = {p.relative_to(OUT).as_posix(): p for p in OUT.rglob("*.yaml")}
     if args.list:
         # Dependencies first, Tremor last: its build installs them all.
         for rel in sorted(r for r in rendered if r.startswith("deps/")):
