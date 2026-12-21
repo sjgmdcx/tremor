@@ -15,6 +15,16 @@ from tremor.cli import main
 ROOT = Path(__file__).resolve().parents[2]
 #: The one place the default group is written down.
 SOURCE_OF_TRUTH = Path("src/tremor/apigroup.py")
+OWNER_SOURCE = Path("src/tremor/project.py")
+#: Documentation that says where upstream lives. Not configuration: a fork still
+#: merges from upstream and links to upstream's sibling repositories.
+UPSTREAM_LINKS = {
+    (
+        "README.md",
+        "- [tremor-experiments](https://github.com/sjgmdcx/tremor-experiments): pre-built "
+        "experiment files to copy, adapt and run with Tremor. It is empty for now.",
+    ),
+}
 
 
 def _checked_in_group() -> str:
@@ -49,6 +59,7 @@ def test_generated_files_cover_crds_rbac_and_examples() -> None:
     assert "deploy/crds/experiments.yaml" in paths
     assert "deploy/crds/experimentapprovals.yaml" in paths
     assert "deploy/runner/rbac.yaml" in paths
+    assert "deploy/runner/runner.yaml" in paths
     assert "examples/kind/demo-pod-delete.tremor.yaml" in paths
 
 
@@ -174,3 +185,39 @@ def test_cli_fork_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     assert main(args) == 0
     assert main([*args, "--check"]) == 0
     assert (root / "config/deploy/runner/rbac.yaml").exists()
+
+
+def test_owner_is_written_only_in_its_one_default() -> None:
+    from tremor.project import DEFAULT_OWNER
+
+    generated = set(manifests.generated_paths(ROOT))
+    offenders = []
+    for rel in _tracked_files():
+        if rel in (SOURCE_OF_TRUTH, OWNER_SOURCE) or rel in generated:
+            continue
+        try:
+            text = (ROOT / rel).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for number, line in enumerate(text.splitlines(), 1):
+            if DEFAULT_OWNER.lower() in line.lower() and (str(rel), line) not in UPSTREAM_LINKS:
+                offenders.append(f"{rel}:{number}")
+    assert offenders == [], (
+        f"the owner is written literally at {offenders}; derive it from tremor.project.owner(), "
+        "generate the file with tremor manifests, or use the workflow's repository owner"
+    )
+
+
+def test_owner_moves_the_runner_image(tmp_path: Path) -> None:
+    root = _copy_repo(tmp_path)
+    manifests.write(root, "chaos.acme.example", owner="acme")
+    docs = [
+        d
+        for d in yaml.safe_load_all((root / "deploy/runner/runner.yaml").read_text("utf-8"))
+        if d
+    ]
+    (deploy,) = [d for d in docs if d["kind"] == "Deployment"]
+    (container,) = deploy["spec"]["template"]["spec"]["containers"]
+    assert container["image"].startswith("ghcr.io/acme/tremor-runner@")
+    env = {e["name"]: e["value"] for e in container["env"]}
+    assert env["TREMOR_RUNNER_IMAGE"].startswith("ghcr.io/acme/tremor-runner@")
