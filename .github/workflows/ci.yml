@@ -59,6 +59,8 @@ jobs:
       - run: uv sync --locked
       - run: make kind-up K8S_VERSION=${{ matrix.k8s }}
       - run: make e2e
+      - name: Runner pod passes Pod Security restricted
+        run: make psa-check
       - name: Chaos Mesh engine
         run: |
           helm version --short

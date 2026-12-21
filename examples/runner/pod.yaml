@@ -1,0 +1,44 @@
+# The security context the runner image is built for. Not a deployment: the Helm chart
+# and the in-cluster runner come later. CI applies this with a server-side dry run in
+# namespace.yaml, which enforces Pod Security "restricted" (make psa-check).
+apiVersion: v1
+kind: Pod
+metadata:
+  name: tremor-version
+  namespace: tremor-runner
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: tremor
+      # Use your fork's image, by digest: ghcr.io/<owner>/tremor-runner@sha256:...
+      image: ghcr.io/your-owner/tremor-runner:main
+      args: ["--version"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests:
+          cpu: 50m
+          memory: 128Mi
+        limits:
+          memory: 256Mi
+      volumeMounts:
+        - name: home
+          mountPath: /home/tremor
+        - name: tmp
+          mountPath: /tmp
+  volumes:
+    - name: home
+      emptyDir: {}
+    - name: tmp
+      emptyDir: {}

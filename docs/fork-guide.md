@@ -8,7 +8,7 @@ Every path is owned by one side. A fork that edits only its own paths can merge 
 
 | Path | Owner | What goes there |
 | --- | --- | --- |
-| `src/`, `tests/`, `schemas/`, `console/`, `examples/`, `docs/`, `Makefile`, `pyproject.toml`, `uv.lock`, `.github/workflows/ci.yml` | Upstream | Tremor itself. Do not edit in a fork. Send a pull request upstream instead |
+| `src/`, `tests/`, `schemas/`, `console/`, `examples/`, `docs/`, `image/`, `Makefile`, `pyproject.toml`, `uv.lock`, `.github/workflows/ci.yml`, `.github/workflows/image.yml` | Upstream | Tremor itself. Do not edit in a fork. Send a pull request upstream instead |
 | `config/tremor.example.yaml` | Upstream | The template. Read it, do not edit it |
 | `config/tremor.yaml` | Fork | The organisation's tool config. Upstream never ships this file |
 | `config/` (any other file) | Fork | Files the config points to, such as `config/jira-fields.json` |
@@ -72,6 +72,10 @@ Add a workflow such as `.github/workflows/fork-config.yml` with this step after 
 ```
 
 `tremor config check` reports every problem with its key, such as `sinks.webhook.url: sink URL must use https`, and exits 1 if any is an error. Missing credential variables and certificate files are warnings offline, because CI has no Secrets.
+
+### Building the runner image
+
+`.github/workflows/image.yml` builds the runner image from your fork once GitHub Actions is enabled, and publishes it to `ghcr.io/<your-owner>/tremor-runner` from your default branch, signed keyless with your fork's workflow identity. Nothing needs configuring and no secret is used. Use the image by digest in the pod spec below. See [Runner image](../README.md#runner-image) for what is in it and how to verify the signature.
 
 ### In a cluster
 

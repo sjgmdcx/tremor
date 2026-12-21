@@ -1,0 +1,233 @@
+name: Runner image
+
+# Builds the distroless runner image with melange and apko on Wolfi. No container
+# daemon is used anywhere: melange runs builds in bubblewrap, apko assembles the image
+# from apks, skopeo pushes it and cosign signs it keyless with the workflow's identity.
+#
+# Every push and pull request builds and checks the image. Pushes to the default branch
+# and version tags also publish it to ghcr.io/<owner>/tremor-runner, signed, with the
+# SBOM attached as an attestation. A fork publishes to its own owner's registry.
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GO_VERSION: "1.27.x"
+  MELANGE_VERSION: v0.66.4
+  APKO_VERSION: v1.5.22
+  COSIGN_VERSION: v3.1.7
+
+jobs:
+  packages:
+    # A branch in this repository is already built by its push, so a pull request from it
+    # is skipped. Pull requests from forks still build.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+      - name: Recipes match uv.lock
+        run: uv run --locked python -m image.recipes --check
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Install melange
+        # go install checks the module against the Go checksum database.
+        run: go install "chainguard.dev/melange@${MELANGE_VERSION}"
+      - name: Allow bubblewrap user namespaces
+        # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor.
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Signing key for this build's packages
+        run: |
+          melange keygen "melange-${{ matrix.arch }}.rsa"
+          echo "MONTH=$(date -u +%Y-%m)" >> "$GITHUB_ENV"
+      - name: Reuse dependency packages
+        # Dependencies change only with uv.lock. The cache is refreshed monthly so the
+        # builds pick up Wolfi's toolchain and Python fixes. Cached packages are signed
+        # again with this run's key, so no private key is ever cached.
+        id: deps-cache
+        uses: actions/cache@v4
+        with:
+          path: packages/${{ matrix.arch }}/tremor-py-*.apk
+          key: melange-deps-${{ matrix.arch }}-${{ env.MELANGE_VERSION }}-${{ env.MONTH }}-${{ hashFiles('image/melange/deps/**') }}
+      - name: Re-sign cached packages
+        if: steps.deps-cache.outputs.cache-hit == 'true'
+        run: |
+          key="melange-${{ matrix.arch }}.rsa"
+          melange sign --signing-key "$key" packages/${{ matrix.arch }}/tremor-py-*.apk
+          melange index --arch "${{ matrix.arch }}" --signing-key "$key" \
+            -o packages/${{ matrix.arch }}/APKINDEX.tar.gz packages/${{ matrix.arch }}/tremor-py-*.apk
+      - name: Build packages
+        run: |
+          set -euo pipefail
+          key="melange-${{ matrix.arch }}.rsa"
+          for recipe in $(uv run --locked python -m image.recipes --list); do
+            name="$(basename "$recipe" .yaml)"
+            if [ "$name" != tremor ] && compgen -G "packages/${{ matrix.arch }}/${name}-[0-9]*.apk" > /dev/null; then
+              echo "${name}: cached"
+              continue
+            fi
+            echo "::group::${recipe}"
+            if [ "$name" = tremor ]; then
+              extra=(--source-dir . --repository-append "$PWD/packages" --keyring-append "$PWD/${key}.pub")
+            else
+              extra=()
+            fi
+            melange build "$recipe" --arch "${{ matrix.arch }}" --runner bubblewrap \
+              --signing-key "$key" --out-dir "$PWD/packages" "${extra[@]}"
+            echo "::endgroup::"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ matrix.arch }}
+          path: |
+            packages/${{ matrix.arch }}/
+            melange-${{ matrix.arch }}.rsa.pub
+          if-no-files-found: error
+
+  image:
+    needs: packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: packages-*
+          merge-multiple: true
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Install apko
+        run: go install "chainguard.dev/apko@${APKO_VERSION}"
+      - name: Build image
+        run: |
+          mkdir -p out/oci out/sbom   # an existing directory makes apko write an OCI layout
+          apko build image/apko.yaml tremor-runner:build out/oci/ \
+            --repository-append "$PWD/packages" \
+            --keyring-append "$PWD/melange-x86_64.rsa.pub" \
+            --keyring-append "$PWD/melange-aarch64.rsa.pub" \
+            --sbom-path out/sbom \
+            --annotations "org.opencontainers.image.source:${{ github.server_url }}/${{ github.repository }}" \
+            --annotations "org.opencontainers.image.revision:${{ github.sha }}"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+      - name: No shell, non-root, within the size budget
+        run: uv run --locked python -m image.inspect_image out/oci --budget image/budget.json --json out/summary.json --wrap tremor-runner
+      - name: Smoke test under restricted settings with Podman
+        # The same limits as Pod Security "restricted": non-root, no capabilities, no
+        # privilege escalation, plus a read-only root filesystem.
+        run: |
+          set -euo pipefail
+          # Rootless Podman needs user namespaces, which Ubuntu 24.04 restricts.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          skopeo copy oci:out/oci:tremor-runner containers-storage:localhost/tremor-runner:build
+          run=(podman run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges
+               --user 65532:65532 -v "$PWD/examples:/examples:ro")
+          "${run[@]}" localhost/tremor-runner:build --version
+          "${run[@]}" localhost/tremor-runner:build validate /examples/kind/demo-pod-delete.tremor.yaml
+          if "${run[@]}" --entrypoint /bin/sh localhost/tremor-runner:build -c true; then
+            echo "the image has a shell" >&2
+            exit 1
+          fi
+      - name: Image summary
+        run: |
+          {
+            echo '### Runner image'
+            echo '```'
+            jq -r '.images[] | "\(.arch): \(.compressed_bytes / 1e6 | floor) MB compressed, \(.uncompressed_bytes / 1e6 | floor) MB uncompressed, \(.digest)"' out/summary.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Pack image
+        run: tar -C out -cf image.tar oci sbom summary.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runner-image
+          path: image.tar
+          if-no-files-found: error
+
+  publish:
+    needs: image
+    # Pull requests build and check the image but never publish or sign it.
+    if: github.event_name != 'pull_request' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: runner-image
+      - run: mkdir out && tar -C out -xf image.tar
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Install cosign
+        run: go install "github.com/sigstore/cosign/v3/cmd/cosign@${COSIGN_VERSION}"
+      - name: Push
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          repo="ghcr.io/${owner}/tremor-runner"
+          echo "REPO=${repo}" >> "$GITHUB_ENV"
+          echo "$GH_TOKEN" | skopeo login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          echo "$GH_TOKEN" | cosign login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # The commit, plus the branch name (main) or the version tag.
+          tags=("sha-${GITHUB_SHA::12}" "${GITHUB_REF_NAME}")
+          for tag in "${tags[@]}"; do
+            skopeo copy --all --preserve-digests oci:out/oci:tremor-runner "docker://${repo}:${tag}"
+          done
+      - name: Sign and attach the SBOMs
+        run: |
+          set -euo pipefail
+          index="$(jq -r .indexDigest out/summary.json)"
+          cosign sign --yes --recursive "${REPO}@${index}"
+          cosign attest --yes --type spdxjson --predicate out/sbom/sbom-index.spdx.json "${REPO}@${index}"
+          jq -r '.images[] | "\(.arch) \(.digest)"' out/summary.json | while read -r arch digest; do
+            case "$arch" in amd64) apk=x86_64 ;; arm64) apk=aarch64 ;; *) apk="$arch" ;; esac
+            cosign attest --yes --type spdxjson --predicate "out/sbom/sbom-${apk}.spdx.json" "${REPO}@${digest}"
+          done
+          {
+            echo '### Published'
+            echo "\`${REPO}@${index}\`"
+            echo
+            echo 'Verify with:'
+            echo '```'
+            echo "cosign verify ${REPO}@${index} \\"
+            echo "  --certificate-identity-regexp '^${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/' \\"
+            echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

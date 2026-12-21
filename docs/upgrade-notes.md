@@ -2,6 +2,18 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## Runner image
+
+**New**
+
+- `.github/workflows/image.yml` builds a distroless runner image with melange and apko on Wolfi on every push and pull request, and publishes it from the default branch and `v*` tags to `ghcr.io/<owner>/tremor-runner`, signed keyless with cosign and with SPDX SBOMs attached. Enable GitHub Actions in the fork to get it. See [Runner image](../README.md#runner-image).
+- `python -m tremor` runs the CLI. The image uses it as its entrypoint.
+- `image/` holds the apko config, the melange recipes generated from `uv.lock`, the image checks and the size budget. It is upstream-owned.
+
+**Changed behaviour**
+
+- After changing `uv.lock`, run `uv run python -m image.recipes --write` and commit the result. CI fails while the recipes are stale.
+
 ## Fault ledger and `tremor recover`
 
 **New**
