@@ -27,6 +27,7 @@ import yaml
 from pydantic import ValidationError
 
 from tremor import github_runs
+from tremor.apigroup import API_GROUP_ENV, ApiGroupError, ResolvedGroup, resolve_api_group
 from tremor.jira import JIRA_EMAIL_ENV, JIRA_TOKEN_ENV
 from tremor.platforms import (
     INCIDENT_IO_TOKEN_ENV,
@@ -76,6 +77,8 @@ class CheckReport:
     warnings: list[Problem] = field(default_factory=list)
     env: list[EnvNeed] = field(default_factory=list)
     config: ToolConfig | None = None
+    #: The group Tremor would use with this file and environment.
+    api_group: ResolvedGroup | None = None
 
     @property
     def valid(self) -> bool:
@@ -92,6 +95,11 @@ class CheckReport:
             "errors": [{"key": p.key, "message": p.message} for p in self.errors],
             "warnings": [{"key": p.key, "message": p.message} for p in self.warnings],
             "env": [{"name": e.name, "section": e.section, "present": e.present} for e in self.env],
+            "apiGroup": (
+                {"group": self.api_group.group, "source": self.api_group.source}
+                if self.api_group is not None
+                else None
+            ),
         }
 
 
@@ -173,6 +181,26 @@ def _check_files(config: ToolConfig, report: CheckReport) -> None:
                     )
 
 
+def _check_api_group(path: Path, env: Mapping[str, str], report: CheckReport) -> None:
+    try:
+        report.api_group = resolve_api_group(environ=env, config_path=path)
+    except ApiGroupError as exc:
+        message = str(exc)
+        key = f"${API_GROUP_ENV}" if message.startswith(f"${API_GROUP_ENV}") else "apiGroup"
+        if not any(p.key == key for p in report.errors):
+            report.errors.append(Problem(key, message))
+        return
+    resolved = report.api_group
+    if resolved.source == "env" and resolved.config_group not in (None, resolved.group):
+        report.warnings.append(
+            Problem(
+                "apiGroup",
+                f"{resolved.config_group} is overridden by ${API_GROUP_ENV}={resolved.group}; "
+                "the runner, its Jobs and the CRDs must all use the same group",
+            )
+        )
+
+
 def _configured_sections(config: ToolConfig) -> list[str]:
     present = {
         "sinks.webhook": config.sinks.webhook,
@@ -204,6 +232,7 @@ def check_config(
                 )
             )
             report.config = ToolConfig()
+            _check_api_group(resolved, env, report)
         else:
             report.errors.append(Problem("", f"{resolved} not found"))
         return report
@@ -235,6 +264,7 @@ def check_config(
         return report
 
     report.config = config
+    _check_api_group(resolved, env, report)
     if not config.allowed_contexts:
         report.warnings.append(
             Problem(
@@ -253,9 +283,15 @@ def check_config(
     return report
 
 
-def summary(config: ToolConfig) -> list[str]:
+_GROUP_SOURCES = {"env": f"from ${API_GROUP_ENV}", "config": "from apiGroup", "default": "default"}
+
+
+def summary(config: ToolConfig, api_group: ResolvedGroup | None = None) -> list[str]:
     """One line per area that the config switches on, for the text output."""
-    lines = [f"allowed contexts: {', '.join(config.allowed_contexts) or 'none'}"]
+    lines: list[str] = []
+    if api_group is not None:
+        lines.append(f"API group: {api_group.group} ({_GROUP_SOURCES[api_group.source]})")
+    lines.append(f"allowed contexts: {', '.join(config.allowed_contexts) or 'none'}")
     sinks = [
         s.removeprefix("sinks.") for s in _configured_sections(config) if s.startswith("sinks")
     ]
@@ -283,7 +319,7 @@ def render_text(report: CheckReport) -> str:
     for e in report.env:
         lines.append(f"env      {e.name}: {'set' if e.present else 'not set'} ({e.section})")
     if report.config is not None and report.valid:
-        lines.extend(f"         {line}" for line in summary(report.config))
+        lines.extend(f"         {line}" for line in summary(report.config, report.api_group))
     verdict = "valid" if report.valid else "invalid"
     lines.append(f"{verdict}: {len(report.errors)} error(s), {len(report.warnings)} warning(s)")
     return "\n".join(lines)
