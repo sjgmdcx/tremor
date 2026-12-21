@@ -456,6 +456,12 @@ def test_deletes_and_evictions_need_a_labelled_namespace(tmp_path: Path) -> None
         assert ns in _expressions(policy)
 
 
+def test_the_chaos_label_follows_the_owner(tmp_path: Path) -> None:
+    text = _expressions(_policy(render(tmp_path, {"owner": "Acme"}), "fault-guard"))
+    assert "tremor.acme.github.io/chaos" in text
+    assert f"{api_group()}/chaos" not in text
+
+
 def test_the_fault_guard_covers_every_namespace(tmp_path: Path) -> None:
     binding = named(
         render(tmp_path), "ValidatingAdmissionPolicyBinding", f"tremor-{NAMESPACE}-fault-guard"
