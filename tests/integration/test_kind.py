@@ -16,6 +16,7 @@ import pytest
 import yaml
 
 from tremor import cli
+from tremor.resources import to_flat
 
 from . import ledger_helpers as lh
 
@@ -68,7 +69,9 @@ def test_failed_probe_aborts_and_restores(tmp_path: Path) -> None:
 def test_recover_after_sigkill_mid_pod_delete(tmp_path: Path) -> None:
     """Kill Tremor outright during the hold. recover closes the entry: nothing to undo."""
     lh.assert_clean("kind-tremor")
-    data = yaml.safe_load((EXAMPLES / "demo-pod-delete.tremor.yaml").read_text(encoding="utf-8"))
+    data = to_flat(
+        yaml.safe_load((EXAMPLES / "demo-pod-delete.tremor.yaml").read_text(encoding="utf-8"))
+    )
     data["duration"] = "120s"
     exp = tmp_path / "long.tremor.yaml"
     exp.write_text(yaml.safe_dump(data), encoding="utf-8")

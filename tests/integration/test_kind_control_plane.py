@@ -23,6 +23,7 @@ import yaml
 
 from tremor import cli
 from tremor.engines.control_plane import MANIFEST_DIR, PARKED_DIR
+from tremor.resources import to_flat
 
 from . import ledger_helpers as lh
 
@@ -148,7 +149,9 @@ def test_refused_unless_enabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 def test_backstop_restores_after_sigkill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Kill Tremor outright mid-fault. The timer inside the node must restart the scheduler."""
     config = _config(tmp_path, monkeypatch, enabled=True)
-    data = yaml.safe_load((EXAMPLES / "stop-scheduler.tremor.yaml").read_text(encoding="utf-8"))
+    data = to_flat(
+        yaml.safe_load((EXAMPLES / "stop-scheduler.tremor.yaml").read_text(encoding="utf-8"))
+    )
     # Long enough that Tremor is still holding the fault when it is killed.
     data["duration"] = "60s"
     data["restore"] = {"timeoutSeconds": 30}
@@ -192,7 +195,9 @@ def test_recover_restarts_component_after_sigkill(
     """Kill Tremor outright mid-fault and run recover before the backstop fires."""
     lh.assert_clean(CONTEXT)
     config = _config(tmp_path, monkeypatch, enabled=True)
-    data = yaml.safe_load((EXAMPLES / "stop-scheduler.tremor.yaml").read_text(encoding="utf-8"))
+    data = to_flat(
+        yaml.safe_load((EXAMPLES / "stop-scheduler.tremor.yaml").read_text(encoding="utf-8"))
+    )
     data["duration"] = "60s"
     data["restore"] = {"timeoutSeconds": 30}
     exp = tmp_path / "short.tremor.yaml"
