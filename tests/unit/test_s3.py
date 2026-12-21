@@ -182,7 +182,7 @@ def test_pod_token_is_never_sent_in_clear_to_another_host(tmp_path: Path) -> Non
         "AWS_CONTAINER_CREDENTIALS_FULL_URI": "http://evil.example/creds",
         "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE": str(token),
     }
-    with pytest.raises(HandoffError, match="evil.example"):
+    with pytest.raises(HandoffError, match=r"evil\.example"):
         resolve_credentials(env, region="eu-west-1", http=http)
     assert http.calls == []
 
