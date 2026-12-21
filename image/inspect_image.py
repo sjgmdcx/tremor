@@ -107,9 +107,11 @@ def _scan_layer(path: Path) -> tuple[int, list[str], int]:
 
 def inspect(layout: Path, budget: dict[str, int]) -> Result:
     top = json.loads((layout / "index.json").read_text(encoding="utf-8"))
-    (entry,) = top["manifests"]
-    if entry["mediaType"] not in INDEX_TYPES:
-        raise ValueError("expected a multi-architecture image index")
+    # apko lists the multi-architecture index and, next to it, each image manifest.
+    indexes = [m for m in top["manifests"] if m.get("mediaType") in INDEX_TYPES]
+    if len(indexes) != 1:
+        raise ValueError(f"expected one multi-architecture image index, found {len(indexes)}")
+    (entry,) = indexes
     result = Result(index_digest=entry["digest"])
     for ref in _json(layout, entry["digest"])["manifests"]:
         arch = ref.get("platform", {}).get("architecture", "unknown")
