@@ -568,6 +568,30 @@ def _cmd_recover(args: argparse.Namespace) -> int:
     return EXIT_RUN_FAILED if failed else EXIT_OK
 
 
+def prepare_sinks(args: argparse.Namespace, tool_config: ToolConfig) -> bool:
+    """Fill sink options from the tool config and check them. Print why and return False
+    if the run must not start."""
+    if not args.no_config_sinks:
+        _apply_config_sinks(args, tool_config)
+    if args.sink:
+        try:
+            validate_sink_url(args.sink)
+        except SinkError as exc:
+            print(f"sink: {exc}", file=sys.stderr)
+            return False
+        if not os.environ.get(SINK_SECRET_ENV):
+            print(
+                f"{_sink_label(args, '--sink')} needs {SINK_SECRET_ENV} to be set; nothing was run",
+                file=sys.stderr,
+            )
+            return False
+    platform_problem = _check_platforms(args)
+    if platform_problem:
+        print(f"{platform_problem}; nothing was run", file=sys.stderr)
+        return False
+    return True
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     exp = _load(args.file)
     if exp is None:
@@ -575,24 +599,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     tool_config = _tool_config_or_none()
     if tool_config is None:
         return EXIT_USAGE
-    if not args.no_config_sinks:
-        _apply_config_sinks(args, tool_config)
-    secret = os.environ.get(SINK_SECRET_ENV)
-    if args.sink:
-        try:
-            validate_sink_url(args.sink)
-        except SinkError as exc:
-            print(f"sink: {exc}", file=sys.stderr)
-            return EXIT_USAGE
-        if not secret:
-            print(
-                f"{_sink_label(args, '--sink')} needs {SINK_SECRET_ENV} to be set; nothing was run",
-                file=sys.stderr,
-            )
-            return EXIT_USAGE
-    platform_problem = _check_platforms(args)
-    if platform_problem:
-        print(f"{platform_problem}; nothing was run", file=sys.stderr)
+    if not prepare_sinks(args, tool_config):
         return EXIT_USAGE
     approved_by: str | None = None
     if args.approved:
@@ -609,26 +616,51 @@ def _cmd_run(args: argparse.Namespace) -> int:
             )
             return EXIT_USAGE
     lifecycle_before = lifecycle_of(args.file, exp, args.approvals_dir, args.report_dir)
+    code, _ = execute_run(
+        args,
+        exp,
+        tool_config=tool_config,
+        file_hash_value=file_hash(args.file),
+        approved_by=approved_by,
+        lifecycle_before=lifecycle_before,
+    )
+    return code
+
+
+def execute_run(
+    args: argparse.Namespace,
+    exp: Experiment,
+    *,
+    tool_config: ToolConfig,
+    file_hash_value: str,
+    approved_by: str | None,
+    lifecycle_before: LifecycleState,
+) -> tuple[int, dict[str, object] | None]:
+    """Run an experiment already loaded and approved; return the exit code and summary.
+
+    The summary is None when the run was refused before it started.
+    """
+    secret = os.environ.get(SINK_SECRET_ENV)
     context: str | None = args.context
     node_config: ToolConfig | None = None
     control_plane = is_control_plane_fault(exp)
     if is_node_fault(exp) or control_plane:
         preflight = _node_preflight(args, exp if control_plane else None)
         if preflight is None:
-            return EXIT_USAGE
+            return EXIT_USAGE, None
         node_config, context = preflight
     ledger: Ledger | None = None
     if not args.dry_run:
         ledger = _ledger_preflight(context, args.ledger_namespace, tool_config)
         if ledger is None:
-            return EXIT_USAGE
+            return EXIT_USAGE, None
     if not args.yes and not args.dry_run:
         if not sys.stdin.isatty():
             print("refusing to run without a terminal; pass --yes to confirm", file=sys.stderr)
-            return EXIT_USAGE
+            return EXIT_USAGE, None
         if not _confirm(exp, context, args.engine):
             print("cancelled", file=sys.stderr)
-            return EXIT_USAGE
+            return EXIT_USAGE, None
     try:
         if node_config is not None and control_plane:
             engine = build_control_plane_engine(context, exp, node_config)
@@ -638,7 +670,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             engine = build_engine(args.context, args.engine)
     except EngineError as exc:
         print(f"engine error: {exc}", file=sys.stderr)
-        return EXIT_RUN_FAILED
+        return EXIT_RUN_FAILED, None
 
     report_out: list[Path] = []
 
@@ -666,7 +698,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             context=context,
             expect=args.expect,
             started_by=args.started_by or os.environ.get("TREMOR_STARTED_BY") or None,
-            file_hash=file_hash(args.file),
+            file_hash=file_hash_value,
             approved_by=approved_by,
             checkpoint=checkpoint if control_plane else None,
             ledger=ledger,
@@ -699,26 +731,23 @@ def _cmd_run(args: argparse.Namespace) -> int:
             f"run: tremor recover --run-id {result.run_id}",
             file=sys.stderr,
         )
+    summary: dict[str, object] = {
+        "experiment": exp.metadata.name,
+        "status": result.status.value,
+        "verdict": result.verdict.value,
+        "restoreOk": None if result.restore is None else result.restore.ok,
+        "lifecycleState": result.lifecycle_state.value,
+        "runId": result.run_id,
+        "ledgerState": None if result.ledger is None else result.ledger.state,
+        "abortReason": result.abort_reason,
+        "error": result.error,
+        "reportJson": str(json_path),
+        "reportMd": str(md_path),
+        "exitCode": code,
+    }
     if args.json:
-        print(
-            json.dumps(
-                {
-                    "experiment": exp.metadata.name,
-                    "status": result.status.value,
-                    "verdict": result.verdict.value,
-                    "restoreOk": None if result.restore is None else result.restore.ok,
-                    "lifecycleState": result.lifecycle_state.value,
-                    "runId": result.run_id,
-                    "ledgerState": None if result.ledger is None else result.ledger.state,
-                    "abortReason": result.abort_reason,
-                    "error": result.error,
-                    "reportJson": str(json_path),
-                    "reportMd": str(md_path),
-                    "exitCode": code,
-                }
-            )
-        )
-        return code
+        print(json.dumps(summary))
+        return code, summary
     print(
         f"{exp.metadata.name}: {result.status.value}, verdict {result.verdict.value}, "
         f"lifecycle {result.lifecycle_state.value}"
@@ -730,7 +759,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if result.restore is not None:
         print(f"  restore: {'ok' if result.restore.ok else 'FAILED'} ({result.restore.detail})")
     print(f"  report: {md_path}\n  json:   {json_path}")
-    return code
+    return code, summary
 
 
 def _read_approval_or_none(approvals_dir: str, name: str) -> Approval | None:
