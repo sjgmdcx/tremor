@@ -21,6 +21,7 @@ from tremor.github_runs import (
     GitHubRuns,
     ProjectConfig,
 )
+from tremor.toolconfig import ToolConfig, ToolConfigError, load_tool_config
 
 ALLOWED_CONTEXTS_ENV = "TREMOR_ALLOWED_CONTEXTS"
 APPROVERS_ENV = "TREMOR_APPROVERS"
@@ -58,7 +59,8 @@ def add_parser(sub: Any) -> None:
     start.add_argument("--approver", help="label gate: the login that added the label")
     start.add_argument(
         "--approvers",
-        help=f"label gate: comma-separated logins allowed to approve (default: ${APPROVERS_ENV})",
+        help="label gate: comma-separated logins allowed to approve "
+        f"(default: ${APPROVERS_ENV}, else approvals.approvers in the tool config)",
     )
     start.add_argument(
         "--github-output",
@@ -70,7 +72,7 @@ def add_parser(sub: Any) -> None:
         default=[],
         metavar="CONTEXT",
         help=f"a context this workflow may target. Repeat for several. Default: the "
-        f"comma-separated list in ${ALLOWED_CONTEXTS_ENV}",
+        f"comma-separated list in ${ALLOWED_CONTEXTS_ENV}, else allowedContexts in the tool config",
     )
     start.set_defaults(func=_cmd_start)
 
@@ -109,11 +111,21 @@ def _runs(args: argparse.Namespace) -> GitHubRuns | None:
         return None
 
 
+def _tool_config() -> ToolConfig:
+    """The tool config, or the empty defaults when it cannot be read (said on stderr)."""
+    try:
+        return load_tool_config()
+    except ToolConfigError as exc:
+        print(f"tool config ignored: {exc}", file=sys.stderr)
+        return ToolConfig()
+
+
 def _allowed(args: argparse.Namespace) -> list[str]:
     if args.allow_context:
         return list(args.allow_context)
     raw = os.environ.get(ALLOWED_CONTEXTS_ENV, "")
-    return [name.strip() for name in raw.split(",") if name.strip()]
+    names = [name.strip() for name in raw.split(",") if name.strip()]
+    return names or list(_tool_config().allowed_contexts)
 
 
 def _cmd_start(args: argparse.Namespace) -> int:
@@ -159,8 +171,14 @@ def _start_on_label(args: argparse.Namespace, runs: GitHubRuns) -> int:
         return EXIT_USAGE
     raw = args.approvers if args.approvers is not None else os.environ.get(APPROVERS_ENV, "")
     approvers = [name.strip() for name in raw.split(",") if name.strip()]
+    if not approvers and args.approvers is None:
+        approvers = list(_tool_config().approvals.approvers)
     if not approvers:
-        print(f"no approvers: set --approvers or {APPROVERS_ENV}", file=sys.stderr)
+        print(
+            f"no approvers: set --approvers, {APPROVERS_ENV} or approvals.approvers in the "
+            "tool config",
+            file=sys.stderr,
+        )
         return EXIT_USAGE
     try:
         req = runs.start_on_label(
