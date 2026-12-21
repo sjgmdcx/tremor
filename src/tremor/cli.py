@@ -66,6 +66,7 @@ from tremor.schema import (
 )
 from tremor.sink import SINK_SECRET_ENV, SinkError, build_event, deliver, validate_sink_url
 from tremor.toolconfig import (
+    CONFIG_ENV,
     ContextNotAllowedError,
     ControlPlaneNotAllowedError,
     ToolConfig,
@@ -75,7 +76,14 @@ from tremor.toolconfig import (
     effective_allowlist,
     load_tool_config,
 )
-from tremor.tracker import GitHubTracker, Tracker, TrackerError, Transport, track_findings
+from tremor.tracker import (
+    TRACKER_TOKEN_ENV,
+    GitHubTracker,
+    Tracker,
+    TrackerError,
+    Transport,
+    track_findings,
+)
 
 EXIT_OK = 0
 EXIT_RUN_FAILED = 1
@@ -554,9 +562,6 @@ def _cmd_findings(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-TRACKER_TOKEN_ENV = "GITHUB_TOKEN"  # noqa: S105 (env var name, not a secret)
-
-
 def _item_label(item_id: str) -> str:
     return f"#{item_id}" if item_id.isdigit() else item_id
 
@@ -962,6 +967,19 @@ def _cmd_fis(args: argparse.Namespace) -> int:
     return EXIT_OK if outcome.result.verdict is Verdict.HELD else EXIT_RUN_FAILED
 
 
+def _cmd_config_check(args: argparse.Namespace) -> int:
+    from tremor.configcheck import check_config, render_text
+
+    report = check_config(args.path)
+    if args.json:
+        print(json.dumps(report.to_json(), indent=2))
+    else:
+        print(render_text(report))
+        if args.strict and report.valid and report.warnings:
+            print("--strict: warnings count as failures")
+    return EXIT_OK if report.passes(strict=args.strict) else EXIT_RUN_FAILED
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="tremor", description=__doc__)
     parser.add_argument("--version", action="version", version=f"tremor {__version__}")
@@ -981,6 +999,27 @@ def _parser() -> argparse.ArgumentParser:
         help="where past run records are read to find the lifecycle state (default: %(default)s)",
     )
     plan.set_defaults(func=_cmd_plan)
+
+    config = sub.add_parser("config", help="work with Tremor's tool config")
+    config_sub = config.add_subparsers(dest="config_command", required=True)
+    config_check = config_sub.add_parser(
+        "check",
+        help="validate the tool config offline: every problem with its key, and which "
+        "credential variables it needs",
+    )
+    config_check.add_argument(
+        "path",
+        nargs="?",
+        help=f"config file to check (default: ${CONFIG_ENV}, else ~/.config/tremor/config.yaml)",
+    )
+    config_check.add_argument("--json", action="store_true", help="print the result as JSON")
+    config_check.add_argument(
+        "--strict",
+        action="store_true",
+        help="fail on warnings too, such as an unset credential variable or a missing "
+        "certificate file. For checking the config where Tremor runs",
+    )
+    config_check.set_defaults(func=_cmd_config_check)
 
     schema = sub.add_parser("schema", help="print the JSON Schema of report.json")
     schema.set_defaults(func=_cmd_schema)

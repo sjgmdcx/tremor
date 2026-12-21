@@ -110,11 +110,8 @@ def test_missing_file_named_explicitly_is_an_error(tmp_path: Path) -> None:
     assert "not found" in report.errors[0].message
 
 
-def test_missing_default_file_is_a_warning(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(CONFIG_ENV, raising=False)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-
-    report = check_config(None, environ={})
+def test_missing_default_file_is_a_warning(tmp_path: Path) -> None:
+    report = check_config(None, environ={"XDG_CONFIG_HOME": str(tmp_path)})
 
     assert report.source == "default"
     assert report.valid
@@ -153,11 +150,11 @@ def test_chaosd_files_missing_here_are_warnings(tmp_path: Path) -> None:
     assert any(w.key == "chaosd.caFile" for w in report.warnings)
 
 
-def test_chaosd_cert_without_key_is_an_error(tmp_path: Path) -> None:
+def test_chaosd_key_without_cert_is_an_error(tmp_path: Path) -> None:
     ca = _write(tmp_path / "ca.pem", "x")
-    body = f"allowedContexts: [a]\nchaosd: {{caFile: {ca}, certFile: {ca}}}\n"
+    body = f"allowedContexts: [a]\nchaosd: {{caFile: {ca}, keyFile: {ca}}}\n"
     report = check_config(_write(tmp_path / "tremor.yaml", body), environ={})
-    assert any(e.key == "chaosd.keyFile" for e in report.errors)
+    assert any(e.key == "chaosd.certFile" for e in report.errors)
 
 
 def test_jira_fields_file_must_be_a_json_object(tmp_path: Path) -> None:

@@ -24,6 +24,7 @@ from tremor.drafting import Draft, Drafter, DraftError
 from tremor.findings import Finding
 
 GITHUB_API = "https://api.github.com"
+TRACKER_TOKEN_ENV = "GITHUB_TOKEN"  # noqa: S105 (env var name, not a secret)
 TREMOR_LABEL = "tremor"
 PROPOSED_LABEL = "proposed"
 
