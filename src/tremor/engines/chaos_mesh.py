@@ -20,7 +20,15 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from tremor.engines.base import EngineError, Injection, RestoreResult, TargetSnapshot
+from tremor.engines.base import (
+    EngineError,
+    Injection,
+    RestoreResult,
+    TargetSnapshot,
+    UndoAction,
+    UndoRecorder,
+    record_undo,
+)
 from tremor.engines.kubernetes import DEFAULT_REQUEST_TIMEOUT, KubernetesEngine
 from tremor.schema import Experiment, PodDeleteFault
 
@@ -61,6 +69,52 @@ def _pod_name(record_id: str) -> str:
     return record_id.rsplit("/", 1)[-1]
 
 
+#: Label on Chaos Mesh objects naming the Tremor run that created them.
+RUN_ID_LABEL = "tremor.dev/run-id"
+
+
+def _delete_action(namespace: str, name: str) -> UndoAction:
+    return UndoAction(
+        kind="delete-chaos-object",
+        label=f"delete PodChaos {namespace}/{name}",
+        manual=f"kubectl -n {namespace} delete podchaos.chaos-mesh.org {name}",
+        params={
+            "group": GROUP,
+            "version": VERSION,
+            "plural": PLURAL,
+            "kind": "PodChaos",
+            "namespace": namespace,
+            "name": name,
+        },
+    )
+
+
+def chaos_object_undoer(
+    custom_objects: Any, *, request_timeout: float = DEFAULT_REQUEST_TIMEOUT
+) -> Callable[[UndoAction], tuple[str, str]]:
+    """Undo a ``delete-chaos-object`` step: delete the object if it is still there."""
+
+    def undo(action: UndoAction) -> tuple[str, str]:
+        p = action.params
+        what = f"{p['kind']} {p['namespace']}/{p['name']}"
+        try:
+            custom_objects.delete_namespaced_custom_object(
+                p["group"],
+                p["version"],
+                p["namespace"],
+                p["plural"],
+                p["name"],
+                _request_timeout=request_timeout,
+            )
+        except Exception as exc:
+            if _is_not_found(exc):
+                return "already-undone", f"{what} is already gone"
+            raise EngineError(f"deleting {what} failed: {exc}") from exc
+        return "undone", f"deleted {what}; Chaos Mesh recovers the fault as it removes it"
+
+    return undo
+
+
 class ChaosMeshEngine:
     name = "chaos-mesh"
 
@@ -84,6 +138,12 @@ class ChaosMeshEngine:
             core_v1, rng, request_timeout=request_timeout, sleep=sleep, clock=clock
         )
         self._active: set[tuple[str, str]] = set()
+        self._recorder: UndoRecorder | None = None
+        self._run_id: str | None = None
+
+    def set_undo_recorder(self, recorder: UndoRecorder | None, run_id: str) -> None:
+        self._recorder = recorder
+        self._run_id = run_id
 
     @classmethod
     def from_kubeconfig(cls, context: str | None = None) -> ChaosMeshEngine:
@@ -116,7 +176,10 @@ class ChaosMeshEngine:
         before = self._native.snapshot(experiment)
         obj_name = self._object_name(experiment)
         body = self._body(experiment, obj_name, labels)
+        if self._run_id is not None:
+            body["metadata"]["labels"][RUN_ID_LABEL] = self._run_id
         started = plan.started_at
+        record_undo(self._recorder, _delete_action(br.namespace, obj_name))
         try:
             self._custom.create_namespaced_custom_object(
                 GROUP, VERSION, br.namespace, PLURAL, body, _request_timeout=self._timeout

@@ -340,10 +340,15 @@ def _recorder(open_fault: OpenFault) -> Callable[[UndoAction], None]:
     return record
 
 
-def _settle(open_fault: OpenFault, note: LedgerNote, restore: RestoreResult | None) -> LedgerNote:
-    """Close the entry after a full restore. Otherwise leave it open for recovery."""
+def _settle(
+    open_fault: OpenFault, note: LedgerNote, restore: RestoreResult | None, *, injected: bool
+) -> LedgerNote:
+    """Close the entry after a full restore, or if nothing was injected.
+
+    Otherwise leave it open for ``tremor recover``.
+    """
     try:
-        if restore is not None and restore.ok:
+        if not injected or (restore is not None and restore.ok):
             open_fault.close()
             return note.model_copy(update={"state": "closed"})
         detail = restore.detail if restore is not None else "restore did not run"
@@ -465,17 +470,6 @@ def run_experiment(
         else:
             if engine is None:
                 raise RuntimeError("engine is required for a push run")
-            if checkpoint is not None and not dry_run:
-                manual = (
-                    engine.planned_restore(experiment) if isinstance(engine, PlansRestore) else []
-                )
-                try:
-                    checkpoint(_provisional(manual))
-                except Exception as exc:
-                    raise EngineError(
-                        f"could not write the report before injection, so nothing was "
-                        f"injected: {exc}"
-                    ) from exc
             if ledger is not None and not dry_run:
                 try:
                     open_fault = ledger.open(
@@ -499,6 +493,17 @@ def run_experiment(
                     engine.set_undo_recorder(_recorder(open_fault), run_id)
                     bound = True
                 open_fault.start_heartbeat()
+            if checkpoint is not None and not dry_run:
+                manual = (
+                    engine.planned_restore(experiment) if isinstance(engine, PlansRestore) else []
+                )
+                try:
+                    checkpoint(_provisional(manual))
+                except Exception as exc:
+                    raise EngineError(
+                        f"could not write the report before injection, so nothing was "
+                        f"injected: {exc}"
+                    ) from exc
             injected = not dry_run
             injection = engine.inject(experiment, dry_run=dry_run)
             if not dry_run:
@@ -542,7 +547,7 @@ def run_experiment(
                 raise RuntimeError("engine is required to restore")
             restore = engine.restore(experiment, before)
         if open_fault is not None and ledger_note is not None:
-            ledger_note = _settle(open_fault, ledger_note, restore)
+            ledger_note = _settle(open_fault, ledger_note, restore, injected=injected)
         if (injected or observe) and not interrupted:
             final_ok = session.check_all("after")
 

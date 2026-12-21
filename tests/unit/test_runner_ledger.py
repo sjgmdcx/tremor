@@ -198,3 +198,28 @@ def test_run_id_generated_when_not_given(experiment: Experiment) -> None:
     )
     assert len(result.run_id or "") == 12
     assert result.ledger is None
+
+
+def test_checkpoint_failure_after_open_closes_the_entry(experiment: Experiment) -> None:
+    store = MemoryStore()
+    engine = RecordingEngine(store=store)
+    clock = FakeClock()
+
+    def checkpoint(_: RunResult) -> None:
+        assert store.list(), "the ledger entry is written before the pre-injection report"
+        raise OSError("disk full")
+
+    result = run_experiment(
+        experiment,
+        engine,
+        prober=FakeProber(),
+        ledger=Ledger(store, holder="t", heartbeat_seconds=0),
+        run_id="run0001",
+        checkpoint=checkpoint,
+        sleep=clock.sleep,
+        clock=clock,
+    )
+    assert result.status is RunStatus.FAILED
+    assert not any(c.startswith("inject") for c in engine.calls)
+    assert store.list() == []
+    assert _note(result).state == "closed"

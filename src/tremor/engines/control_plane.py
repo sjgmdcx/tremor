@@ -35,7 +35,15 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Protocol
 
-from tremor.engines.base import EngineError, Injection, RestoreResult, TargetSnapshot
+from tremor.engines.base import (
+    EngineError,
+    Injection,
+    RestoreResult,
+    TargetSnapshot,
+    UndoAction,
+    UndoRecorder,
+    record_undo,
+)
 from tremor.engines.kubernetes import DEFAULT_REQUEST_TIMEOUT, KubernetesEngine, _describe
 from tremor.engines.nodes import (
     CONTROL_PLANE_LABELS,
@@ -220,6 +228,13 @@ class ControlPlaneEngine:
         )
         #: Set once the manifest may have moved, so restore knows what to undo.
         self._parked: _Target | None = None
+        self._recorder: UndoRecorder | None = None
+
+    def set_undo_recorder(self, recorder: UndoRecorder | None, run_id: str) -> None:
+        """Record undo steps in the ledger, and name the parked manifest after the run."""
+        self._recorder = recorder
+        if recorder is not None and self._parked is None:
+            self._run_id = run_id
 
     @classmethod
     def from_kubeconfig(
@@ -397,6 +412,19 @@ class ControlPlaneEngine:
                 self._shell.start_backstop(target.node, backstop, parked, target.manifest)
             except EngineError as exc:
                 raise EngineError(f"could not start the restore backstop: {exc}") from exc
+            record_undo(
+                self._recorder,
+                UndoAction(
+                    kind="restore-manifest",
+                    label=f"move {target.component}'s manifest back on {target.node}",
+                    manual=self._shell.manual_move(target.node, parked, target.manifest),
+                    params={
+                        "container": target.node,
+                        "parked": parked,
+                        "manifest": target.manifest,
+                    },
+                ),
+            )
             self._parked = target
             try:
                 moved = self._shell.move_if_present(target.node, target.manifest, parked)
@@ -521,3 +549,20 @@ class ControlPlaneEngine:
                     ],
                 )
             self._sleep(min(POLL_SECONDS, max(deadline - self._clock(), 0)))
+
+
+def manifest_undoer(shell: NodeShell) -> Callable[[UndoAction], tuple[str, str]]:
+    """Move a parked manifest back. Needs docker on the host that runs kind."""
+
+    def undo(action: UndoAction) -> tuple[str, str]:
+        p = action.params
+        container, parked, manifest = p["container"], p["parked"], p["manifest"]
+        if shell.move_if_present(container, parked, manifest):
+            return "undone", f"moved {parked} back to {manifest} on {container}"
+        if shell.exists(container, manifest):
+            return "already-undone", f"{manifest} is in place on {container}"
+        raise EngineError(
+            f"neither {parked} nor {manifest} exists on {container}; restore the manifest by hand"
+        )
+
+    return undo

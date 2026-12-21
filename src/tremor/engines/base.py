@@ -144,3 +144,17 @@ class RecordsUndo(Protocol):
     def set_undo_recorder(self, recorder: UndoRecorder | None, run_id: str) -> None:
         """Use ``recorder`` for this run. ``run_id`` names the run in any marker it leaves."""
         ...
+
+
+def record_undo(recorder: UndoRecorder | None, action: UndoAction) -> None:
+    """Record ``action`` before a change. Raises :class:`EngineError` if it was not recorded."""
+    if recorder is None:
+        return
+    try:
+        recorder(action)
+    except EngineError:
+        raise
+    except Exception as exc:
+        raise EngineError(
+            f"could not record {action.label!r} in the fault ledger, so it was not done: {exc}"
+        ) from exc

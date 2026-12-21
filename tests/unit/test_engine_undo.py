@@ -130,7 +130,7 @@ def test_chaos_object_undoer_deletes_then_reports_already_gone(valid_yaml: str) 
     engine.set_undo_recorder(recorder, "run0001")
     engine.inject(_exp(valid_yaml))
     undo = chaos_object_undoer(custom)
-    result, detail = undo(recorder.actions[0])
+    result, _detail = undo(recorder.actions[0])
     assert result == "undone"
     assert custom.objects == {}
     assert undo(recorder.actions[0])[0] == "already-undone"

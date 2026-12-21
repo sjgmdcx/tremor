@@ -113,6 +113,9 @@ class FakeNodeCoreApi:
                 node.metadata.annotations[key] = value
         return node
 
+    def read_node(self, name: str, **kw: Any) -> Any:
+        return self._node(name)
+
     def _node(self, name: str) -> SimpleNamespace:
         for node in self.nodes:
             if node.metadata.name == name:
