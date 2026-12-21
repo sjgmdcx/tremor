@@ -25,32 +25,60 @@ the experiment. It lives at ``$TREMOR_CONFIG`` or ``~/.config/tremor/config.yaml
       ref: main
       project: {owner: acme, ownerType: org, number: 7}   # optional
       gate: label                      # or environment (required reviewers)
+    sinks:                             # where tremor run sends results; each off unless set
+      webhook: {url: https://hooks.example/tremor, format: json}
+      incidentIo: {url: https://api.incident.io/v2/alert_events/http/ID, page: false}
+      pagerduty: {trigger: false}
+      komodor: {url: https://api.komodor.com/mgmt/v1/events}
+    trackers:                          # where tremor track files findings; one of
+      github: {repo: acme/reliability}
+      # jira: {site: https://acme.atlassian.net, project: OPS, issueType: Task}
+    approvals:
+      approvers: [alice, bob]          # who may approve; empty means anyone
+    ledger:
+      namespace: tremor-system         # fault ledger; default: the runner pod's, else default
+
+Credentials never go in this file. Each sink and tracker reads its credential from
+an environment variable, which a pod fills from a Secret. Unknown keys are refused,
+so a ``token`` key is an error rather than a silently stored secret.
 
 The allowlist is shared. Node faults and the MCP run tool both refuse a context
 that is not on it. A missing file means an empty allowlist, so nothing is allowed.
 A file that other users can write to is refused, because anyone who can edit it
-can widen the allowlist.
+can widen the allowlist, unless it sits on a read-only mount such as a ConfigMap
+volume.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import stat
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from pydantic.alias_generators import to_camel
 
 from tremor.github_runs import GitHubRunConfig, ProjectConfig
+from tremor.platforms import validate_platform_url
 from tremor.schema import (
     MAX_CONTROL_PLANE_DURATION_SECONDS,
     MAX_NODES_CEILING,
     PROTECTED_NAMESPACES,
     Experiment,
 )
+from tremor.sink import SinkError, validate_sink_url
 
 CONFIG_ENV = "TREMOR_CONFIG"
 __all__ = ["CONFIG_ENV", "MAX_NODES_CEILING"]
@@ -132,6 +160,128 @@ class GitHubRunSettings(_Model):
         )
 
 
+def _https_url(url: str) -> str:
+    """An https URL with no credentials in it, neither user info nor a token parameter."""
+    try:
+        validate_platform_url(url)
+    except SinkError as exc:
+        raise ValueError(str(exc)) from exc
+    return url
+
+
+#: An https URL with no credentials in it. Config files live in git, so a token in a
+#: query string would be committed; the CLI flags accept the same rule for platforms.
+HttpsUrl = Annotated[str, AfterValidator(_https_url)]
+
+
+class WebhookSinkSettings(_Model):
+    url: HttpsUrl
+    format: Literal["json", "cloudevents"] = "json"
+
+
+class IncidentIoSinkSettings(_Model):
+    url: HttpsUrl
+    #: Marks firing alerts as paging so an incident.io route can match them. Off by default.
+    page: bool = False
+
+
+class PagerDutySinkSettings(_Model):
+    #: Also trigger an alert on a refuted, aborted or unrestored run. Off by default.
+    trigger: bool = False
+
+
+class KomodorSinkSettings(_Model):
+    url: HttpsUrl
+
+
+class SinkSettings(_Model):
+    """Where ``tremor run`` sends results. Each sink is off unless its section is present."""
+
+    webhook: WebhookSinkSettings | None = None
+    incident_io: IncidentIoSinkSettings | None = None
+    pagerduty: PagerDutySinkSettings | None = None
+    komodor: KomodorSinkSettings | None = None
+
+
+class GitHubTrackerSettings(_Model):
+    repo: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$")
+
+
+class JiraTrackerSettings(_Model):
+    site: str
+    project: str = Field(max_length=255, pattern=r"^[A-Z][A-Z0-9_]+$")
+    issue_type: str = Field(default="Task", min_length=1, max_length=255)
+    #: JSON object of extra create fields, relative to the working directory.
+    fields_file: str | None = Field(default=None, min_length=1)
+
+    @field_validator("site")
+    @classmethod
+    def _site(cls, site: str) -> str:
+        try:
+            validate_sink_url(site)
+        except SinkError as exc:
+            raise ValueError(str(exc).replace("sink URL", "Jira site")) from exc
+        return site
+
+
+class TrackerSettings(_Model):
+    """Where ``tremor track``, ``status`` and ``verify`` look for items. At most one."""
+
+    github: GitHubTrackerSettings | None = None
+    jira: JiraTrackerSettings | None = None
+
+    @model_validator(mode="after")
+    def _one(self) -> TrackerSettings:
+        if self.github is not None and self.jira is not None:
+            raise ValueError("set one tracker, github or jira, not both")
+        return self
+
+
+_DNS_LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
+
+
+class LedgerSettings(_Model):
+    """Where the fault ledger lives in each target cluster."""
+
+    #: Namespace of the ledger ConfigMaps. Unset: the runner pod's namespace, else default.
+    namespace: str | None = None
+
+    @field_validator("namespace")
+    @classmethod
+    def _namespace(cls, value: str | None) -> str | None:
+        if value is not None and not _DNS_LABEL.fullmatch(value):
+            raise ValueError(f"ledger namespace {value!r} is not a valid namespace name")
+        return value
+
+
+class ApprovalSettings(_Model):
+    """Who may approve experiment files. An empty list means anyone, as before.
+
+    Names are matched without regard to case. The list limits who an approval
+    record may name; it does not prove who ran ``tremor approve``.
+    """
+
+    approvers: list[str] = Field(default_factory=list)
+
+    @field_validator("approvers")
+    @classmethod
+    def _names(cls, names: list[str]) -> list[str]:
+        seen: set[str] = set()
+        for name in names:
+            key = name.strip().lower()
+            if not key:
+                raise ValueError("approver names must not be empty")
+            if key in seen:
+                raise ValueError(f"approver {name!r} is listed twice")
+            seen.add(key)
+        return names
+
+    def allows(self, name: str) -> bool:
+        if not self.approvers:
+            return True
+        return name.strip().lower() in {a.strip().lower() for a in self.approvers}
+
+
 class ToolConfig(_Model):
     allowed_contexts: list[str] = Field(default_factory=list)
     protected_namespaces: list[str] = Field(default_factory=list)
@@ -139,6 +289,10 @@ class ToolConfig(_Model):
     control_plane_faults: ControlPlaneFaultConfig = Field(default_factory=ControlPlaneFaultConfig)
     chaosd: ChaosdConfig | None = None
     github_runs: GitHubRunSettings | None = None
+    sinks: SinkSettings = Field(default_factory=SinkSettings)
+    trackers: TrackerSettings = Field(default_factory=TrackerSettings)
+    approvals: ApprovalSettings = Field(default_factory=ApprovalSettings)
+    ledger: LedgerSettings = Field(default_factory=LedgerSettings)
 
     @field_validator("allowed_contexts")
     @classmethod
@@ -152,12 +306,33 @@ class ToolConfig(_Model):
         return PROTECTED_NAMESPACES | frozenset(self.protected_namespaces)
 
 
-def default_config_path() -> Path:
-    env = os.environ.get(CONFIG_ENV)
-    if env:
-        return Path(env)
-    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+def default_config_path(environ: Mapping[str, str] | None = None) -> Path:
+    env = os.environ if environ is None else environ
+    named = env.get(CONFIG_ENV)
+    if named:
+        return Path(named)
+    base = env.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
     return Path(base) / "tremor" / "config.yaml"
+
+
+def _on_read_only_mount(path: Path) -> bool:
+    try:
+        return bool(os.statvfs(path).f_flag & os.ST_RDONLY)
+    except (OSError, AttributeError):
+        return False
+
+
+def writable_by_others(path: Path) -> bool:
+    """True if users other than the owner could change the file.
+
+    A file on a read-only mount (a ConfigMap or Secret volume) cannot be changed
+    in place whatever its mode says, so it is not counted.
+    """
+    if os.name != "posix":
+        return False
+    if not path.stat().st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        return False
+    return not _on_read_only_mount(path)
 
 
 def load_tool_config(path: Path | str | None = None) -> ToolConfig:
@@ -165,12 +340,10 @@ def load_tool_config(path: Path | str | None = None) -> ToolConfig:
     p = Path(path) if path is not None else default_config_path()
     if not p.exists():
         return ToolConfig()
-    if os.name == "posix":
-        mode = p.stat().st_mode
-        if mode & (stat.S_IWGRP | stat.S_IWOTH):
-            raise ToolConfigError(
-                f"{p} is writable by other users; run chmod go-w {p} before Tremor will use it"
-            )
+    if writable_by_others(p):
+        raise ToolConfigError(
+            f"{p} is writable by other users; run chmod go-w {p} before Tremor will use it"
+        )
     try:
         data = yaml.safe_load(p.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:

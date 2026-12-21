@@ -347,6 +347,51 @@
       "title": "Injection",
       "type": "object"
     },
+    "LedgerNote": {
+      "description": "What happened to this run's fault ledger entry.",
+      "properties": {
+        "location": {
+          "title": "Location",
+          "type": "string",
+          "x-tremor-sensitivity": "conditional"
+        },
+        "entry": {
+          "title": "Entry",
+          "type": "string",
+          "x-tremor-sensitivity": "public"
+        },
+        "state": {
+          "enum": [
+            "closed",
+            "open",
+            "not-written"
+          ],
+          "title": "State",
+          "type": "string",
+          "x-tremor-sensitivity": "public"
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Detail",
+          "x-tremor-sensitivity": "internal"
+        }
+      },
+      "required": [
+        "location",
+        "entry",
+        "state"
+      ],
+      "title": "LedgerNote",
+      "type": "object"
+    },
     "LifecycleState": {
       "enum": [
         "draft",
@@ -957,6 +1002,19 @@
       "type": "string",
       "x-tremor-sensitivity": "public"
     },
+    "runId": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Runid",
+      "x-tremor-sensitivity": "public"
+    },
     "experiment": {
       "$ref": "#/$defs/Experiment",
       "x-tremor-sensitivity": "public"
@@ -1182,6 +1240,18 @@
       "anyOf": [
         {
           "$ref": "#/$defs/LifecycleState"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "x-tremor-sensitivity": "public"
+    },
+    "ledger": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LedgerNote"
         },
         {
           "type": "null"

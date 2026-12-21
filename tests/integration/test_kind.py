@@ -13,8 +13,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from tremor import cli
+
+from . import ledger_helpers as lh
 
 pytestmark = [
     pytest.mark.kind,
@@ -60,3 +63,22 @@ def test_failed_probe_aborts_and_restores(tmp_path: Path) -> None:
     assert data["restore"]["ok"] is True
     assert len(data["after"]["ready"]) == len(data["before"]["ready"]) == 1
     assert code == 0
+
+
+def test_recover_after_sigkill_mid_pod_delete(tmp_path: Path) -> None:
+    """Kill Tremor outright during the hold. recover closes the entry: nothing to undo."""
+    lh.assert_clean("kind-tremor")
+    data = yaml.safe_load((EXAMPLES / "demo-pod-delete.tremor.yaml").read_text(encoding="utf-8"))
+    data["duration"] = "120s"
+    exp = tmp_path / "long.tremor.yaml"
+    exp.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    lh.kill_mid_fault(exp, "kind-tremor", tmp_path / "reports", lambda: lh.entries("kind-tremor"))
+    (open_entry,) = lh.entries("kind-tremor")
+    assert open_entry.entry.fault_type == "pod-delete"
+
+    result = lh.recover("kind-tremor")
+    (report,) = result["results"]
+    assert report["decision"] == "recovered"
+    assert report["outcomes"] == []
+    lh.assert_clean("kind-tremor")

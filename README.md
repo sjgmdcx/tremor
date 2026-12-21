@@ -124,7 +124,41 @@ A push run follows these steps:
 
 The verdict is `held` only if the run completed, no probe failed during the fault more often than its `toleratedFailures` (default 0), restore succeeded and the final probes passed. An abort, a probe that fails during the fault beyond its tolerance, a failed final probe or a failed restore is `refuted`. A probe that blips while the fault is active therefore refutes the hypothesis unless you say how many blips are acceptable. Set `toleratedFailures` on the probe to allow some, as `examples/kind/demo-pod-delete.tremor.yaml` does. Not steady, an engine error, an operator interrupt or a dry run is `inconclusive`. `tremor run` exits 0 when the verdict is `held`; with `--expect aborted` it exits 0 when the run aborted and restore succeeded, which suits a CI gate for abort paths.
 
-Ctrl-C and SIGTERM take the same path: the run aborts, the fault is halted, the blast radius is restored and the report is written. SIGTERM is what Kubernetes sends to stop a Job. A second signal during halt or restore is ignored so cleanup always finishes. SIGKILL cannot be caught, so a run killed that way needs a manual restore.
+Ctrl-C and SIGTERM take the same path: the run aborts, the fault is halted, the blast radius is restored and the report is written. SIGTERM is what Kubernetes sends to stop a Job. A second signal during halt or restore is ignored so cleanup always finishes. SIGKILL cannot be caught, so Tremor writes a ledger entry in the cluster before it injects anything. A run killed outright (SIGKILL, an OOM kill, a lost node or a deleted pod) is undone by `tremor recover`. See [Fault ledger and recovery](#fault-ledger-and-recovery).
+
+## Fault ledger and recovery
+
+Restore on abort, Ctrl-C and SIGTERM happens inside the Tremor process. If that process dies outright, nothing inside it can undo the fault. In a cluster that is routine: a pod is evicted, killed for memory or lost with its node. The fault ledger keeps a record outside the process so another process can finish the job.
+
+**What is written, and when.** Before a real injection, `tremor run` writes one ConfigMap named `tremor-fault-<run id>` with the run, the experiment, the fault and when it should be over. Before each change, the engine adds the step that undoes it, with everything needed to undo it without the experiment file. While the fault is open the run renews a heartbeat on the ConfigMap every 10 seconds. After a successful restore the ConfigMap is deleted. If restore fails, it stays open. If the entry cannot be written, nothing is injected. A dry run writes nothing.
+
+**Where it lives.** In the target cluster, in the namespace given by `--ledger-namespace`, else `$TREMOR_LEDGER_NAMESPACE`, else `ledger.namespace` in the [tool config](#tool-config), else the runner pod's own namespace, else `default`. `tremor recover` still runs if the tool config is invalid, and falls back to the other rules. It is not on the runner's disk, which goes with the pod, and not on a node, which can be the thing that failed. ConfigMaps need no CRD, any later runner or a person with `kubectl` can read them, and the runner needs one namespaced rule: `get`, `list`, `create`, `patch` and `delete` on `configmaps`. Writes check `resourceVersion`, so two recoveries never act on the same entry at once.
+
+**Refusing to stack faults.** `tremor run` refuses to start while the ledger holds an orphaned entry, and names it. It also refuses if it cannot read the ledger.
+
+**Recovering.** `tremor recover` finds entries whose heartbeat is older than `--stale-seconds` (default 90) or whose fault should long since have ended, and undoes their steps in reverse order. Each step is idempotent and safe if the change never happened, so running it twice, or after the run did restore, changes nothing. A live run is left alone unless you name it with `--run-id` and pass `--force`. Recovered entries are kept as evidence that a run died, until `tremor recover --prune`. Other options: `--list`, `--dry-run`, `--json`, `--by`. It exits 1 if any step failed and prints the command to run by hand.
+
+```sh
+tremor recover --context kind-tremor --dry-run
+tremor recover --context kind-tremor
+```
+
+| Fault | What recover does |
+|---|---|
+| `pod-delete`, native engine | Nothing to undo. The owning controller replaces the pods. The entry is closed |
+| `pod-delete`, Chaos Mesh | Deletes the `PodChaos` object |
+| `node-cordon`, `node-drain` | Uncordons the node, but only if it still carries this run's `tremor/run-id` annotation. Evicted pods are not moved back |
+| `node-stop` (AWS) | Starts the instance if it is stopped. Needs AWS credentials where recover runs |
+| `host-stress` (chaosd) | Recovers the chaosd attack. Needs the `chaosd` section of the tool config |
+| `control-plane-stop` (kind) | Moves the parked manifest back. Needs docker on the host that runs kind. The backstop timer still runs as well |
+
+What it does not do yet:
+
+- **Nothing runs `tremor recover` for you.** The planned in-cluster runner will call it on start-up, and the Helm chart can add a CronJob. Until then, run it by hand or from CI after a run that did not finish.
+- **It does not wait for pods.** It undoes the changes and reports. It does not judge whether the blast radius recovered, because it has no experiment file.
+- **Clocks.** Staleness compares the heartbeat with the clock of the machine running recover. A clock more than `--stale-seconds` ahead could treat a live run as orphaned.
+- **Verification.** CI kills `tremor run` with SIGKILL mid-fault and then runs `tremor recover` for native pod delete, Chaos Mesh pod kill, cordon, drain and the kind control-plane stop. VM start and chaosd recovery are tested against fakes only, like the faults themselves. The process is killed, not a runner pod, because there is no in-cluster runner yet.
+- **A lost cluster or a lost ledger.** If the cluster's API is gone, the ledger is gone with it. Deleting a ledger ConfigMap by hand removes the only record outside the run report.
 
 ## Run record
 
@@ -133,6 +167,8 @@ Ctrl-C and SIGTERM take the same path: the run aborts, the fault is halted, the 
 - `context`: the kubeconfig context passed with `--context`, or null for the current context.
 - `expect`: the `--expect` value (`held` or `aborted`) the run was judged against.
 - `startedBy`: who or what started the run, from `--started-by` or `$TREMOR_STARTED_BY`. Null when neither is set. Tremor never fills it in from the operating system.
+- `runId`: names the run in the fault ledger and in markers Tremor leaves on what it changes, such as the `tremor/run-id` annotation on a cordoned node.
+- `ledger`: the fault ledger entry and its state. `closed` after a full restore, `open` if `tremor recover` has work left, `not-written` if the entry could not be written and so nothing was injected.
 
 Probe failures are data, not crashes: timeouts, refused connections, wrong status codes, empty or multi-series Prometheus results and NaN all count as a failed check with the reason recorded. Kubernetes API calls have a 10 second request timeout, and restore keeps polling through transient API errors.
 
@@ -513,14 +549,14 @@ If an undo still fails, for example because the API server, the cloud API or cha
 
 What this cannot guarantee:
 
-- **SIGKILL or a lost machine.** If the Tremor process is killed outright, nothing undoes the fault. Cordoned nodes carry a `tremor/cordoned-by` annotation so you can find them with `kubectl get nodes -o yaml`. Stopped VMs and chaosd attacks carry no such marker outside the run record. chaosd's own `duration` only applies to scheduled attacks, so it is not a backstop.
+- **SIGKILL or a lost machine.** If the Tremor process is killed outright, nothing in it undoes the fault. Each undo step is in the [fault ledger](#fault-ledger-and-recovery) before the change is made, so `tremor recover` uncordons the node, starts the VM or recovers the chaosd attack. Cordoned nodes also carry `tremor/cordoned-by` and `tremor/run-id` annotations. chaosd's own `duration` only applies to scheduled attacks, so it is not a backstop.
 - **Pods evicted by a drain** are only rescheduled if a controller owns them and there is room elsewhere.
 - **Stopping an EC2 instance** loses anything on instance store volumes. EBS volumes are kept.
 - **Out-of-cluster runner detection** compares names and addresses. A runner behind NAT on a node, or with an unusual hostname, may not be recognised.
 
 ### Verification status
 
-- Cordon and drain run end to end on a two-worker kind cluster in CI, including the allowlist refusal, the last-ready-node refusal and the control-plane refusal.
+- Cordon and drain run end to end on a two-worker kind cluster in CI, including the allowlist refusal, the last-ready-node refusal, the control-plane refusal and `tremor recover` after Tremor is killed with SIGKILL mid-fault.
 - `node-stop` follows the EC2 `DescribeInstances`, `StopInstances` and `StartInstances` APIs and the `aws:///<zone>/<instance-id>` providerID format. It has only been run against a fake EC2 client. GCP and Azure have no adapter yet.
 - `host-stress` follows the chaosd HTTP API as written in the chaosd source (`POST /api/attack/stress`, `DELETE /api/attack/{uid}`, a caller-supplied `uid`) and Chaos Mesh's documented HTTPS setup (port 31768, certificates issued for `chaosd.chaos-mesh.org`). The API paths and the `uid` field were read from the source, not from published API docs. It has only been run against a fake chaosd.
 
@@ -574,17 +610,18 @@ Each one is checked before anything changes, on dry runs too. A refusal changes 
 - **Backstop.** Before moving the manifest, Tremor starts a timer inside the node container that moves it back after `duration + restore.timeoutSeconds + 30` seconds. It is a dead man's switch: if Tremor is killed outright, the component still comes back. CI checks this by killing Tremor with SIGKILL mid-fault. If the timer cannot be started, nothing is stopped.
 - **Report written first.** Before the fault starts, `tremor run` writes `report.json` and `report.md` with status `in-progress` and the manual undo command, such as `docker exec tremor-control-plane mv /etc/kubernetes/tremor-parked/kube-scheduler.<run>.yaml /etc/kubernetes/manifests/kube-scheduler.yaml`. The final record replaces it in the same directory. A record still `in-progress` means the run stopped before it could finish. If it cannot be written, nothing is injected. `tremor findings` ignores in-progress records.
 - **Failed restore.** If docker stays unreachable, restore is marked failed and the same command is printed and listed under `restore.manualActions`.
+- **Fault ledger.** The move back is also recorded in the [fault ledger](#fault-ledger-and-recovery) before the manifest moves, so `tremor recover`, run on the host that runs kind, puts it back without waiting for the backstop. CI checks this too.
 
 What this cannot guarantee: if the host running kind restarts mid-fault, the backstop timer is lost with the container's processes. The parked manifest stays on the node and the next run refuses to start until it is moved back.
 
 ### Verification status
 
-- Both components are stopped and restored end to end on kind 1.35, 1.36 and 1.37 in CI, along with the opt-in refusal and the SIGKILL backstop.
+- Both components are stopped and restored end to end on kind 1.35, 1.36 and 1.37 in CI, along with the opt-in refusal, the SIGKILL backstop and `tremor recover` after a SIGKILL.
 - The refusals for managed control planes, non-kind clusters, podman, several control planes, a mismatched container and in-cluster runners are tested against fakes only. **Not verified against EKS, GKE or AKS.**
 
 ## Tool config
 
-Tremor's own config is separate from experiment files. It belongs to whoever operates Tremor, not to whoever writes experiments. It lives at `$TREMOR_CONFIG` or `~/.config/tremor/config.yaml`. A missing file means nothing is allowed.
+Tremor's own config is separate from experiment files. It belongs to whoever operates Tremor, not to whoever writes experiments, and it holds every organisation setting. It lives at `$TREMOR_CONFIG` or `~/.config/tremor/config.yaml`. A missing file means nothing is allowed. A fork keeps it at `config/tremor.yaml`, copied from [`config/tremor.example.yaml`](config/tremor.example.yaml), and mounts it from a ConfigMap in a cluster. The [fork guide](docs/fork-guide.md) explains the layout and how to merge upstream without conflicts, and the [upgrade notes](docs/upgrade-notes.md) list what changed.
 
 ```yaml
 allowedContexts: [kind-tremor-nodes]   # exact names; node faults, control-plane faults, MCP run tool
@@ -603,9 +640,24 @@ chaosd:                                # host-stress only
 githubRuns:                            # GitHub-hosted runs from tremor mcp, off unless set
   repo: acme/chaos
   gate: label
+sinks:                                 # used by every tremor run unless a flag overrides them
+  webhook: {url: https://hooks.example.com/tremor, format: json}
+  komodor: {url: https://api.komodor.com/mgmt/v1/events}
+trackers:                              # default for track, status and verify; github or jira
+  github: {repo: acme/reliability}
+approvals:
+  approvers: [alice, bob]              # who tremor approve --by may name; empty means anyone
+ledger:
+  namespace: tremor-system             # fault ledger ConfigMaps; unset: runner pod's namespace, else default
 ```
 
-Unknown keys and wildcards are rejected. Tremor refuses a config file that other users can write to, because anyone who can edit it can widen the allowlist. Keep it outside any path an agent can write to.
+Unknown keys and wildcards are rejected. Credentials never go in this file: each sink and tracker reads its credential from the same environment variable as its flag, so a `token:` key is an error. Tremor refuses a config file that other users can write to, because anyone who can edit it can widen the allowlist, unless it sits on a read-only mount such as a ConfigMap volume. Keep it outside any path an agent can write to.
+
+`tremor config check` validates the file offline. It reports every problem with its key, lists the credential variables the file needs and whether each is set (never the values), and exits 1 on an error. `--strict` also fails on warnings such as an unset variable, for checking the config where Tremor runs. `--json` prints the result for a pipeline.
+
+```sh
+uv run tremor config check config/tremor.yaml
+```
 
 To try node faults on kind:
 

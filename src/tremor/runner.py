@@ -22,11 +22,13 @@ from __future__ import annotations
 
 import signal
 import time
+import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from enum import Enum
 from types import FrameType
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
@@ -37,9 +39,12 @@ from tremor.engines.base import (
     EngineError,
     Injection,
     PlansRestore,
+    RecordsUndo,
     RestoreResult,
     TargetSnapshot,
+    UndoAction,
 )
+from tremor.ledger import Ledger, OpenFault, entry_name
 from tremor.lifecycle import LifecycleState
 from tremor.platforms import PlatformDelivery
 from tremor.probes import ProbeEvaluator, ProbeOutcome, Prober
@@ -81,6 +86,20 @@ class ProbeResult(BaseModel):
     elapsed_seconds: float = level(PUBLIC)
 
 
+class LedgerNote(BaseModel):
+    """What happened to this run's fault ledger entry."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    #: Where the entry lives, such as ``ConfigMaps in namespace default``.
+    location: str = level(CONDITIONAL)
+    entry: str = level(PUBLIC)
+    #: ``closed`` after a full restore, ``open`` if ``tremor recover`` has work left,
+    #: ``not-written`` if the entry could not be written (and so nothing was injected).
+    state: Literal["closed", "open", "not-written"] = level(PUBLIC)
+    detail: str | None = level(INTERNAL, default=None)
+
+
 #: Version of the ``report.json`` layout. Bump it on any incompatible change.
 RUN_RECORD_SCHEMA_VERSION = 1
 
@@ -90,6 +109,8 @@ class RunResult(BaseModel):
 
     schema_version: int = level(PUBLIC, default=RUN_RECORD_SCHEMA_VERSION)
     tremor_version: str = level(PUBLIC)
+    #: Names this run in the fault ledger and in markers left on changed objects.
+    run_id: str | None = level(PUBLIC, default=None)
     experiment: Experiment = level(PUBLIC)
     engine: str = level(PUBLIC)
     context: str | None = level(CONDITIONAL, default=None)
@@ -116,6 +137,7 @@ class RunResult(BaseModel):
     blast_radius_enforced: bool = level(PUBLIC, default=True)
     #: The experiment file's contract state after this run; see :mod:`tremor.lifecycle`.
     lifecycle_state: LifecycleState | None = level(PUBLIC, default=None)
+    ledger: LedgerNote | None = level(PUBLIC, default=None)
 
 
 class _Aborted(Exception):
@@ -304,6 +326,42 @@ def _symptoms(
 EXTERNAL_ENGINE = "external"
 
 
+def _recorder(open_fault: OpenFault) -> Callable[[UndoAction], None]:
+    """Record an undo step, turning any failure into an EngineError for the engine."""
+
+    def record(action: UndoAction) -> None:
+        try:
+            open_fault.record(action)
+        except Exception as exc:
+            raise EngineError(
+                f"could not record {action.label!r} in the fault ledger, so it was not done: {exc}"
+            ) from exc
+
+    return record
+
+
+def _settle(
+    open_fault: OpenFault, note: LedgerNote, restore: RestoreResult | None, *, injected: bool
+) -> LedgerNote:
+    """Close the entry after a full restore, or if nothing was injected.
+
+    Otherwise leave it open for ``tremor recover``.
+    """
+    try:
+        if not injected or (restore is not None and restore.ok):
+            open_fault.close()
+            return note.model_copy(update={"state": "closed"})
+        detail = restore.detail if restore is not None else "restore did not run"
+        open_fault.leave_open(detail)
+        return note.model_copy(
+            update={"state": "open", "detail": f"left open for tremor recover: {detail}"}
+        )
+    except Exception as exc:
+        return note.model_copy(
+            update={"state": "open", "detail": f"could not update the ledger entry: {exc}"}
+        )
+
+
 def run_experiment(
     experiment: Experiment,
     engine: Engine | None,
@@ -318,6 +376,8 @@ def run_experiment(
     file_hash: str | None = None,
     approved_by: str | None = None,
     checkpoint: Callable[[RunResult], None] | None = None,
+    ledger: Ledger | None = None,
+    run_id: str | None = None,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> RunResult:
@@ -326,13 +386,20 @@ def run_experiment(
     ``checkpoint``, if given, is called with an ``in-progress`` record just before a
     real injection, carrying the engine's manual undo steps when it offers them. If
     the checkpoint raises, nothing is injected and the run fails.
+
+    ``ledger``, if given, gets an entry just before a real injection, and the engine
+    records each undo step in it before making the change. The entry is deleted
+    after a successful restore and left open otherwise, for ``tremor recover``. If
+    the entry cannot be written, nothing is injected and the run fails.
     """
     global _cleanup_active
     started = datetime.now(timezone.utc)
+    run_id = run_id or uuid.uuid4().hex[:12]
 
     def _provisional(manual: list[str]) -> RunResult:
         return RunResult(
             tremor_version=__version__,
+            run_id=run_id,
             experiment=experiment,
             engine=engine.name if engine is not None else EXTERNAL_ENGINE,
             context=context,
@@ -340,6 +407,9 @@ def run_experiment(
             started_by=started_by,
             file_hash=file_hash,
             approved_by=approved_by,
+            ledger=None
+            if ledger is None
+            else LedgerNote(location=ledger.store.location, entry=entry_name(run_id), state="open"),
             status=RunStatus.IN_PROGRESS,
             verdict=Verdict.INCONCLUSIVE,
             dry_run=False,
@@ -378,6 +448,9 @@ def run_experiment(
     final_ok = False
     interrupted = False
     tripped = False
+    open_fault: OpenFault | None = None
+    ledger_note: LedgerNote | None = None
+    bound = False
 
     try:
         if engine is not None and not observe:
@@ -397,6 +470,29 @@ def run_experiment(
         else:
             if engine is None:
                 raise RuntimeError("engine is required for a push run")
+            if ledger is not None and not dry_run:
+                try:
+                    open_fault = ledger.open(
+                        run_id=run_id, experiment=experiment, engine=engine.name, context=context
+                    )
+                except Exception as exc:
+                    ledger_note = LedgerNote(
+                        location=ledger.store.location,
+                        entry=entry_name(run_id),
+                        state="not-written",
+                        detail=str(exc),
+                    )
+                    raise EngineError(
+                        f"could not write the fault ledger entry ({ledger.store.location}), "
+                        f"so nothing was injected: {exc}"
+                    ) from exc
+                ledger_note = LedgerNote(
+                    location=open_fault.location, entry=open_fault.entry_name, state="open"
+                )
+                if isinstance(engine, RecordsUndo):
+                    engine.set_undo_recorder(_recorder(open_fault), run_id)
+                    bound = True
+                open_fault.start_heartbeat()
             if checkpoint is not None and not dry_run:
                 manual = (
                     engine.planned_restore(experiment) if isinstance(engine, PlansRestore) else []
@@ -450,15 +546,23 @@ def run_experiment(
             if engine is None:
                 raise RuntimeError("engine is required to restore")
             restore = engine.restore(experiment, before)
+        if open_fault is not None and ledger_note is not None:
+            ledger_note = _settle(open_fault, ledger_note, restore, injected=injected)
         if (injected or observe) and not interrupted:
             final_ok = session.check_all("after")
 
         after = _safe_snapshot(engine, experiment) if engine is not None else None
     finally:
         _cleanup_active = False
+        if open_fault is not None:
+            open_fault.stop_heartbeat()
+        if bound and isinstance(engine, RecordsUndo):
+            engine.set_undo_recorder(None, run_id)
 
     return RunResult(
         tremor_version=__version__,
+        run_id=run_id,
+        ledger=ledger_note,
         experiment=experiment,
         engine=engine.name if engine is not None else EXTERNAL_ENGINE,
         context=context,

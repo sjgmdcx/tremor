@@ -13,9 +13,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from kubernetes import client, config
 
 from tremor import cli
+
+from . import ledger_helpers as lh
 
 pytestmark = [
     pytest.mark.chaos_mesh,
@@ -75,3 +78,29 @@ def test_dry_run_through_chaos_mesh_creates_nothing(tmp_path: Path) -> None:
     assert data["dryRun"] is True
     assert data["injection"]["dryRun"] is True
     assert _podchaos_left() == []
+
+
+def test_recover_deletes_podchaos_after_sigkill(tmp_path: Path) -> None:
+    """Kill Tremor outright once the PodChaos exists. recover deletes it."""
+    lh.assert_clean(CONTEXT)
+    data = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
+    data["duration"] = "120s"
+    exp = tmp_path / "long.tremor.yaml"
+    exp.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    lh.kill_mid_fault(exp, CONTEXT, tmp_path / "reports", _podchaos_left, "--engine", "chaos-mesh")
+    (left,) = _podchaos_left()
+    (open_entry,) = lh.entries(CONTEXT)
+    (action,) = open_entry.entry.actions
+    assert action.kind == "delete-chaos-object"
+    assert action.params["name"] == left
+
+    result = lh.recover(CONTEXT)
+    (report,) = result["results"]
+    assert report["decision"] == "recovered"
+    assert report["outcomes"][0]["result"] == "undone"
+    lh.wait(lambda: _podchaos_left() == [], 60, "the PodChaos to go")
+
+    again = lh.recover(CONTEXT)
+    assert again["results"] == []
+    lh.assert_clean(CONTEXT)
