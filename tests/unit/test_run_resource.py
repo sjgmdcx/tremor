@@ -222,3 +222,82 @@ def test_refuted_run_still_reports_a_verdict(
     assert code == 1
     assert summary["verdict"] in {"refuted", "inconclusive"}
     assert "refused" not in summary
+
+
+# --- report handoff ---------------------------------------------------------------------
+
+
+@pytest.fixture
+def volume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    config = tmp_path / "config.yaml"
+    config.write_text("reports:\n  volume: {claim: tremor-reports}\n", encoding="utf-8")
+    config.chmod(0o600)
+    monkeypatch.setenv("TREMOR_CONFIG", str(config))
+    root = tmp_path / "volume"
+    root.mkdir()
+    monkeypatch.setattr(run_resource, "VOLUME_DIR", str(root))
+    return root
+
+
+def test_full_report_outlives_the_pod(
+    cluster: FakeCluster, engine: dict[str, Any], tmp_path: Path, volume: Path
+) -> None:
+    code, summary = _run(tmp_path)
+    assert code == 0
+    (stored,) = volume.glob("demo-survives-pod-loss/*/report.json")
+    assert stored.read_bytes() == Path(summary["reportJson"]).read_bytes()
+    assert (stored.parent / "report.md").is_file()
+    assert summary["reports"] == [
+        {
+            "store": "volume",
+            "delivered": True,
+            "location": f"pvc/tremor-reports/demo-survives-pod-loss/{stored.parent.name}",
+        }
+    ]
+
+
+def test_run_with_nowhere_to_put_its_report_is_refused_before_the_fault(
+    cluster: FakeCluster, engine: dict[str, Any], tmp_path: Path, volume: Path
+) -> None:
+    volume.rmdir()
+    _refused(tmp_path, engine, "not mounted")
+    assert cluster.leases.objects == {}
+
+
+def test_failed_handoff_keeps_the_verdict_and_says_so(
+    cluster: FakeCluster,
+    engine: dict[str, Any],
+    tmp_path: Path,
+    volume: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def put(self: object, report: object) -> str:
+        # The outcome is already on record, in case the pod dies during the hand-off.
+        early = json.loads((tmp_path / "termination-log").read_text(encoding="utf-8"))
+        assert early["verdict"] == "held"
+        raise OSError("volume went away")
+
+    monkeypatch.setattr("tremor.handoff.VolumeStore.put", put)
+    code, summary = _run(tmp_path)
+    assert code == 0
+    assert summary["verdict"] == "held"
+    assert summary["reports"] == [
+        {"store": "volume", "delivered": False, "error": "volume went away"}
+    ]
+
+
+def test_report_location_survives_a_shortened_termination_message(tmp_path: Path) -> None:
+    log = tmp_path / "log"
+    reports = [{"store": "volume", "delivered": True, "location": "pvc/r/demo/run"}]
+    run_resource._write_termination(
+        log, {"verdict": "held", "status": "completed", "error": "x" * 5000, "reports": reports}
+    )
+    assert json.loads(log.read_text(encoding="utf-8"))["reports"] == reports
+    assert len(log.read_bytes()) <= 4096
+
+
+def test_no_store_means_no_reports_field(
+    cluster: FakeCluster, engine: dict[str, Any], tmp_path: Path
+) -> None:
+    _, summary = _run(tmp_path)
+    assert "reports" not in summary
