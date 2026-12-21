@@ -489,6 +489,21 @@ def test_run_jobs_are_pinned_to_the_charts_image_and_command(tmp_path: Path) -> 
     assert "tremor-job" in text
 
 
+def test_the_job_guard_allows_only_the_configured_reports_claim(tmp_path: Path) -> None:
+    tool_config = "reports:\n  volume:\n    claim: acme-reports\n"
+    docs = render(tmp_path, {"config": {"toolConfig": tool_config}})
+    text = _expressions(_policy(docs, "job-guard"))
+    assert "v.persistentVolumeClaim.claimName == 'acme-reports'" in text
+
+
+def test_the_job_guard_allows_no_claim_when_reports_have_no_volume(tmp_path: Path) -> None:
+    tool_config = "reports:\n  bucket:\n    name: acme-chaos\n    region: eu-west-1\n"
+    for values in ({}, {"config": {"toolConfig": tool_config}}):
+        assert "persistentVolumeClaim" not in _expressions(
+            _policy(render(tmp_path, values), "job-guard")
+        )
+
+
 def test_the_job_guard_follows_a_job_image_in_the_tool_config(tmp_path: Path) -> None:
     config = "runner: {jobImage: 'registry.example/other@sha256:abc'}"
     docs = render(tmp_path, {"config": {"toolConfig": config}})

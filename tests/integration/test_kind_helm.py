@@ -366,9 +366,13 @@ def _create_job(body: dict[str, Any]) -> str:
 
 
 SCRATCH = {"name": "tmp", "emptyDir": {}}
+REPORTS = {"name": "reports", "persistentVolumeClaim": {"claimName": "tremor-reports"}}
 
 
 def test_the_runner_can_create_the_job_it_builds() -> None:
+    """With the reports volume the values configure, as the controller adds it."""
+    volumes = _run_job()["spec"]["template"]["spec"]["volumes"]
+    assert REPORTS in volumes
     assert "created" in _create_job(_run_job())
 
 
@@ -381,11 +385,21 @@ def test_the_runner_can_create_the_job_it_builds() -> None:
         ({"container": {"args": []}}, "runs tremor run-resource"),
         ({"serviceAccountName": "default"}, "Job service account"),
         (
-            {"volumes": [{"name": "config", "secret": {"secretName": "other"}}, SCRATCH]},
+            {"volumes": [{"name": "config", "secret": {"secretName": "other"}}, SCRATCH, REPORTS]},
             "mounts only the tool config",
         ),
         (
-            {"volumes": [{"name": "config", "configMap": {"name": "forged"}}, SCRATCH]},
+            {"volumes": [{"name": "config", "configMap": {"name": "forged"}}, SCRATCH, REPORTS]},
+            "mounts only the tool config",
+        ),
+        (
+            {
+                "volumes": [
+                    {"name": "config", "configMap": {"name": "tremor-config"}},
+                    SCRATCH,
+                    {"name": "reports", "persistentVolumeClaim": {"claimName": "someone-elses"}},
+                ]
+            },
             "mounts only the tool config",
         ),
         (
