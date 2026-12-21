@@ -211,3 +211,10 @@ def test_cli_json_never_prints_credential_values(
     assert doc["path"] == str(path)
     webhook = next(e for e in doc["env"] if e["name"] == SINK_SECRET_ENV)
     assert webhook == {"name": SINK_SECRET_ENV, "section": "sinks.webhook", "present": True}
+
+
+def test_shipped_example_config_is_valid() -> None:
+    example = Path(__file__).resolve().parents[2] / "config" / "tremor.example.yaml"
+    report = check_config(example, environ={})
+    assert report.errors == []
+    assert report.config is not None
