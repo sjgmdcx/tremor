@@ -2,6 +2,12 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## AWS FIS events
+
+**Fixed**
+
+- `tremor fis` reads the experiment's state from `detail.new-state`, the field AWS documents. It used to read `detail.state`, so it ignored every event in the documented shape and never started an observe run. If you reshaped events to work around that, for example with an EventBridge input transformer, pass them through unchanged now.
+
 ## Cluster guard rails and kill switch
 
 **Do this when you upgrade the chart**

@@ -6,7 +6,7 @@ If that run is refuted and stop_on_refute is set, the handler calls FIS
 StopExperiment. Tremor never injects faults for FIS and never restores them.
 
 Field names follow the FIS EventBridge event as documented by AWS. They are
-not verified against a live account from this repository's CI.
+not verified against a live account; tests/live/test_fis.py does that, opt-in.
 """
 
 from __future__ import annotations

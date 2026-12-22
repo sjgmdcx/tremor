@@ -1,7 +1,8 @@
 """Real chaosd faults on a kind worker: containerd outages and host stress.
 
 Opt-in: set TREMOR_KIND_RUNTIME=1 and TREMOR_CHAOSD_BIN to a statically linked
-chaosd with stress-ng and memStress in the same directory, after `make kind-nodes-up` and `make nodes-demo-up` (see README). The kind
+chaosd with stress-ng and memStress in the same directory, after `make kind-nodes-up`
+and `make nodes-demo-up` (see README). `make e2e-runtime` fetches all three. The kind
 worker runs systemd and containerd, so the unit that is stopped, the timer that
 brings it back and chaosd's HTTPS API are all the real ones. CRI-O is not covered.
 Never point this at a cluster you do not own.
