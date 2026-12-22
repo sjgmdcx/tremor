@@ -46,6 +46,7 @@ def static(tmp_path: Path) -> Path:
     (root / "assets").mkdir(parents=True)
     (root / "index.html").write_text('<meta name="csp-nonce" content="__CSP_NONCE__">')
     (root / "assets" / "index-abc12345.js").write_text("console.log(1)")
+    (root / "assets" / "licenses.md").write_text("# Licences")
     return root
 
 
