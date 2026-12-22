@@ -139,7 +139,7 @@ def test_tremor_accounts_cannot_change_the_tool_config() -> None:
 
 DEMO = "tremor-demo"
 UNLABELLED = "tremor-unlabelled"
-CHAOS_KINDS = ("PodChaos", "NetworkChaos")
+CHAOS_KINDS = ("PodChaos", "NetworkChaos", "StressChaos")
 
 
 def _chaos_crd(kind: str) -> dict[str, Any]:
@@ -203,7 +203,7 @@ def widened() -> Iterator[str]:
                 {"apiGroups": [""], "resources": ["pods/eviction"], "verbs": ["create"]},
                 {
                     "apiGroups": ["chaos-mesh.org"],
-                    "resources": ["podchaos", "networkchaos"],
+                    "resources": ["podchaos", "networkchaos", "stresschaos"],
                     "verbs": ["get", "create", "delete"],
                 },
             ],
@@ -278,6 +278,12 @@ def _network_chaos(namespace: str, **target: Any) -> str:
     return _create_chaos("NetworkChaos", namespace, spec)
 
 
+def _stress_chaos(namespace: str, *selects: str) -> str:
+    stressors = {"cpu": {"workers": 1, "load": 50}}
+    spec = {"stressors": stressors, "containerNames": ["web"], **_pods(*selects)}
+    return _create_chaos("StressChaos", namespace, spec)
+
+
 def _create_chaos(kind: str, namespace: str, spec: dict[str, Any]) -> str:
     body = {
         "apiVersion": "chaos-mesh.org/v1alpha1",
@@ -333,6 +339,15 @@ def test_a_chaos_mesh_object_cannot_reach_another_namespace(
 ) -> None:
     for selects in ([UNLABELLED], [DEMO, UNLABELLED], []):
         assert "its own namespace only" in _pod_chaos(DEMO, *selects)
+
+
+def test_pod_stress_is_held_to_its_own_labelled_namespace(
+    widened: str, demo_labelled: None
+) -> None:
+    assert "created" in _stress_chaos(DEMO, DEMO)
+    assert "is not labelled" in _stress_chaos(UNLABELLED, UNLABELLED)
+    for selects in ([UNLABELLED], [DEMO, UNLABELLED], []):
+        assert "its own namespace only" in _stress_chaos(DEMO, *selects)
 
 
 def test_a_network_fault_cannot_reach_another_namespace_through_its_peer(
