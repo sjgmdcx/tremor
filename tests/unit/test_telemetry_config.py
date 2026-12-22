@@ -102,3 +102,12 @@ def test_the_runner_serves_metrics_only_when_configured() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_the_example_config_documents_a_valid_telemetry_section() -> None:
+    text = (Path(__file__).parents[2] / "config" / "tremor.example.yaml").read_text("utf-8")
+    block = text[text.index("telemetry:") :].split("\n\n", 1)[0].splitlines()
+    uncommented = "\n".join(line.removeprefix("#") for line in block)
+    telemetry = ToolConfig.model_validate(yaml.safe_load(uncommented)).telemetry
+    assert telemetry.metrics is not None
+    assert telemetry.otlp is not None
