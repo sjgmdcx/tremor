@@ -25,12 +25,12 @@ from __future__ import annotations
 import signal
 import time
 import uuid
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from enum import Enum
 from types import FrameType
-from typing import Literal
+from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
@@ -147,6 +147,36 @@ class RunResult(BaseModel):
     #: The experiment file's contract state after this run; see :mod:`tremor.lifecycle`.
     lifecycle_state: LifecycleState | None = level(PUBLIC, default=None)
     ledger: LedgerNote | None = level(PUBLIC, default=None)
+
+
+class RunObserver(Protocol):
+    """Told what a run is doing as it does it. It must return at once."""
+
+    def phase(self, name: str) -> None:
+        """A phase starts, and the one before it is over. In order: ``steady-state``,
+        ``inject``, ``hold``, ``halt`` (only if stopped early), ``restore``, ``verify``."""
+        ...
+
+    def injected(self, injection: Injection) -> None:
+        """The engine has injected the fault, or in a dry run picked its targets."""
+        ...
+
+
+class _Observers:
+    """Passes everything on to each observer. One that raises never disturbs the run."""
+
+    def __init__(self, observers: Sequence[RunObserver]) -> None:
+        self._observers = observers
+
+    def phase(self, name: str) -> None:
+        for o in self._observers:
+            with suppress(Exception):
+                o.phase(name)
+
+    def injected(self, injection: Injection) -> None:
+        for o in self._observers:
+            with suppress(Exception):
+                o.injected(injection)
 
 
 class _Aborted(Exception):
@@ -394,6 +424,7 @@ def run_experiment(
     ledger: Ledger | None = None,
     kill_switch: KillSwitch | None = None,
     run_id: str | None = None,
+    observers: Sequence[RunObserver] = (),
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> RunResult:
@@ -411,10 +442,13 @@ def run_experiment(
     ``kill_switch``, if given, is read just before a real injection and on a timer
     until the fault window ends. When it is on or unreadable the run aborts, halts and
     restores, and proves nothing about the hypothesis.
+
+    ``observers`` are told as each phase starts and what was injected.
     """
     global _cleanup_active
     started = datetime.now(timezone.utc)
     run_id = run_id or uuid.uuid4().hex[:12]
+    watching = _Observers(observers)
 
     def _provisional(manual: list[str]) -> RunResult:
         return RunResult(
@@ -484,6 +518,7 @@ def run_experiment(
     )
 
     try:
+        watching.phase("steady-state")
         if engine is not None and not observe:
             before = engine.snapshot(experiment)
         if not session.check_all("before"):
@@ -491,6 +526,7 @@ def run_experiment(
             error = "steady state not met before injection; no fault injected"
         elif observe:
             # An external tool injects the fault. Tremor only watches.
+            watching.phase("hold")
             _hold(
                 session,
                 experiment.duration_seconds,
@@ -501,6 +537,7 @@ def run_experiment(
         else:
             if engine is None:
                 raise RuntimeError("engine is required for a push run")
+            watching.phase("inject")
             if watch is not None:
                 watch.check()
                 session.poll_stop = watch.poll
@@ -542,7 +579,9 @@ def run_experiment(
                     ) from exc
             injected = not dry_run
             injection = engine.inject(experiment, dry_run=dry_run)
+            watching.injected(injection)
             if not dry_run:
+                watching.phase("hold")
                 _hold(
                     session,
                     experiment.duration_seconds,
@@ -579,6 +618,7 @@ def run_experiment(
             and injection is not None
             and not injection.dry_run
         ):
+            watching.phase("halt")
             try:
                 halt_note = engine.halt(injection)
             except EngineError as exc:
@@ -588,10 +628,12 @@ def run_experiment(
             # Also runs after an engine error mid-injection: pods may already be gone.
             if engine is None:
                 raise RuntimeError("engine is required to restore")
+            watching.phase("restore")
             restore = engine.restore(experiment, before)
         if open_fault is not None and ledger_note is not None:
             ledger_note = _settle(open_fault, ledger_note, restore, injected=injected)
         if (injected or observe) and not interrupted:
+            watching.phase("verify")
             final_ok = session.check_all("after")
 
         after = _safe_snapshot(engine, experiment) if engine is not None else None
