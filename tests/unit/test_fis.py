@@ -19,6 +19,8 @@ from .fakes import FakeClock, FakeProber
 FIS_ID = "EXP0123456789abcdef"
 
 
+# The shape AWS documents: the state is under "new-state", not "state".
+# https://docs.aws.amazon.com/fis/latest/userguide/monitoring-eventbridge.html
 def _event(status: str = "running", experiment_id: str = FIS_ID) -> dict[str, Any]:
     return {
         "version": "0",
@@ -27,7 +29,8 @@ def _event(status: str = "running", experiment_id: str = FIS_ID) -> dict[str, An
         "detail": {
             "experiment-id": experiment_id,
             "experiment-template-id": "EXTabc123",
-            "state": {"status": status, "reason": "test"},
+            "new-state": {"status": status, "reason": "test"},
+            "old-state": {"status": "initiating", "reason": "test"},
         },
     }
 
@@ -170,7 +173,7 @@ def test_cli_fis_ignores_an_event_for_another_experiment(
     event_file = tmp_path / "event.json"
     event_file.write_text(
         '{"source": "aws.fis", "detail-type": "FIS Experiment State Change",'
-        ' "detail": {"experiment-id": "EXPother", "state": {"status": "running"}}}',
+        ' "detail": {"experiment-id": "EXPother", "new-state": {"status": "running"}}}',
         encoding="utf-8",
     )
 

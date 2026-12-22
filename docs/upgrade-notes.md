@@ -10,6 +10,22 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 - Two admission policies, the scale guard and the restart guard, limit what Tremor's accounts may change on a workload.
 - The Experiment CRD accepts the new types. If you manage CRDs outside the chart, apply `deploy/crds/` before using them.
 
+## Schedules and change windows
+
+**Do this if you install the CRDs yourself**
+
+- Apply the new `experiments` CRD, which adds the `schedule` field and a `Next run` column. `helm upgrade` does it unless `crds.install` is false.
+
+**New**
+
+- `schedule` in an Experiment's spec runs it on a cron schedule, on one standing approval. See [Schedules](runner.md#schedules).
+- `changeWindows` in the tool config sets allowed times and freeze dates. See [Change windows](../README.md#change-windows).
+- Run records can have status `refused`, and the runner writes `lastRefusal` on Experiments and `refusal` on approvals.
+
+**Changed behaviour**
+
+- None until you set `changeWindows` or a `schedule`, except that the runner now removes status fields that no longer apply. Before, an old `message` could stay on a running Experiment.
+
 ## Network faults through Chaos Mesh
 
 **New**
@@ -36,6 +52,12 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 **Changed behaviour**
 
 - Every `tremor run` reads the `kube-system` namespace once. Outside the chart, an account without that permission still runs, records a null `clusterUid` and prints why.
+
+## AWS FIS events
+
+**Fixed**
+
+- `tremor fis` reads the experiment's state from `detail.new-state`, the field AWS documents. It used to read `detail.state`, so it ignored every event in the documented shape and never started an observe run. If you reshaped events to work around that, for example with an EventBridge input transformer, pass them through unchanged now.
 
 ## Cluster guard rails and kill switch
 

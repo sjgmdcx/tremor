@@ -12,11 +12,43 @@ Experiments and approvals are Kubernetes resources, so a GitOps tool can deliver
 5. The Job hands its full report to the stores you configure (see [Reports](#reports)).
 6. The Job writes its outcome to its termination message. The runner copies it to the approval status and the Experiment's `lastRun`.
 
-Each approval runs once. A new run needs a new approval.
+Each approval runs once, and a new run needs a new approval, unless the experiment has a [schedule](#schedules).
+
+## Schedules
+
+A `schedule` in the Experiment's spec runs it again and again:
+
+```yaml
+spec:
+  schedule:
+    cron: "0 10 * * tue"            # minute, hour, day of month, month, day of week
+    timeZone: Europe/Dublin         # an IANA name; the default is UTC
+    until: "2027-03-31"             # optional last day, included; keep the quotes
+    startingDeadlineSeconds: 300    # the default; 60 to 86400
+```
+
+The schedule is part of the spec, so its hash is too. **One approval covers every run on the schedule.** `tremor plan` shows the next three times, and `tremor approve --as-resource` says what it commits to. Without `until`, the approval has no end date.
+
+At each time the runner starts one Job, as it does for a single run, and every check happens again. The approval then goes back to `Scheduled`. Its `runs` lists the last 10 with their verdicts, and the Experiment's `lastRun` shows the latest.
+
+A time that does not run is recorded in `runs`, and as the Experiment's `lastRefusal`:
+
+- `Refused`: it was outside the [change windows](../README.md#change-windows). It is not moved to the next opening. While the next time is known to fall outside them, the status says so.
+- `Missed`: it could not start within `startingDeadlineSeconds`, because the kill switch was on, the blast radius was busy, an earlier run was still going or the runner was down. If several times passed, only the newest is listed.
+
+The schedule stops when:
+
+- the approval is deleted, or its approver is taken off `approvals.approvers`
+- the Experiment's spec changes, which makes the approval `Stale`
+- the last day in `until` has passed
+- a Job ends without a result or its restore fails. The approval becomes `Failed`, so the next run does not start on top of possible damage. Approve again once the target is healthy.
+
+A refuted run does not stop it. A second approval of the same spec waits, and takes over if the first is deleted. Times that the clocks skip in spring do not run, and ones that happen twice in autumn run once. `tremor run` ignores the schedule and runs once.
 
 ## Safety
 
 - The runner never injects. Jobs run as `tremor-job` with only the permissions their fault needs.
+- No run starts outside the [change windows](../README.md#change-windows) in the tool config. An approval picked up outside one is `Refused` and spent, so it does not start hours later when nobody is watching. Approve again inside a window.
 - One run per blast radius, enforced by a Lease. Node faults share one cluster-wide key.
 - The API server refuses a pod delete or eviction in a namespace not labelled for chaos, and any Job from the runner that is not a run Job. See the [chart README](../deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces).
 - While the [kill switch](../README.md#kill-switch) is on, running Jobs stop and restore, and approvals wait with the reason in their status. They start when it is turned off.
@@ -99,12 +131,13 @@ For plain manifests, run `helm template` with the same arguments. The CRDs alone
 
 ## Status fields
 
-Experiment: `phase` (AwaitingApproval, Running, Waiting, Completed, Failed, Invalid), `lastRun`, `observedSpecHash`.
-ExperimentApproval: `phase` (Pending, Stale, Waiting, Starting, Running, Completed, Failed, Refused), `job`, `verdict`, `runId`, `reports`.
+Experiment: `phase` (AwaitingApproval, Scheduled, Running, Waiting, Completed, Failed, Invalid), `lastRun`, `lastRefusal`, `nextRunAt`, `observedSpecHash`.
+ExperimentApproval: `phase` (Pending, Stale, Scheduled, Waiting, Starting, Running, Completed, Failed, Refused), `job`, `verdict`, `runId`, `reports`, `refusal`. With a schedule, also `scheduledAt`, `schedule.nextRunAt`, `schedule.lastScheduledAt` and `runs`.
 
 ## Limits
 
 - Control-plane faults and node faults run only where the tool config allows them. The runner does not change that.
 - The cluster is reached through the service account. Whether node faults on managed node groups are allowed is still an open decision.
+- Schedules and change windows are tested against a fake API server with a moved clock. No CI job waits for a scheduled time on a real cluster.
 - CI hands a report to a volume on kind. The bucket path is tested against a fake, with Amazon's published signing example, and has not been run against Amazon S3.
 - CI runs the real image in kind for pod-delete, scale-down and rollout-restart only. Chaos Mesh and node faults from the runner are covered by the chart's rendering tests, not by a kind run.

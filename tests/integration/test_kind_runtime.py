@@ -1,7 +1,8 @@
-"""A real runtime outage: chaosd on a kind worker stops that node's containerd.
+"""Real chaosd faults on a kind worker: containerd outages and host stress.
 
 Opt-in: set TREMOR_KIND_RUNTIME=1 and TREMOR_CHAOSD_BIN to a statically linked
-chaosd, after `make kind-nodes-up` and `make nodes-demo-up` (see README). The kind
+chaosd with stress-ng and memStress in the same directory, after `make kind-nodes-up`
+and `make nodes-demo-up` (see README). `make e2e-runtime` fetches all three. The kind
 worker runs systemd and containerd, so the unit that is stopped, the timer that
 brings it back and chaosd's HTTPS API are all the real ones. CRI-O is not covered.
 Never point this at a cluster you do not own.
@@ -22,6 +23,7 @@ from typing import Any
 import pytest
 import yaml
 
+from tests.live import clusters
 from tremor import cli
 from tremor.apigroup import api_group
 from tremor.resources import to_flat
@@ -126,7 +128,9 @@ def certs(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     _on_node("mkdir", "-p", CERT_DIR, "/var/lib/chaosd")
     for name in ("ca.pem", "server.pem", "server.key"):
         _sh("docker", "cp", str(out / name), f"{WORKER}:{CERT_DIR}/{name}")
-    _sh("docker", "cp", os.environ["TREMOR_CHAOSD_BIN"], f"{WORKER}:/usr/local/bin/chaosd")
+    chaosd = Path(os.environ["TREMOR_CHAOSD_BIN"])
+    for binary in (chaosd, chaosd.parent / "stress-ng", chaosd.parent / "memStress"):
+        _sh("docker", "cp", str(binary), f"{WORKER}:/usr/local/bin/{binary.name}")
     _start_chaosd()
     label = f"{api_group()}/chaos"
     _core().patch_node(WORKER, {"metadata": {"labels": {label: "allowed"}}})
@@ -287,3 +291,52 @@ def test_an_unlabelled_node_is_refused(tool_config: Path, tmp_path: Path) -> Non
     assert code == 1
     (report,) = out.rglob("report.json")
     assert "not labelled" in json.loads(report.read_text(encoding="utf-8"))["error"]
+
+
+def _stressors() -> str:
+    return _on_node("pgrep", "-l", "stress-ng|memStress", check=False)
+
+
+def _chaosd_section(tool_config: Path) -> dict[str, Any]:
+    section: dict[str, Any] = yaml.safe_load(tool_config.read_text(encoding="utf-8"))["chaosd"]
+    return section
+
+
+@pytest.mark.parametrize("stressor", sorted(clusters.STRESS))
+def test_host_stress_loads_the_node_and_restore_ends_it(
+    tool_config: Path, tmp_path: Path, stressor: str
+) -> None:
+    """The live chaosd suite's check, and no stressor is left running on the node."""
+    seen: set[str] = set()
+    done = threading.Event()
+
+    def watch() -> None:
+        while not done.wait(2):
+            seen.update(_stressors().splitlines())
+
+    watcher = threading.Thread(target=watch, daemon=True)
+    with clusters.open_cluster(CONTEXT, node=WORKER) as cluster:
+        watcher.start()
+        try:
+            clusters.check_host_stress(cluster, tmp_path, stressor, _chaosd_section(tool_config))
+        finally:
+            done.set()
+            watcher.join(timeout=30)
+
+    assert seen, "no stressor process was seen on the node"
+    assert _stressors() == ""
+
+
+def test_recover_ends_the_stress_of_a_killed_run(tool_config: Path, tmp_path: Path) -> None:
+    fault = {"type": "host-stress", **clusters.STRESS["cpu"][0]}
+    with clusters.open_cluster(CONTEXT, node=WORKER) as cluster:
+        file = cluster.experiment(tmp_path, fault, nodes={"names": [WORKER]}, duration="120s")
+        env = cluster.env(tmp_path, chaosd=_chaosd_section(tool_config))
+        lh.kill_mid_fault(file, CONTEXT, tmp_path / "reports", _stressors, env=env)
+        assert _stressors(), "the stress should outlive the run that started it"
+
+        (report,) = lh.recover(CONTEXT, env=env)["results"]
+
+        assert report["decision"] == "recovered", report
+        assert [o["result"] for o in report["outcomes"]] == ["undone"]
+        lh.wait(lambda: not _stressors(), 30, "the stressors to end")
