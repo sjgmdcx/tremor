@@ -878,6 +878,8 @@ def execute_run(
         "status": result.status.value,
         "verdict": result.verdict.value,
         "restoreOk": None if result.restore is None else result.restore.ok,
+        "restoreSeconds": None if result.restore is None else result.restore.waited_seconds,
+        "abortCause": result.abort_cause,
         "lifecycleState": result.lifecycle_state.value,
         "runId": result.run_id,
         "ledgerState": None if result.ledger is None else result.ledger.state,

@@ -19,6 +19,8 @@ from typing import Any
 
 from tremor.controller import ClusterApi, RunnerContext, reconcile_once
 from tremor.lease import LeaseApi, release, try_acquire
+from tremor.ledger import LedgerStore
+from tremor.metrics import RunnerMetrics
 from tremor.toolconfig import ToolConfig
 
 log = logging.getLogger("tremor.runner")
@@ -55,8 +57,14 @@ def serve(
     clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     sleep: Callable[[float], None] = time.sleep,
     should_stop: Callable[[], bool] = lambda: False,
+    metrics: RunnerMetrics | None = None,
+    ledger: LedgerStore | None = None,
 ) -> None:
-    """Run until ``should_stop`` returns True, then give up the leader Lease."""
+    """Run until ``should_stop`` returns True, then give up the leader Lease.
+
+    ``metrics``, if given, counts what each pass finished, and reads ``ledger`` for the
+    faults still open.
+    """
     settings = config.runner
     ctx = RunnerContext(
         namespace=namespace, config=config, holder=holder, default_image=default_image
@@ -79,6 +87,8 @@ def serve(
                 duration_seconds=LEASE_SECONDS,
                 now=now,
             )
+            if metrics is not None:
+                metrics.set_leading(held.acquired)
             if held.acquired:
                 if not leading:
                     log.info("leading as %s", holder)
@@ -86,6 +96,10 @@ def serve(
                 result = reconcile_once(api, leases, ctx, now=now)
                 if result.needs_recover:
                     recover_due = True
+                if metrics is not None:
+                    metrics.observe(result)
+                    if ledger is not None:
+                        metrics.read_ledger(ledger, now)
             else:
                 if leading:
                     log.warning("lost the leader Lease to %s", held.holder)

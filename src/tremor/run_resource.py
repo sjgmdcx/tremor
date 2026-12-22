@@ -47,7 +47,9 @@ TERMINATION_LIMIT = 4096
 DEFAULT_REPORT_DIR = "/tmp/tremor-reports"  # noqa: S108 (an emptyDir in the Job)
 DEFAULT_TERMINATION_LOG = "/dev/termination-log"
 #: What is kept of an outcome too long for the termination message.
-_ESSENTIAL_KEYS = frozenset({"verdict", "status", "runId", "reports"})
+_ESSENTIAL_KEYS = frozenset(
+    {"verdict", "status", "runId", "restoreOk", "restoreSeconds", "abortCause", "reports"}
+)
 
 
 class Refused(Exception):

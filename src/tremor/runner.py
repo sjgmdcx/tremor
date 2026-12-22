@@ -77,6 +77,10 @@ class Verdict(str, Enum):
     INCONCLUSIVE = "inconclusive"
 
 
+#: What stopped a run early: an abort condition, the kill switch, or Ctrl-C or SIGTERM.
+AbortCause = Literal["probe", "kill-switch", "interrupted"]
+
+
 class ProbeResult(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
@@ -133,6 +137,7 @@ class RunResult(BaseModel):
     injection: Injection | None = level(PUBLIC, default=None)
     probe_results: list[ProbeResult] = level(PUBLIC)
     abort_reason: str | None = level(INTERNAL, default=None)
+    abort_cause: AbortCause | None = level(PUBLIC, default=None)
     halt_note: str | None = level(INTERNAL, default=None)
     restore: RestoreResult | None = level(PUBLIC, default=None)
     error: str | None = level(INTERNAL, default=None)
@@ -457,6 +462,7 @@ def run_experiment(
     injected = False
     before: TargetSnapshot | None = None
     abort_reason: str | None = None
+    abort_cause: AbortCause | None = None
     halt_note: str | None = None
     error: str | None = None
     restore: RestoreResult | None = None
@@ -547,16 +553,19 @@ def run_experiment(
     except _Aborted as exc:
         status = RunStatus.ABORTED
         abort_reason = str(exc)
+        abort_cause = "probe"
         tripped = True
     except KillSwitchEngaged as exc:
         status = RunStatus.ABORTED
         abort_reason = str(exc)
+        abort_cause = "kill-switch"
         interrupted = True
     except KeyboardInterrupt as exc:
         status = RunStatus.ABORTED
         abort_reason = (
             "terminated by SIGTERM" if isinstance(exc, _Terminated) else "interrupted by operator"
         )
+        abort_cause = "interrupted"
         interrupted = True
     except EngineError as exc:
         status = RunStatus.FAILED
@@ -633,6 +642,7 @@ def run_experiment(
         injection=injection,
         probe_results=session.results,
         abort_reason=abort_reason,
+        abort_cause=abort_cause,
         halt_note=halt_note,
         restore=restore,
         error=error,

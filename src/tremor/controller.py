@@ -26,9 +26,10 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from dataclasses import dataclass, field
+import math
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from typing import Any, Protocol
+from typing import Any, Protocol, get_args
 
 from pydantic import ValidationError
 
@@ -45,6 +46,7 @@ from tremor.resources import (
     label_prefix,
     spec_hash,
 )
+from tremor.runner import AbortCause, Verdict
 from tremor.schema import Experiment, ExperimentLoadError, experiment_from_document
 from tremor.toolconfig import ToolConfig
 
@@ -112,11 +114,32 @@ class RunnerContext:
         return self.config.runner.job_image or self.default_image
 
 
+@dataclass(frozen=True)
+class FinishedRun:
+    """One run that ended, as the metrics count it."""
+
+    #: Empty when the approval names no valid Experiment here.
+    experiment: str
+    #: Completed, Failed or Refused.
+    phase: str
+    fault: str = ""
+    verdict: str | None = None
+    abort_cause: str | None = None
+    restore_ok: bool | None = None
+    restore_seconds: float | None = None
+
+
 @dataclass
 class ReconcileResult:
     jobs_created: list[str] = field(default_factory=list)
     #: A Job ended without a result, so a fault may still be open.
     needs_recover: bool = False
+    #: Runs whose final status was written in this pass, so each appears once.
+    finished: list[FinishedRun] = field(default_factory=list)
+    #: The valid Experiments here.
+    experiments: list[str] = field(default_factory=list)
+    #: Approvals whose Job was started and has not finished.
+    running: int = 0
 
 
 @dataclass
@@ -300,12 +323,15 @@ def _reports(body: dict[str, Any]) -> tuple[list[dict[str, Any]] | None, str]:
     return reports or None, "".join(notes)
 
 
-def _outcome(message: str | None) -> dict[str, Any]:
-    """Approval status fields from a finished Job's termination message."""
+def _message_body(message: str | None) -> Any:
     try:
-        body = json.loads(message) if message else None
+        return json.loads(message) if message else None
     except json.JSONDecodeError:
-        body = None
+        return None
+
+
+def _outcome(body: Any) -> dict[str, Any]:
+    """Approval status fields from a finished Job's termination message."""
     if isinstance(body, dict) and body.get("refused"):
         return {"phase": "Refused", "message": str(body["refused"])[:1000]}
     if isinstance(body, dict) and body.get("verdict"):
@@ -351,6 +377,9 @@ class _Reconciler:
         self.halted = self._halted()
         #: approval name -> desired status
         self.desired: dict[str, dict[str, Any]] = {}
+        #: approval name -> what its Job said when it finished in this pass
+        self.bodies: dict[str, dict[str, Any]] = {}
+        self.result.experiments = sorted(n for n, p in self.experiments.items() if p.experiment)
 
     def _halted(self) -> str | None:
         try:
@@ -375,7 +404,10 @@ class _Reconciler:
                 "message": f"Job {job_name} no longer exists and left no result",
             }
         if _job_finished(job):
-            outcome = _outcome(self.api.job_message(self.ctx.namespace, job_name))
+            body = _message_body(self.api.job_message(self.ctx.namespace, job_name))
+            outcome = _outcome(body)
+            if isinstance(body, dict):
+                self.bodies[str(apr["metadata"]["name"])] = body
             if outcome["phase"] == "Failed":
                 self.result.needs_recover = True
             return {**cur, **outcome, "finishedAt": _ts(self.now)}
@@ -574,7 +606,35 @@ class _Reconciler:
         if status == (apr.get("status") or {}):
             return
         self.api.patch_approval_status(self.ctx.namespace, apr["metadata"]["name"], status)
+        ended = status.get("phase") in TERMINAL_PHASES
+        if ended and (apr.get("status") or {}).get("phase") not in TERMINAL_PHASES:
+            self.result.finished.append(self._finished(apr, status))
         apr["status"] = status
+
+    def _finished(self, apr: dict[str, Any], status: dict[str, Any]) -> FinishedRun:
+        name = str((apr.get("spec") or {}).get("experiment") or "")
+        parsed = self.experiments.get(name)
+        exp = parsed.experiment if parsed is not None else None
+        # Only known names become labels: anyone who can create approvals can invent one.
+        run = FinishedRun(
+            experiment=name if exp is not None else "",
+            fault=exp.fault.type if exp is not None else "",
+            phase=str(status["phase"]),
+        )
+        if run.phase != "Completed":
+            return run
+        body = self.bodies.get(str(apr["metadata"]["name"]), {})
+        verdict, cause = body.get("verdict"), body.get("abortCause")
+        ok, seconds = body.get("restoreOk"), body.get("restoreSeconds")
+        return replace(
+            run,
+            verdict=verdict if verdict in [v.value for v in Verdict] else None,
+            abort_cause=cause if cause in get_args(AbortCause) else None,
+            restore_ok=ok if isinstance(ok, bool) else None,
+            restore_seconds=float(seconds)
+            if isinstance(seconds, (int, float)) and math.isfinite(seconds) and seconds >= 0
+            else None,
+        )
 
     def write_all(self) -> None:
         for apr in self.approvals:
@@ -601,4 +661,5 @@ def reconcile_once(
     r = _Reconciler(api, leases, ctx, now or datetime.now(timezone.utc))
     r.approvals_pass()
     r.write_all()
+    r.result.running = sum(s.get("phase") in IN_FLIGHT_PHASES for s in r.desired.values())
     return r.result

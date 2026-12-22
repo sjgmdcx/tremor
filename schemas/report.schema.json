@@ -1210,6 +1210,24 @@
       "title": "Abortreason",
       "x-tremor-sensitivity": "internal"
     },
+    "abortCause": {
+      "anyOf": [
+        {
+          "enum": [
+            "probe",
+            "kill-switch",
+            "interrupted"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Abortcause",
+      "x-tremor-sensitivity": "public"
+    },
     "haltNote": {
       "anyOf": [
         {
