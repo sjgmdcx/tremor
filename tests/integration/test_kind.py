@@ -37,7 +37,9 @@ def _kube_system_uid() -> str:
     api = client.CoreV1Api(
         config.new_client_from_config(context="kind-tremor")  # type: ignore[no-untyped-call]
     )
-    return str(api.read_namespace("kube-system").metadata.uid)
+    metadata = api.read_namespace("kube-system").metadata
+    assert metadata is not None
+    return str(metadata.uid)
 
 
 def _run(name: str, tmp_path: Path, *extra: str) -> tuple[int, dict[str, Any]]:
