@@ -283,6 +283,174 @@ class ControlPlaneStopFault(_Model):
         return value
 
 
+#: Hard ceiling on added latency. Longer than this is a partition in practice.
+MAX_LATENCY_MS = 30_000
+#: The slowest and fastest links a bandwidth fault can model, in bits per second.
+MIN_RATE_BITS = 8_000
+MAX_RATE_BITS = 10_000_000_000
+
+_LATENCY_RE = re.compile(r"^([0-9]{1,9})(ms|s)$")
+_RATE_RE = re.compile(r"^([0-9]{1,12})(kbit|mbit|gbit)$")
+_RATE_UNITS = {"kbit": 1_000, "mbit": 1_000_000, "gbit": 1_000_000_000}
+
+
+def _milliseconds(text: str) -> int:
+    match = _LATENCY_RE.fullmatch(text)
+    if match is None:
+        raise ValueError(f"{text!r} must be whole milliseconds or seconds, such as 200ms or 1s")
+    return int(match.group(1)) * (1000 if match.group(2) == "s" else 1)
+
+
+class NetworkPeer(_Model):
+    """The other end of the traffic a network fault touches.
+
+    Either pods in the blast radius's own namespace, or address ranges. Leave the peer
+    out to touch all of the target pods' traffic.
+    """
+
+    label_selector: NonBlank | None = None
+    #: Refuse to inject if more pods than this match ``labelSelector``. Pods only.
+    max_pods: int | None = Field(default=None, ge=1, le=MAX_PODS_CEILING)
+    cidrs: list[str] | None = Field(default=None, min_length=1, max_length=20)
+
+    @field_validator("cidrs")
+    @classmethod
+    def _networks(cls, cidrs: list[str] | None) -> list[str] | None:
+        if cidrs is None:
+            return None
+        cleaned: list[str] = []
+        for raw in cidrs:
+            try:
+                network = ipaddress.ip_network(raw)
+            except ValueError as exc:
+                raise ValueError(
+                    f"peer cidrs entry {raw!r} must be an IP address or range: {exc}"
+                ) from exc
+            if network.prefixlen == 0:
+                raise ValueError(f"{raw!r} is every address; leave peer out for all traffic")
+            cleaned.append(str(network))
+        if len(cleaned) != len(set(cleaned)):
+            raise ValueError("peer cidrs must be unique")
+        return cleaned
+
+    @model_validator(mode="after")
+    def _one_kind(self) -> NetworkPeer:
+        if (self.label_selector is None) == (self.cidrs is None):
+            raise ValueError("peer needs exactly one of labelSelector or cidrs")
+        if self.cidrs is not None and self.max_pods is not None:
+            raise ValueError("peer maxPods applies only to labelSelector")
+        return self
+
+    @property
+    def pod_limit(self) -> int:
+        return self.max_pods if self.max_pods is not None else MAX_PODS_CEILING
+
+    def __str__(self) -> str:
+        if self.cidrs is not None:
+            return ", ".join(self.cidrs)
+        return f"pods matching {self.label_selector!r}"
+
+
+class _NetworkFault(_Model):
+    peer: NetworkPeer | None = None
+
+    def _shaped_traffic(self) -> str:
+        """The traffic a latency, loss or bandwidth fault touches.
+
+        Linux shapes packets as they leave, so an address range outside the cluster is
+        only shaped in one direction.
+        """
+        if self.peer is None:
+            return "on all traffic leaving the pods"
+        if self.peer.cidrs is not None:
+            return f"on traffic to {self.peer}"
+        return f"on traffic to and from {self.peer}"
+
+
+class NetworkLatencyFault(_NetworkFault):
+    """Delay packets."""
+
+    type: Literal["network-latency"]
+    latency: str
+    #: Random variation either side of ``latency``.
+    jitter: str | None = None
+
+    @model_validator(mode="after")
+    def _in_range(self) -> NetworkLatencyFault:
+        if not 1 <= _milliseconds(self.latency) <= MAX_LATENCY_MS:
+            raise ValueError(f"latency must be between 1ms and {MAX_LATENCY_MS}ms")
+        if self.jitter is not None and _milliseconds(self.jitter) > self.latency_ms:
+            raise ValueError("jitter must not exceed latency")
+        return self
+
+    @property
+    def latency_ms(self) -> int:
+        return _milliseconds(self.latency)
+
+    @property
+    def jitter_ms(self) -> int:
+        return _milliseconds(self.jitter) if self.jitter is not None else 0
+
+    def summary(self) -> str:
+        jitter = f" (jitter {self.jitter})" if self.jitter_ms else ""
+        return f"{self.latency} latency{jitter} {self._shaped_traffic()}"
+
+
+class NetworkLossFault(_NetworkFault):
+    """Drop a share of packets at random."""
+
+    type: Literal["network-loss"]
+    percent: float = Field(ge=0.1, le=100)
+
+    def summary(self) -> str:
+        return f"{self.percent:g}% packet loss {self._shaped_traffic()}"
+
+
+class NetworkPartitionFault(_NetworkFault):
+    """Drop every packet, in both directions."""
+
+    type: Literal["network-partition"]
+
+    def summary(self) -> str:
+        if self.peer is None:
+            return "no network traffic at all"
+        return f"no traffic to and from {self.peer}"
+
+
+class NetworkBandwidthFault(_NetworkFault):
+    """Cap throughput."""
+
+    type: Literal["network-bandwidth"]
+    #: Bits per second, as kbit, mbit or gbit. Units such as mbps are refused because
+    #: tools disagree on whether they mean bits or bytes.
+    rate: str
+
+    @model_validator(mode="after")
+    def _in_range(self) -> NetworkBandwidthFault:
+        if _RATE_RE.fullmatch(self.rate) is None:
+            raise ValueError(
+                f"rate {self.rate!r} must be whole kbit, mbit or gbit per second, such as 1mbit"
+            )
+        if not MIN_RATE_BITS <= self.rate_bits <= MAX_RATE_BITS:
+            raise ValueError("rate must be between 8kbit and 10gbit")
+        return self
+
+    @property
+    def rate_bits(self) -> int:
+        match = _RATE_RE.fullmatch(self.rate)
+        if match is None:  # refused by validation
+            raise ValueError(f"bad rate {self.rate!r}")
+        return int(match.group(1)) * _RATE_UNITS[match.group(2)]
+
+    def summary(self) -> str:
+        return f"{self.rate} limit {self._shaped_traffic()}"
+
+
+NetworkFault = (
+    NetworkLatencyFault | NetworkLossFault | NetworkPartitionFault | NetworkBandwidthFault
+)
+
+
 Fault = Annotated[
     PodDeleteFault
     | NodeCordonFault
@@ -290,7 +458,11 @@ Fault = Annotated[
     | NodeStopFault
     | HostStressFault
     | RuntimeOutageFault
-    | ControlPlaneStopFault,
+    | ControlPlaneStopFault
+    | NetworkLatencyFault
+    | NetworkLossFault
+    | NetworkPartitionFault
+    | NetworkBandwidthFault,
     Field(discriminator="type"),
 ]
 
@@ -298,6 +470,9 @@ NODE_FAULT_TYPES = frozenset(
     {"node-cordon", "node-drain", "node-stop", "host-stress", "runtime-outage"}
 )
 CONTROL_PLANE_FAULT_TYPES = frozenset({"control-plane-stop"})
+NETWORK_FAULT_TYPES = frozenset(
+    {"network-latency", "network-loss", "network-partition", "network-bandwidth"}
+)
 
 
 class NodeTarget(_Model):
@@ -422,6 +597,10 @@ def is_node_fault(experiment: Experiment) -> bool:
 
 def is_control_plane_fault(experiment: Experiment) -> bool:
     return experiment.fault.type in CONTROL_PLANE_FAULT_TYPES
+
+
+def is_network_fault(experiment: Experiment) -> bool:
+    return experiment.fault.type in NETWORK_FAULT_TYPES
 
 
 def parse_experiment(text: str) -> Experiment:

@@ -38,7 +38,7 @@ def _parse(valid_yaml: str, fault: dict[str, Any]) -> Any:
 )
 def test_each_network_fault_parses(valid_yaml: str, fault: dict[str, Any], model: type) -> None:
     exp = _parse(valid_yaml, fault)
-    assert isinstance(exp.fault, model)
+    assert type(exp.fault) is model
     assert exp.fault.type in NETWORK_FAULT_TYPES
     assert is_network_fault(exp)
 
