@@ -2,6 +2,22 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## Schedules and change windows
+
+**Do this if you install the CRDs yourself**
+
+- Apply the new `experiments` CRD, which adds the `schedule` field and a `Next run` column. `helm upgrade` does it unless `crds.install` is false.
+
+**New**
+
+- `schedule` in an Experiment's spec runs it on a cron schedule, on one standing approval. See [Schedules](runner.md#schedules).
+- `changeWindows` in the tool config sets allowed times and freeze dates. See [Change windows](../README.md#change-windows).
+- Run records can have status `refused`, and the runner writes `lastRefusal` on Experiments and `refusal` on approvals.
+
+**Changed behaviour**
+
+- None until you set `changeWindows` or a `schedule`, except that the runner now removes status fields that no longer apply. Before, an old `message` could stay on a running Experiment.
+
 ## Cluster guard rails and kill switch
 
 **Do this when you upgrade the chart**
