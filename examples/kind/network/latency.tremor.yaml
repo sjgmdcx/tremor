@@ -1,0 +1,33 @@
+apiVersion: tremor.sjgmdcx.github.io/v1alpha1
+kind: Experiment
+metadata:
+  name: fragile-survives-latency
+spec:
+  description: >-
+    Add 300ms to every packet the single-replica app sends. Needs Chaos Mesh.
+  hypothesis: >-
+    With 300ms of extra latency the fragile app still answers within 3 seconds.
+  steadyState:
+    allowedHosts:
+      - 127.0.0.1
+    intervalSeconds: 2
+    probes:
+      - name: fragile-responds
+        type: http
+        url: http://127.0.0.1:30081/
+        expectStatus: 200
+        timeoutSeconds: 3
+  fault:
+    type: network-latency
+    latency: 300ms
+    jitter: 50ms
+  blastRadius:
+    namespace: tremor-demo
+    labelSelector: app=fragile
+    maxPods: 1
+  abortConditions:
+    - probe: fragile-responds
+      consecutiveFailures: 3
+  duration: 30s
+  restore:
+    timeoutSeconds: 90
