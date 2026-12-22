@@ -71,4 +71,12 @@ markers = [
     "kind_helm: needs kind with the Helm chart installed by make helm-up (set TREMOR_KIND_HELM=1)",
     "kind_control_plane: stops kind control-plane components (set TREMOR_KIND_CONTROL_PLANE=1)",
     "live_github: calls the real GitHub API on a private throwaway repository (set TREMOR_LIVE_GITHUB_TOKEN and TREMOR_LIVE_GITHUB_REPO)",
+    "live_eks: runs against a real EKS cluster (name eks in TREMOR_LIVE_SUITES, see docs/live-tests.md)",
+    "live_gke: runs against a real GKE cluster (name gke in TREMOR_LIVE_SUITES)",
+    "live_aks: runs against a real AKS cluster (name aks in TREMOR_LIVE_SUITES)",
+    "live_openshift: runs against a real OpenShift cluster (name openshift in TREMOR_LIVE_SUITES)",
+    "live_aws_vm: stops and starts a real EC2 instance (name aws-vm in TREMOR_LIVE_SUITES)",
+    "live_fis: starts a real AWS FIS experiment (name fis in TREMOR_LIVE_SUITES)",
+    "live_chaosd: stresses a real node through chaosd (name chaosd in TREMOR_LIVE_SUITES)",
+    "live_komodor: posts an event to a real Komodor account (name komodor in TREMOR_LIVE_SUITES)",
 ]

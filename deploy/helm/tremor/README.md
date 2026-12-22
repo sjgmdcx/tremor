@@ -9,7 +9,7 @@ Installs Tremor's in-cluster runner into one namespace, with:
 - NetworkPolicies for the runner and its Jobs,
 - ValidatingAdmissionPolicies that limit where Tremor's own accounts may delete or evict pods and which Jobs they may create, and keep them off the tool config and the kill switch.
 
-Everything passes Pod Security `restricted`: non-root, no capabilities, no privilege escalation, `RuntimeDefault` seccomp and a read-only root filesystem. It needs Kubernetes 1.30 or later and is tested on kind with 1.35 and 1.37. It does not need SSH, host access or a privileged pod, so it suits Talos and other API-only clusters as well as EKS, GKE and AKS.
+Everything passes Pod Security `restricted`: non-root, no capabilities, no privilege escalation, `RuntimeDefault` seccomp and a read-only root filesystem. It needs Kubernetes 1.30 or later and is tested on kind with 1.35 and 1.37. It does not need SSH, host access or a privileged pod, so it suits Talos and other API-only clusters as well as EKS, GKE and AKS. It has not been installed on any of them yet. OpenShift's default `restricted-v2` constraint should refuse the fixed user ID, so there grant `nonroot-v2` to `tremor-runner` and `tremor-job` (from OpenShift's documentation, not yet tried).
 
 The optional console pod is not part of this chart yet.
 
