@@ -200,3 +200,19 @@ def test_sts_refusal_is_explained(tmp_path: Path) -> None:
     env = {"AWS_WEB_IDENTITY_TOKEN_FILE": str(token), "AWS_ROLE_ARN": "arn:aws:iam::1:role/t"}
     with pytest.raises(HandoffError, match="AccessDenied"):
         resolve_credentials(env, region="eu-west-1", http=http)
+
+
+def test_a_query_string_is_signed_as_in_the_published_aws_example() -> None:
+    """The GET Bucket (List Objects) example from the same page."""
+    headers = sign_headers(
+        "GET",
+        "https://examplebucket.s3.amazonaws.com/?max-keys=2&prefix=J",
+        b"",
+        {},
+        Credentials("AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
+        region="us-east-1",
+        now=NOW,
+    )
+    assert headers["Authorization"].endswith(
+        "Signature=34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7"
+    )
