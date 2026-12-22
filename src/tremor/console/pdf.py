@@ -254,6 +254,7 @@ def _who_and_where(report: _Report, record: dict[str, Any], summary: dict[str, A
         ("Approved by", record.get("approvedBy") or "not recorded"),
         ("Started by", record.get("startedBy") or "not recorded"),
         ("Cluster context", record.get("context") or "not recorded"),
+        ("Cluster UID", record.get("clusterUid") or "not recorded"),
         ("Engine", summary["engine"]),
     ]
     report.need(120)

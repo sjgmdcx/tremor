@@ -89,6 +89,7 @@ function Detail({ run: { summary, story, report, sha256 } }: { run: RunDetail })
               ["Approved by", summary.approvedBy ?? "not recorded"],
               ["Started by", summary.startedBy ?? "not recorded"],
               ["Cluster context", summary.context ?? "not recorded"],
+              ["Cluster UID", report.clusterUid ?? "not recorded"],
               ["Engine", summary.engine],
             ]}
           />
