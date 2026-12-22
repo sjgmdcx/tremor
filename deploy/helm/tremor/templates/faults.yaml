@@ -12,6 +12,7 @@ kind node, which no pod can do, so the chart has no way to enable them.
 {{- $runner := include "tremor.runnerName" . }}
 {{- $ns := .Release.Namespace }}
 {{- $f := .Values.faults }}
+{{- $events := include "tremor.events" . }}
 {{- include "tremor.checkNamespaces" (list . "podDelete" $f.podDelete.namespaces) }}
 {{- include "tremor.checkNamespaces" (list . "podDeleteChaosMesh" $f.podDeleteChaosMesh.namespaces) }}
 # pod-delete: find the target pods, delete them, wait for their replacements.
@@ -26,6 +27,12 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "delete"]
+  {{- if $events }}
+  # To say on each target what was done to it.
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create"]
+  {{- end }}
 ---
 # pod-delete through Chaos Mesh: create a PodChaos, watch it inject, delete it. Pods are
 # only read; Chaos Mesh kills them.
@@ -43,6 +50,12 @@ rules:
   - apiGroups: ["chaos-mesh.org"]
     resources: ["podchaos"]
     verbs: ["get", "create", "delete"]
+  {{- if $events }}
+  # To say on each target what was done to it.
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create"]
+  {{- end }}
 ---
 # Recovery by the runner (tremor recover): delete a PodChaos that a dead Job left.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -229,6 +242,39 @@ subjects:
     name: {{ $job }}
     namespace: {{ $ns }}
 {{- end }}
+{{- end }}
+{{- $nodes := or $f.nodeCordon.enabled $f.nodeDrain.enabled $f.nodeStop.enabled $f.hostStress.enabled $f.runtimeOutage.enabled }}
+{{- if and $events $nodes }}
+---
+# Events on nodes. Nodes have no namespace, and the API server accepts Events on such
+# objects only in "default".
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $full }}-node-events
+  namespace: default
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $full }}-node-events
+  namespace: default
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $full }}-node-events
+subjects:
+  - kind: ServiceAccount
+    name: {{ $job }}
+    namespace: {{ $ns }}
 {{- end }}
 {{- if or $f.nodeCordon.enabled $f.nodeDrain.enabled }}
 ---
