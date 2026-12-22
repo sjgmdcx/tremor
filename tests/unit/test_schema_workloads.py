@@ -8,7 +8,13 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from tremor.schema import ScaleDownFault, is_node_fault, is_workload_fault, parse_experiment
+from tremor.schema import (
+    RolloutRestartFault,
+    ScaleDownFault,
+    is_node_fault,
+    is_workload_fault,
+    parse_experiment,
+)
 
 DEMO = {"kind": "Deployment", "name": "demo"}
 
@@ -51,3 +57,15 @@ def test_workload_faults_take_no_nodes(valid_yaml: str) -> None:
     fault = {"type": "scale-down", "workload": DEMO, "replicas": 0}
     with pytest.raises(ValidationError, match="only for node faults"):
         parse_experiment(_yaml(valid_yaml, fault, nodes={"names": ["worker-1"]}))
+
+
+def test_rollout_restart_parses(valid_yaml: str) -> None:
+    exp = parse_experiment(_yaml(valid_yaml, {"type": "rollout-restart", "workload": DEMO}))
+    assert isinstance(exp.fault, RolloutRestartFault)
+    assert is_workload_fault(exp)
+
+
+def test_rollout_restart_takes_no_replica_count(valid_yaml: str) -> None:
+    fault = {"type": "rollout-restart", "workload": DEMO, "replicas": 0}
+    with pytest.raises(ValidationError):
+        parse_experiment(_yaml(valid_yaml, fault))

@@ -10,7 +10,12 @@ import pytest
 import yaml
 
 from tremor.engines.base import EngineError, RecordsUndo, UndoAction
-from tremor.engines.workloads import WorkloadEngine, replicas_undoer
+from tremor.engines.workloads import (
+    RESTART_ANNOTATION,
+    WorkloadEngine,
+    replicas_undoer,
+    restart_undoer,
+)
 from tremor.schema import Experiment, parse_experiment
 
 from .fakes import FakeApiException, FakeClock, make_pod
@@ -314,3 +319,203 @@ def test_replicas_undoer_raises_when_refused(valid_yaml: str) -> None:
     w.apps.patch_errors = [FakeApiException(403, "forbidden")]
     with pytest.raises(EngineError, match="forbidden"):
         replicas_undoer(w.apps)(action)
+
+
+# --- rollout restart ----------------------------------------------------------------------
+
+
+def _restart(valid_yaml: str, kind: str = "Deployment", **kw: Any) -> Experiment:
+    fault = {"type": "rollout-restart", "workload": {"kind": kind, "name": "demo"}}
+    return _exp(valid_yaml, fault, **kw)
+
+
+def _stamp(w: World, kind: str = "deployment") -> str | None:
+    template = w.apps.workloads[(kind, "demo")]["spec"]["template"]
+    found = (template["metadata"].get("annotations") or {}).get(RESTART_ANNOTATION)
+    return None if found is None else str(found)
+
+
+@pytest.mark.parametrize(("kind", "key"), KINDS)
+def test_restart_changes_only_the_restart_annotation(valid_yaml: str, kind: str, key: str) -> None:
+    w = _world(key)
+    exp = _restart(valid_yaml, kind)
+    before = w.engine.snapshot(exp)
+    injection = w.engine.inject(exp)
+
+    stamp = _stamp(w, key)
+    assert stamp is not None
+    ((what, body),) = w.apps.patches
+    assert what == f"{key}/demo"
+    assert body["spec"] == {"template": {"metadata": {"annotations": {RESTART_ANNOTATION: stamp}}}}
+    assert injection.targets == [f"{kind.lower()}/demo"]
+    assert injection.details == {"replicas": 3, "restartedAt": stamp}
+
+    result = w.engine.restore(exp, before)
+    assert result.ok, result.detail
+    # A finished restart is not undone: that would only restart every pod again.
+    assert _stamp(w, key) == stamp
+
+
+def test_restart_dry_run_changes_nothing(valid_yaml: str) -> None:
+    w = _world()
+    assert w.engine.inject(_restart(valid_yaml), dry_run=True).dry_run
+    assert w.apps.patches == []
+    assert w.recorded == []
+
+
+def test_the_undo_is_recorded_before_the_restart(valid_yaml: str) -> None:
+    w = _world()
+    seen: list[str | None] = []
+
+    def record(action: UndoAction) -> None:
+        seen.append(_stamp(w))
+        w.recorded.append(action)
+
+    w.engine.set_undo_recorder(record, "run0001")
+    w.engine.inject(_restart(valid_yaml))
+    (action,) = w.recorded
+    assert seen == [None]
+    assert action.kind == "undo-restart"
+    assert action.params == {
+        "namespace": "tremor-demo",
+        "kind": "Deployment",
+        "name": "demo",
+        "uid": "uid-demo",
+        "restartedAt": _stamp(w),
+    }
+    assert action.manual == "kubectl -n tremor-demo rollout undo deployment/demo"
+
+
+@pytest.mark.parametrize(
+    ("kind", "spec", "max_pods", "message"),
+    [
+        ("Deployment", {}, 2, "maxPods"),
+        ("Deployment", {"paused": True}, 3, "paused"),
+        ("Deployment", {"replicas": 0}, 3, "no replicas"),
+        ("StatefulSet", {"updateStrategy": {"type": "OnDelete"}}, 3, "OnDelete"),
+        (
+            "StatefulSet",
+            {"updateStrategy": {"type": "RollingUpdate", "rollingUpdate": {"partition": 1}}},
+            3,
+            "partition",
+        ),
+    ],
+)
+def test_restart_refusals_change_nothing(
+    valid_yaml: str, kind: str, spec: dict[str, Any], max_pods: int, message: str
+) -> None:
+    w = _world({"Deployment": "deployment", "StatefulSet": "stateful_set"}[kind], **spec)
+    for dry_run in (True, False):
+        with pytest.raises(EngineError, match=message):
+            w.engine.inject(_restart(valid_yaml, kind, max_pods=max_pods), dry_run=dry_run)
+    assert w.apps.patches == []
+    assert w.recorded == []
+
+
+def test_restart_does_not_mind_an_autoscaler(valid_yaml: str) -> None:
+    w = _world()
+    w.hpas.targets.append(("Deployment", "demo"))
+    w.engine.inject(_restart(valid_yaml))
+    assert _stamp(w) is not None
+
+
+def test_a_restart_that_never_finishes_is_rolled_back_and_not_called_restored(
+    valid_yaml: str,
+) -> None:
+    """The service may have held, but a rollout that hangs must not pass as success."""
+    w = _world()
+    w.apps.stuck = True
+    exp = _restart(valid_yaml)
+    before = w.engine.snapshot(exp)
+    w.engine.inject(exp)
+    result = w.engine.restore(exp, before)
+    assert not result.ok
+    assert "did not finish" in result.detail
+    assert _stamp(w) is None
+    assert result.manual_actions == []
+
+
+def test_a_stuck_statefulset_needs_a_person_to_delete_the_broken_pod(valid_yaml: str) -> None:
+    w = _world("stateful_set")
+    w.apps.stuck = True
+    exp = _restart(valid_yaml, "StatefulSet")
+    before = w.engine.snapshot(exp)
+    w.engine.inject(exp)
+    result = w.engine.restore(exp, before)
+    assert not result.ok
+    (step,) = result.manual_actions
+    assert "delete" in step
+    assert "statefulset/demo" in step
+
+
+def test_halt_rolls_back_an_unfinished_restart_then_restore_succeeds(valid_yaml: str) -> None:
+    w = _world()
+    w.apps.stuck = True
+    exp = _restart(valid_yaml)
+    before = w.engine.snapshot(exp)
+    injection = w.engine.inject(exp)
+    assert "previous pod template" in w.engine.halt(injection)
+    assert _stamp(w) is None
+    assert w.engine.restore(exp, before).ok
+
+
+def test_halt_leaves_a_finished_restart(valid_yaml: str) -> None:
+    w = _world()
+    injection = w.engine.inject(_restart(valid_yaml))
+    assert "finished" in w.engine.halt(injection)
+    assert _stamp(w) is not None
+
+
+def test_restore_rolls_back_a_restart_whose_response_was_lost(valid_yaml: str) -> None:
+    w = _world()
+    w.apps.stuck = True
+    exp = _restart(valid_yaml)
+    before = w.engine.snapshot(exp)
+    w.apps.lose_response = True
+    with pytest.raises(EngineError, match="timed out"):
+        w.engine.inject(exp)
+    w.apps.lose_response = False
+    assert w.engine.restore(exp, before).ok
+    assert _stamp(w) is None
+
+
+def test_undoing_a_restart_puts_back_the_earlier_restart_annotation(valid_yaml: str) -> None:
+    """Otherwise the template would match no earlier revision and every pod would restart."""
+    earlier = "2026-01-02T03:04:05Z"
+    template = {"metadata": {"labels": {}, "annotations": {RESTART_ANNOTATION: earlier}}}
+    w = _world(template=template)
+    w.apps.stuck = True
+    w.engine.inject(_restart(valid_yaml))
+    assert _stamp(w) != earlier
+    assert w.recorded[0].params["previous"] == earlier
+    assert restart_undoer(w.apps)(w.recorded[0])[0] == "undone"
+    assert _stamp(w) == earlier
+
+
+def test_restart_undoer_outcomes(valid_yaml: str) -> None:
+    w = _world()
+    w.apps.stuck = True
+    w.engine.inject(_restart(valid_yaml))
+    undo, action = restart_undoer(w.apps), w.recorded[0]
+    assert undo(action)[0] == "undone"
+    assert undo(action)[0] == "already-undone"
+
+    # Someone restarted it again since: theirs to finish.
+    w.apps._patch(
+        "deployment",
+        "demo",
+        {
+            "spec": {
+                "template": {
+                    "metadata": {"annotations": {RESTART_ANNOTATION: "2027-01-01T00:00:00Z"}}
+                }
+            }
+        },
+        "someone-else",
+    )
+    assert undo(action)[0] == "left-alone"
+
+    finished = _world()
+    finished.engine.inject(_restart(valid_yaml))
+    assert restart_undoer(finished.apps)(finished.recorded[0])[0] == "already-undone"
+    assert _stamp(finished) is not None
