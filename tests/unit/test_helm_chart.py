@@ -40,6 +40,7 @@ FAULT_ROLES = {
     "node-stop",
     "host-stress",
     "runtime-outage",
+    "network",
 }
 
 
@@ -213,6 +214,7 @@ def test_no_wildcards_and_no_secrets_anywhere(tmp_path: Path) -> None:
         "faults": {
             "podDelete": {"namespaces": ["a"]},
             "podDeleteChaosMesh": {"namespaces": ["b"]},
+            "network": {"namespaces": ["c"]},
             "nodeCordon": {"enabled": True},
             "nodeDrain": {"enabled": True},
             "nodeStop": {"enabled": True},
@@ -307,6 +309,28 @@ def test_chaos_mesh_pod_delete_and_its_recovery(tmp_path: Path) -> None:
     # tremor recover runs in the runner, so it may delete a PodChaos a dead Job left.
     assert rbac.can(RUNNER, "delete", "podchaos", group=group, namespace="shop")
     assert not rbac.can(RUNNER, "create", "podchaos", group=group, namespace="shop")
+
+
+def test_network_faults_and_their_recovery(tmp_path: Path) -> None:
+    rbac = Rbac(render(tmp_path, {"faults": {"network": {"namespaces": ["shop"]}}}))
+    group = "chaos-mesh.org"
+    for verb in ("get", "create", "delete"):
+        assert rbac.can(JOB, verb, "networkchaos", group=group, namespace="shop")
+        assert not rbac.can(JOB, verb, "networkchaos", group=group, namespace="default")
+    assert rbac.can(JOB, "list", "pods", namespace="shop")
+    # Being allowed to slow a namespace's traffic does not allow killing its pods.
+    assert not rbac.can(JOB, "delete", "pods", namespace="shop")
+    assert not rbac.can(JOB, "create", "podchaos", group=group, namespace="shop")
+    # tremor recover runs in the runner, so it may delete a NetworkChaos a dead Job left.
+    assert rbac.can(RUNNER, "delete", "networkchaos", group=group, namespace="shop")
+    assert not rbac.can(RUNNER, "create", "networkchaos", group=group, namespace="shop")
+
+
+def test_network_faults_refuse_protected_namespaces(tmp_path: Path) -> None:
+    values = {**base_values(), "faults": {"network": {"namespaces": ["kube-system"]}}}
+    result = render_raw(values, tmp_path)
+    assert result.returncode != 0
+    assert "kube-system" in result.stderr
 
 
 def test_node_faults_are_off_until_enabled_one_by_one(tmp_path: Path) -> None:
@@ -496,7 +520,9 @@ def test_chaos_mesh_objects_are_held_to_the_same_label(tmp_path: Path) -> None:
     assert rule["apiGroups"] == ["chaos-mesh.org"]
     assert "DELETE" not in rule["operations"]  # undoing a fault is never blocked
     assert f"{api_group()}/chaos" in _expressions(policy)
-    assert "selector.namespaces" in _expressions(policy)
+    assert "object.spec.selector.namespaces" in _expressions(policy)
+    # A NetworkChaos also acts on the pods at the other end, so they are held to it too.
+    assert "object.spec.target.selector.namespaces" in _expressions(policy)
 
 
 def test_run_jobs_are_pinned_to_the_charts_image_and_command(tmp_path: Path) -> None:

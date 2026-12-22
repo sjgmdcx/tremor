@@ -80,6 +80,10 @@ faults:
   # tool config). The runner may delete a PodChaos a dead Job left behind.
   podDeleteChaosMesh:
     namespaces: []
+  # Network latency, loss, partition and bandwidth through a Chaos Mesh NetworkChaos.
+  # Needs runner.engine: chaos-mesh in the tool config.
+  network:
+    namespaces: []
   # Node faults are cluster-scoped and off by default. They also need
   # allowedContexts: [in-cluster] in the tool config.
   nodeCordon:

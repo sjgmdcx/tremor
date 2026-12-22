@@ -1,0 +1,32 @@
+apiVersion: tremor.sjgmdcx.github.io/v1alpha1
+kind: Experiment
+metadata:
+  name: fragile-survives-a-slow-link
+spec:
+  description: >-
+    Cap what the single-replica app can send at 1 megabit per second. Needs Chaos Mesh.
+  hypothesis: >-
+    On a 1mbit link the fragile app still serves its front page within 2 seconds.
+  steadyState:
+    allowedHosts:
+      - 127.0.0.1
+    intervalSeconds: 2
+    probes:
+      - name: fragile-responds
+        type: http
+        url: http://127.0.0.1:30081/
+        expectStatus: 200
+        timeoutSeconds: 2
+  fault:
+    type: network-bandwidth
+    rate: 1mbit
+  blastRadius:
+    namespace: tremor-demo
+    labelSelector: app=fragile
+    maxPods: 1
+  abortConditions:
+    - probe: fragile-responds
+      consecutiveFailures: 3
+  duration: 30s
+  restore:
+    timeoutSeconds: 90
