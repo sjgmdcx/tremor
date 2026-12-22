@@ -701,6 +701,9 @@ def test_a_basic_run_with_only_the_charts_permissions(
     assert report["runId"] == status["runId"]
     assert report["verdict"] == "held"
     assert report["approvedBy"] == "ci"
+    # Read with the Job account's own permission.
+    uid = kubectl("get", "namespace", "kube-system", "-o", "jsonpath={.metadata.uid}")
+    assert report["clusterUid"] == uid
 
 
 @pytest.mark.parametrize(

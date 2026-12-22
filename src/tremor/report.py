@@ -117,6 +117,7 @@ def render_markdown(result: RunResult) -> str:
         "| Field | Value |",
         "| --- | --- |",
         f"| Engine | {result.engine} |",
+        f"| Cluster UID | {f'`{result.cluster_uid}`' if result.cluster_uid else 'not recorded'} |",
         f"| Fault | {exp.fault.type} |",
         f"| Blast radius | namespace `{br.namespace}`, selector `{_cell(br.label_selector)}`, "
         f"max {br.max_pods} pod(s) |",

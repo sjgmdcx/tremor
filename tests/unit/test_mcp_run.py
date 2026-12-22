@@ -9,8 +9,10 @@ import pytest
 
 from tremor import cli
 from tremor.approval import write_approval
+from tremor.cluster import ClusterIdentityError
 from tremor.confirm import ConfirmError, consume_confirmation, create_confirmation
 from tremor.mcp_server import MCPServer
+from tremor.toolconfig import AllowedCluster
 
 NOW = datetime(2026, 12, 19, 22, 30, tzinfo=timezone.utc)
 CONTEXT = "kind-tremor"
@@ -247,3 +249,42 @@ def test_cli_confirm_prints_a_token_once(
     assert token not in "".join(
         p.read_text(encoding="utf-8") for p in dirs["confirm"].glob("*.json")
     )
+
+
+UID = "3f1c2a34-9b1d-4a53-8a70-0f6f3d1f6f10"
+OTHER = "aaaaaaaa-0000-4000-8000-000000000001"
+
+
+@pytest.mark.parametrize("name", [None, CONTEXT])
+@pytest.mark.parametrize(("actual", "runs"), [(UID, 1), (OTHER, 0), (None, 0)])
+def test_an_entry_with_a_cluster_uid_must_match_the_cluster(
+    dirs: dict[str, Path],
+    runner: FakeRun,
+    experiment_file: Path,
+    name: str | None,
+    actual: str | None,
+    runs: int,
+) -> None:
+    def read(context: str | None) -> str:
+        assert context == CONTEXT
+        if actual is None:
+            raise ClusterIdentityError("403 Forbidden")
+        return actual
+
+    token = _prepared(dirs, experiment_file)
+    server = MCPServer(
+        report_dir=dirs["reports"],
+        findings_dir=dirs["findings"],
+        approvals_dir=dirs["approvals"],
+        experiments_dir=dirs["experiments"],
+        confirm_dir=dirs["confirm"],
+        allowed_contexts=[AllowedCluster(name=name, cluster_uid=UID)],
+        read_cluster_uid=read,
+        run_cmd=runner,
+        clock=lambda: NOW,
+    )
+
+    out = _call(server, {"file": str(experiment_file), "context": CONTEXT, "token": token})
+
+    assert out["_isError"] is (runs == 0)
+    assert len(runner.calls) == runs
