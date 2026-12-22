@@ -8,9 +8,9 @@ import time
 from typing import Any
 
 import pytest
-from tremor.otlp import HEADERS_ENV, OtlpError, RunTrace, exporter_headers
 
 from tremor.killswitch import HaltFlag
+from tremor.otlp import HEADERS_ENV, OtlpError, RunTrace, exporter_headers
 from tremor.runner import RunResult, run_experiment
 from tremor.schema import Experiment, parse_experiment
 
