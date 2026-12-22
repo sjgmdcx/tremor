@@ -92,7 +92,7 @@ class FakeBucket:
         parts = urlsplit(url)
         if not parts.query:
             return 200, self.objects[unquote(parts.path).lstrip("/")]
-        query = {k: v[0] for k, v in parse_qs(parts.query).items()}
+        query = {k: v[0] for k, v in parse_qs(parts.query, keep_blank_values=True).items()}
         assert query["list-type"] == "2"
         keys = sorted(k for k in self.objects if k.startswith(query["prefix"]))
         start = int(query.get("continuation-token", "0").rstrip("="))
