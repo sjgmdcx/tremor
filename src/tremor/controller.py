@@ -7,11 +7,18 @@ each approval one step on:
 ``Pending`` / ``Stale`` / ``Waiting``
     Not runnable yet: no valid Experiment, the spec changed since approval, or
     another run holds the experiment or its blast radius, or the kill switch is on.
+``Scheduled``
+    The experiment has a ``schedule`` and the next time has not come. Such an approval
+    stands for every run: it goes through ``Starting`` and ``Running`` each time, keeps
+    its latest runs in ``runs`` and comes back here. A time that falls outside the
+    change windows is recorded as ``Refused``, and one that could not start within its
+    deadline as ``Missed``. It stops for good when the schedule ends, or when a run
+    may have left damage behind.
 ``Starting`` -> ``Running``
     The runner has named a Job for it, then created it, and the Job is active.
 ``Completed`` / ``Failed`` / ``Refused``
-    Final. An approval is spent once its Job has run, so a new run needs a new
-    approval. ``Completed`` means the run finished and has a verdict, whatever the
+    Final. Without a schedule, an approval is spent once its Job has run, so a new run
+    needs a new approval. ``Completed`` means the run finished and has a verdict, whatever the
     verdict. ``Refused`` includes an approval picked up outside the tool config's change
     windows: it does not wait for the next one. ``Failed`` means the Job ended without a
     result, which usually means its pod was killed; the runner then sweeps the fault
@@ -29,13 +36,13 @@ import hashlib
 import json
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 
 from pydantic import ValidationError
 
 from tremor.apigroup import API_GROUP_ENV
-from tremor.changewindow import refuse_now
+from tremor.changewindow import refuse_now, seconds_needed
 from tremor.handoff import VOLUME_DIR
 from tremor.killswitch import HaltFlag
 from tremor.lease import LeaseApi, blast_radius_key, holder_of, lease_name
@@ -48,6 +55,7 @@ from tremor.resources import (
     label_prefix,
     spec_hash,
 )
+from tremor.schedule import Schedule
 from tremor.schema import Experiment, ExperimentLoadError, experiment_from_document
 from tremor.toolconfig import ToolConfig
 
@@ -59,6 +67,23 @@ IN_FLIGHT_PHASES = frozenset({"Starting", "Running"})
 MANAGED_BY = {"app.kubernetes.io/name": "tremor", "app.kubernetes.io/component": "run"}
 #: Kept free for restore and the report after the fault window ends.
 JOB_DEADLINE_MARGIN_SECONDS = 600
+#: How many past runs a standing approval lists in its status.
+RUNS_KEPT = 10
+#: What each of them keeps from the status it had while it ran.
+_RUN_KEYS = (
+    "scheduledAt",
+    "phase",
+    "job",
+    "startedAt",
+    "finishedAt",
+    "verdict",
+    "runStatus",
+    "runId",
+    "restoreOk",
+    "message",
+    "refusal",
+    "reports",
+)
 CONFIG_DIR = "/etc/tremor"
 NONROOT_UID = 65532
 #: The Job's only writable path: an emptyDir, since the root filesystem is read-only.
@@ -132,6 +157,53 @@ class _Parsed:
 
 def _ts(at: datetime) -> str:
     return at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _time(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        # fromisoformat accepts "Z" only from Python 3.11.
+        at = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return at if at.tzinfo is not None else at.replace(tzinfo=timezone.utc)
+
+
+def _carried(status: dict[str, Any]) -> dict[str, Any]:
+    """What a standing approval keeps from one phase to the next."""
+    kept: dict[str, Any] = {}
+    if status.get("runs"):
+        kept["runs"] = status["runs"]
+    last = (status.get("schedule") or {}).get("lastScheduledAt")
+    if last:
+        kept["schedule"] = {"lastScheduledAt": last}
+    return kept
+
+
+def _with_run(status: dict[str, Any], run: dict[str, Any]) -> list[dict[str, Any]]:
+    record = {k: run[k] for k in _RUN_KEYS if run.get(k) is not None}
+    if "message" in record:
+        record["message"] = str(record["message"])[:500]
+    return [record, *(status.get("runs") or [])][:RUNS_KEPT]
+
+
+def _after_scheduled_run(status: dict[str, Any]) -> dict[str, Any]:
+    """A standing approval's status once one of its runs is over.
+
+    A run that ended without a result, or whose restore failed, may have left damage. It
+    stops the schedule, so the next run never starts on top of it.
+    """
+    runs = _with_run(status, status)
+    if status.get("phase") == "Failed" or status.get("restoreOk") is False:
+        return {
+            **status,
+            "phase": "Failed",
+            "message": f"{status.get('message')}. The schedule has stopped; approve the "
+            "experiment again once its target is healthy",
+            "runs": runs,
+        }
+    return {**_carried(status), "runs": runs}
 
 
 def job_name_for(experiment: str, approval_uid: str) -> str:
@@ -368,6 +440,8 @@ class _Reconciler:
         } - {None}
         #: Why no Job may start now, or None. The kill switch being unreadable counts.
         self.halted = self._halted()
+        #: approval name -> what a standing approval carries on from, where that changed
+        self.current: dict[str, dict[str, Any]] = {}
         #: approval name -> desired status
         self.desired: dict[str, dict[str, Any]] = {}
 
@@ -405,12 +479,21 @@ class _Reconciler:
     def _retry_create(self, apr: dict[str, Any], cur: dict[str, Any]) -> dict[str, Any]:
         name = apr["spec"]["experiment"]
         parsed = self.experiments.get(name)
+        due = _time(cur.get("scheduledAt"))
         if parsed is None or parsed.experiment is None or parsed.digest != apr["spec"]["specHash"]:
             return {
                 **cur,
-                "phase": "Failed",
+                "phase": "Failed" if due is None else "Missed",
                 "finishedAt": _ts(self.now),
                 "message": "the Experiment changed or was removed before its Job was created",
+            }
+        schedule = parsed.experiment.schedule
+        if schedule is not None and due is not None and self._is_late(schedule, due):
+            return {
+                **cur,
+                "phase": "Missed",
+                "finishedAt": _ts(self.now),
+                "message": f"Job {cur['job']} could not be created in time",
             }
         image = self.ctx.job_image
         key = blast_radius_key(parsed.experiment)
@@ -477,13 +560,19 @@ class _Reconciler:
                 self.desired[name] = cur
                 continue
             if cur.get("job") and cur.get("phase") in IN_FLIGHT_PHASES:
-                self.desired[name] = self._follow(apr, cur)
-                if self.desired[name].get("phase") in IN_FLIGHT_PHASES:
-                    in_flight.add(str(apr["spec"]["experiment"]))
-                continue
+                cur = self._follow(apr, cur)
+                over = cur.get("phase") not in IN_FLIGHT_PHASES
+                if over and cur.get("scheduledAt"):
+                    cur = _after_scheduled_run(cur)
+                if "phase" in cur:
+                    self.desired[name] = cur
+                    if not over:
+                        in_flight.add(str(apr["spec"]["experiment"]))
+                    continue
+            self.current[name] = cur
             status, parsed = self._judge(apr)
             if status is not None:
-                self.desired[name] = status
+                self.desired[name] = {**_carried(cur), **status}
                 continue
             if parsed is None:
                 continue
@@ -494,6 +583,9 @@ class _Reconciler:
     def _start_one(self, exp_name: str, waiting: list[dict[str, Any]], busy: bool) -> None:
         parsed = self.experiments[exp_name]
         if parsed.experiment is None:
+            return
+        if parsed.experiment.schedule is not None:
+            self._start_scheduled(parsed, parsed.experiment.schedule, waiting, busy)
             return
         refusal = refuse_now(self.ctx.config.change_windows, parsed.experiment, self.now)
         if refusal is not None:
@@ -517,43 +609,142 @@ class _Reconciler:
                 "message": "another run of this experiment is in progress",
             }
             return
-        if self.halted is not None:
-            self.desired[first["metadata"]["name"]] = {
-                "phase": "Waiting",
-                "message": self.halted[:1000],
-            }
-            return
-        key = blast_radius_key(parsed.experiment)
-        holder = holder_of(self.leases, self.ctx.namespace, lease_name(key), self.now)
-        reason = None
-        if key in self.busy_keys:
-            reason = f"blast radius {key} is busy with another Tremor run"
-        elif holder is not None:
-            reason = f"blast radius {key} is held by {holder}"
-        image = self.ctx.job_image
         name = str(first["metadata"]["name"])
-        if reason:
+        reason = self._held_back(parsed.experiment)
+        if reason is not None:
             self.desired[name] = {"phase": "Waiting", "message": reason}
             return
+        uid = str(first["metadata"].get("uid") or name)
+        self._launch(parsed, parsed.experiment, first, job_name_for(exp_name, uid))
+
+    def _held_back(self, experiment: Experiment) -> str | None:
+        """Why a run that is otherwise ready must wait: the kill switch or another run."""
+        if self.halted is not None:
+            return self.halted[:1000]
+        key = blast_radius_key(experiment)
+        if key in self.busy_keys:
+            return f"blast radius {key} is busy with another Tremor run"
+        holder = holder_of(self.leases, self.ctx.namespace, lease_name(key), self.now)
+        return None if holder is None else f"blast radius {key} is held by {holder}"
+
+    def _launch(
+        self,
+        parsed: _Parsed,
+        experiment: Experiment,
+        apr: dict[str, Any],
+        job_name: str,
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        name = str(apr["metadata"]["name"])
+        image = self.ctx.job_image
         if image is None:
             self.desired[name] = {
+                **_carried(self.current.get(name) or {}),
                 "phase": "Pending",
                 "message": "no image for run Jobs: set runner.jobImage in the tool config "
                 "or TREMOR_RUNNER_IMAGE on the runner",
             }
             return
-        job_name = job_name_for(exp_name, str(first["metadata"].get("uid") or name))
         status = {
             "phase": "Starting",
             "job": job_name,
             "specHash": parsed.digest,
             "startedAt": _ts(self.now),
             "message": f"starting Job {job_name}",
+            **(extra or {}),
         }
         # Record the Job's name before creating it, so the Job can check it was meant.
-        self._write_approval(first, status)
+        self._write_approval(apr, status)
         self.desired[name] = status
-        self._create(parsed, first, job_name, image, key)
+        self._create(parsed, apr, job_name, image, blast_radius_key(experiment))
+
+    # --- schedules --------------------------------------------------------------------
+
+    def _is_late(self, schedule: Schedule, due: datetime) -> bool:
+        return self.now - due > timedelta(seconds=schedule.starting_deadline_seconds)
+
+    def _due(self, schedule: Schedule, apr: dict[str, Any]) -> datetime | None:
+        """The newest scheduled time this approval has not dealt with yet.
+
+        Times from before the approval was created are not its business.
+        """
+        cur = self.current.get(str(apr["metadata"]["name"])) or {}
+        since = _time((cur.get("schedule") or {}).get("lastScheduledAt")) or _time(
+            apr["metadata"].get("creationTimestamp")
+        )
+        return None if since is None else schedule.latest_due(since, self.now)
+
+    def _start_scheduled(
+        self, parsed: _Parsed, schedule: Schedule, waiting: list[dict[str, Any]], busy: bool
+    ) -> None:
+        """Start the run that is due on the oldest approval; the others stand by."""
+        standby = waiting if busy else waiting[1:]
+        for apr in standby:
+            name = str(apr["metadata"]["name"])
+            kept = _carried(self.current.get(name) or {})
+            passed = self._due(schedule, apr)
+            if passed is not None:
+                # Left to the approval in force, so taking over later catches up on nothing.
+                kept["schedule"] = {"lastScheduledAt": _ts(passed)}
+            self.desired[name] = {
+                **kept,
+                "phase": "Waiting",
+                "message": "an earlier approval of this schedule is in force",
+            }
+        if not busy:
+            self._advance(parsed, schedule, waiting[0])
+
+    def _advance(self, parsed: _Parsed, schedule: Schedule, apr: dict[str, Any]) -> None:
+        if parsed.experiment is None:
+            return
+        name = str(apr["metadata"]["name"])
+        cur = self.current.get(name) or {}
+        kept = _carried(cur)
+        due = self._due(schedule, apr)
+        if due is not None:
+            run: dict[str, Any] = {"scheduledAt": _ts(due), "finishedAt": _ts(self.now)}
+            dealt_with = {"lastScheduledAt": _ts(due)}
+            refusal = refuse_now(self.ctx.config.change_windows, parsed.experiment, self.now)
+            held_back = self._held_back(parsed.experiment)
+            if self._is_late(schedule, due):
+                why = cur.get("message") if cur.get("phase") in {"Waiting", "Pending"} else None
+                limit = schedule.starting_deadline_seconds
+                run["phase"] = "Missed"
+                run["message"] = f"not started within {limit}s of its time" + (
+                    f": {why}" if why else ""
+                )
+            elif refusal is not None:
+                run["phase"] = "Refused"
+                run["message"] = refusal.message
+                run["refusal"] = refusal.to_status()
+            elif held_back is not None:
+                self.desired[name] = {**kept, "phase": "Waiting", "message": held_back}
+                return
+            else:
+                uid = str(apr["metadata"].get("uid") or name)
+                job_name = job_name_for(str(parsed.obj["metadata"]["name"]), f"{uid}/{_ts(due)}")
+                extra = {**kept, "scheduledAt": _ts(due), "schedule": dealt_with}
+                self._launch(parsed, parsed.experiment, apr, job_name, extra)
+                return
+            log.info("scheduled run of approval %s: %s, %s", name, run["phase"], run["message"])
+            kept = {"runs": _with_run(kept, run), "schedule": dealt_with}
+        following = schedule.next_after(self.now)
+        if following is None:
+            self.desired[name] = {
+                **kept,
+                "phase": "Completed",
+                "message": f"the schedule ended on {schedule.until}",
+            }
+            return
+        blocked = self.ctx.config.change_windows.blocked(
+            following, seconds_needed(parsed.experiment)
+        )
+        self.desired[name] = {
+            **kept,
+            "phase": "Scheduled",
+            "schedule": {**kept.get("schedule", {}), "nextRunAt": _ts(following)},
+            "message": f"the next run will be refused: {blocked}" if blocked else None,
+        }
 
     # --- experiments ----------------------------------------------------------------
 
@@ -567,7 +758,9 @@ class _Reconciler:
             "observedGeneration": (parsed.obj.get("metadata") or {}).get("generation"),
             "observedSpecHash": parsed.digest,
         }
-        runs = [(a, s) for a, s in mine if s.get("job")]
+        # A standing approval's past runs count like those of approvals used once.
+        history = [(a, r) for a, s in mine for r in (s, *(s.get("runs") or []))]
+        runs = [(a, r) for a, r in history if r.get("job")]
         last = max(runs, key=lambda r: str(r[1].get("startedAt") or ""), default=None)
         if last is not None:
             a, s = last
@@ -586,11 +779,11 @@ class _Reconciler:
         refusals = [
             {
                 "approval": a["metadata"]["name"],
-                "at": s.get("finishedAt"),
-                "message": s.get("message"),
+                "at": r.get("finishedAt"),
+                "message": r.get("message"),
             }
-            for a, s in mine
-            if s.get("refusal")
+            for a, r in history
+            if r.get("refusal") or r.get("phase") == "Missed"
         ]
         if refusals:
             base["lastRefusal"] = max(refusals, key=lambda r: str(r["at"] or ""))
@@ -599,6 +792,15 @@ class _Reconciler:
         phases = {s.get("phase") for _, s in mine}
         if phases & IN_FLIGHT_PHASES:
             return {**base, "phase": "Running", "message": None}
+        scheduled = [s for _, s in mine if s.get("phase") == "Scheduled"]
+        if scheduled:
+            status = scheduled[0]
+            return {
+                **base,
+                "phase": "Scheduled",
+                "nextRunAt": (status.get("schedule") or {}).get("nextRunAt"),
+                "message": status.get("message"),
+            }
         waiting = [s for _, s in mine if s.get("phase") == "Waiting"]
         if waiting:
             return {**base, "phase": "Waiting", "message": waiting[0].get("message")}
