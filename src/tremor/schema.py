@@ -311,7 +311,7 @@ class NetworkPeer(_Model):
     label_selector: NonBlank | None = None
     #: Refuse to inject if more pods than this match ``labelSelector``. Pods only.
     max_pods: int | None = Field(default=None, ge=1, le=MAX_PODS_CEILING)
-    cidrs: list[str] | None = Field(default=None, min_length=1, max_length=20)
+    cidrs: list[str] | None = level(INTERNAL, default=None, min_length=1, max_length=20)
 
     @field_validator("cidrs")
     @classmethod

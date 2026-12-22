@@ -17,6 +17,7 @@ from tremor.schema import (
     is_network_fault,
     parse_experiment,
 )
+from tremor.sensitivity import INTERNAL, KEY
 
 PEER_PODS = {"labelSelector": "app=db"}
 
@@ -154,3 +155,8 @@ def test_network_faults_take_no_nodes(valid_yaml: str) -> None:
     data["nodes"] = {"names": ["worker-1"]}
     with pytest.raises(ValidationError, match="nodes"):
         parse_experiment(yaml.safe_dump(data))
+
+
+def test_addresses_stay_internal_in_the_run_record() -> None:
+    schema = NetworkPartitionFault.model_json_schema(by_alias=True)
+    assert schema["$defs"]["NetworkPeer"]["properties"]["cidrs"][KEY] == INTERNAL

@@ -634,7 +634,8 @@
             }
           ],
           "default": null,
-          "title": "Cidrs"
+          "title": "Cidrs",
+          "x-tremor-sensitivity": "internal"
         }
       },
       "title": "NetworkPeer",
