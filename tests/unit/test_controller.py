@@ -619,5 +619,5 @@ def test_the_result_names_valid_experiments_and_counts_running_ones(
 ) -> None:
     _started(cluster, manifest)
     result = _reconcile(cluster)
-    assert result.experiments == ["demo-survives-pod-loss"]
+    assert result.experiments == {"demo-survives-pod-loss": "pod-delete"}
     assert result.running == 1

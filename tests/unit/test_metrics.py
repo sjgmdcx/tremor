@@ -41,10 +41,12 @@ def test_a_finished_run_is_counted_with_its_verdict() -> None:
 
 def test_series_start_at_zero_so_increase_sees_the_first_run() -> None:
     m = RunnerMetrics()
-    m.observe(ReconcileResult(experiments=["demo"]))
+    m.observe(ReconcileResult(experiments={"demo": "pod-delete"}))
     assert _value(m, 'tremor_runs_total{experiment="demo",result="completed"}') == 0
     assert _value(m, 'tremor_aborts_total{cause="probe",experiment="demo"}') == 0
     assert _value(m, 'tremor_restore_failures_total{experiment="demo"}') == 0
+    assert _value(m, 'tremor_restore_duration_seconds_count{fault="pod-delete"}') == 0
+    assert _value(m, 'tremor_restore_duration_seconds_bucket{fault="pod-delete",le="5"}') == 0
 
 
 def test_a_run_without_a_result_has_no_verdict() -> None:
@@ -138,14 +140,14 @@ def test_only_the_leader_reports_cluster_state() -> None:
 
 def test_label_values_are_escaped() -> None:
     m = RunnerMetrics()
-    m.observe(ReconcileResult(experiments=['a"b\\c\nd']))
+    m.observe(ReconcileResult(experiments={'a"b\\c\nd': "pod-delete"}))
     assert 'experiment="a\\"b\\\\c\\nd"' in m.render()
 
 
 def test_every_family_has_help_and_type() -> None:
     m = RunnerMetrics()
     m.set_leading(True)
-    m.observe(ReconcileResult(experiments=["demo"]))
+    m.observe(ReconcileResult(experiments={"demo": "pod-delete"}))
     m.read_ledger(MemoryStore(), NOW)
     text = m.render()
     assert text.endswith("\n")
