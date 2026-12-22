@@ -19,8 +19,13 @@
 # tremor.<owner>.github.io. $TREMOR_API_GROUP overrides it. See docs/fork-guide.md.
 # apiGroup: tremor.your-org.example
 
-# Exact kubeconfig context names that node faults, control-plane faults and the
-# MCP run tool may target. Empty means none.
+# What node faults, control-plane faults and the MCP run tool may target: exact
+# kubeconfig context names, or clusters by the UID of their kube-system namespace,
+# because a context name is a local label. Empty means none. An entry with both holds
+# every run under that name to that cluster. Read the UID with:
+#   kubectl get namespace kube-system -o jsonpath='{.metadata.uid}'
+#   - name: staging
+#     clusterUid: 3f1c2a34-9b1d-4a53-8a70-0f6f3d1f6f10
 allowedContexts: []
 
 # Added to kube-system, kube-public and kube-node-lease, which are always protected.

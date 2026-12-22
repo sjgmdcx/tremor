@@ -226,6 +226,7 @@ What it does not do yet:
 `report.json` is the machine-readable record of a run, with camelCase keys. Consumers should check `schemaVersion` (currently `1`) and treat a higher number as unknown. Besides the status, verdict, probe results, injection and restore details it records:
 
 - `context`: the kubeconfig context passed with `--context`, or null for the current context. Node and control-plane faults record the current context's name. A run started by the in-cluster runner records `in-cluster`.
+- `clusterUid`: the UID of the cluster's `kube-system` namespace, which says which cluster the run was on whatever its context was called. Null if Tremor could not read it (`tremor run` prints why) and in observe mode, where Tremor does not contact the cluster. A cluster restored from another's etcd snapshot has the same UID as the original.
 - `expect`: the `--expect` value (`held` or `aborted`) the run was judged against.
 - `startedBy`: who or what started the run, from `--started-by` or `$TREMOR_STARTED_BY`. Null when neither is set. Tremor never fills it in from the operating system.
 - `abortCause`: what stopped a run early: `probe`, `kill-switch` or `interrupted`. Null if it was not stopped.
@@ -259,7 +260,7 @@ Tags are listed in order of first occurrence, without duplicates. A clean run ha
 
 ### Field sensitivity
 
-`tremor schema` prints the JSON Schema of `report.json`, also committed as `schemas/report.schema.json`. Every field carries an `x-tremor-sensitivity` level: `public` (safe to show and to send to sinks, trackers and agents), `conditional` (show it, but send it outside Tremor only if allowed; the kubeconfig `context` name) or `internal` (probe URLs and queries, `allowedHosts`, and the free-text `detail`, `abortReason`, `haltNote` and `error` fields). A level on a nested field overrides the level of the field containing it. Use the symptom tags, not the free text, when sending results outside Tremor.
+`tremor schema` prints the JSON Schema of `report.json`, also committed as `schemas/report.schema.json`. Every field carries an `x-tremor-sensitivity` level: `public` (safe to show and to send to sinks, trackers and agents), `conditional` (show it, but send it outside Tremor only if allowed; the kubeconfig `context` name and `clusterUid`) or `internal` (probe URLs and queries, `allowedHosts`, and the free-text `detail`, `abortReason`, `haltNote` and `error` fields). A level on a nested field overrides the level of the field containing it. Use the symptom tags, not the free text, when sending results outside Tremor.
 
 ## Staged commands and approval
 
@@ -438,13 +439,13 @@ What this does not guarantee:
 
 `tremor mcp` serves read-only tools to an agent over stdio, using the Model Context Protocol. It has no dependency beyond Tremor itself. The tools are `validate`, `plan`, `list_findings`, `get_report` and `list_experiments`, and each is annotated read-only. Running always needs a person outside the agent's session, through the [gated run tool](#gated-run-tool) or a [GitHub-hosted run](#github-hosted-runs).
 
-Outputs leave out internal fields: abort and halt notes, errors, the kubeconfig context, probe URLs, queries, allowed hosts and probe detail. `get_report` accepts plain names only, so it cannot read outside the report directory.
+Outputs leave out internal fields: abort and halt notes, errors, the kubeconfig context, the cluster UID, probe URLs, queries, allowed hosts and probe detail. `get_report` accepts plain names only, so it cannot read outside the report directory.
 
 ## Gated run tool
 
 `tremor mcp` also offers `run_approved`, which runs an approved experiment on behalf of an agent. It refuses unless all four checks pass:
 
-1. The context is on the allowlist. The allowlist is `allowedContexts` in Tremor's [tool config](#tool-config), shared with node faults. `--allow-context NAME` adds a context for this server only. The default is none, so the tool refuses everything.
+1. The context is on the allowlist. The allowlist is `allowedContexts` in Tremor's [tool config](#tool-config), shared with node faults. `--allow-context NAME` adds a context for this server only. An entry with a `clusterUid` is checked against the cluster the context reaches, and a [pin](#naming-a-cluster-by-its-uid) in the config still holds for a name given with the flag. The default is none, so the tool refuses everything.
 2. The file has an approval whose hash matches its current bytes, as `run --approved` requires.
 3. The caller presents a single-use token. A person creates it outside the agent's session with `tremor confirm FILE --context NAME`, which prints the token once and lasts ten minutes by default.
 4. The token matches this file and context, has not expired, and has not been used.
@@ -459,7 +460,7 @@ For teams that want approval and tracking inside GitHub, `tremor mcp` can ask fo
 
 The two tools appear only when `githubRuns` is set in the [tool config](#tool-config) and `TREMOR_GITHUB_TOKEN` is set:
 
-- `request_github_run(file, context)` checks the context allowlist and that the file has an approval matching its current bytes, as `run_approved` does. It then opens a request issue with the experiment, the repository-relative file path, the context and the file hash, labelled `tremor-run` and `tremor-run/awaiting-approval`. With a Project configured, the issue goes on the Project with Status `Awaiting approval`.
+- `request_github_run(file, context)` checks the context allowlist, by name only, and that the file has an approval matching its current bytes, as `run_approved` does. It then opens a request issue with the experiment, the repository-relative file path, the context and the file hash, labelled `tremor-run` and `tremor-run/awaiting-approval`. With a Project configured, the issue goes on the Project with Status `Awaiting approval`.
 - `get_github_run(request)` reads a request back: `awaiting-approval`, `running`, `held`, `refuted`, `aborted`, `failed`, `rejected` or `cancelled`, with who approved or rejected it.
 
 There is no tool to approve, cancel or abort.
@@ -480,7 +481,7 @@ A label from anyone else is removed and the request keeps waiting. A changed fil
 
 **Environment gate (Enterprise, or public repositories).** `request_github_run` dispatches [tremor-run.yml](examples/github/tremor-run.yml) straight away. Its job uses the `tremor-chaos` environment, so GitHub holds the job, and withholds the environment's secrets, until a required reviewer approves the deployment. `tremor github-run start` then checks that the run is the one the request dispatched, the inputs and file hash match the request, the context is allowed, and there is an approving review and no rejection. GitHub only offers required reviewers in private repositories on GitHub Enterprise. On Free, Pro and Team they work in public repositories only, and Tremor refuses public request repositories because requests name contexts. So most teams want the label gate.
 
-In both, `tremor run --approved` still checks the committed approval record, the last step records the outcome on the issue and Project with `if: always()`, and the report is kept as a workflow artifact for 30 days. The run summary posted on the issue holds only status, verdict and whether restore succeeded.
+In both, `tremor run --approved` still checks the committed approval record, the last step records the outcome on the issue and Project with `if: always()`, and the report is kept as a workflow artifact for 30 days. The start step also checks the context by name only, because it runs before the kubeconfig is written. A [pinned](#naming-a-cluster-by-its-uid) context is checked by `tremor run`, if the job has your tool config through `$TREMOR_CONFIG`. The run summary posted on the issue holds only status, verdict and whether restore succeeded.
 
 ### Setting it up
 
@@ -627,7 +628,7 @@ Limits:
 
 Each one is checked before anything changes, on dry runs too. A refusal changes nothing.
 
-- **Context allowlist.** The kube context must be listed in `allowedContexts` in the tool config. It is empty by default, so node faults are refused until an operator lists a context. With no `--context`, Tremor reads the kubeconfig's current context and checks that. If it cannot tell, it refuses. Nothing on the command line can widen the list for `tremor run`.
+- **Context allowlist.** The kube context, or [its cluster](#naming-a-cluster-by-its-uid), must be listed in `allowedContexts` in the tool config. It is empty by default, so node faults are refused until an operator lists a context. With no `--context`, Tremor reads the kubeconfig's current context and checks that. If it cannot tell, it refuses. Nothing on the command line can widen the list for `tremor run`.
 - **Explicit nodes and hard caps.** `nodes.names` lists each node by exact name, at most 3. The tool config's `nodeFaults.maxNodes` (default 1) caps it further. Drains are also capped by `maxEvictions`.
 - **No control-plane nodes.** Nodes labelled `node-role.kubernetes.io/control-plane` or `master` are refused.
 - **Not the runner's own node.** Inside a pod, Tremor needs `TREMOR_NODE_NAME` (set it from the downward API, `spec.nodeName`) or must be able to read its own pod. If it cannot tell its node, it refuses. Outside the cluster, it refuses a node whose name or addresses match this host's names or addresses. That outside check is best effort.
@@ -720,7 +721,7 @@ What this cannot guarantee: if the host running kind restarts mid-fault, the bac
 Tremor's own config is separate from experiment files. It belongs to whoever operates Tremor, not to whoever writes experiments, and it holds every organisation setting. It lives at `$TREMOR_CONFIG` or `~/.config/tremor/config.yaml`. A missing file means nothing is allowed. A fork keeps it at `config/tremor.yaml`, copied from [`config/tremor.example.yaml`](config/tremor.example.yaml), and mounts it from a ConfigMap in a cluster. The [fork guide](docs/fork-guide.md) explains the layout and how to merge upstream without conflicts, and the [upgrade notes](docs/upgrade-notes.md) list what changed.
 
 ```yaml
-allowedContexts: [kind-tremor-nodes]   # exact names; node faults, control-plane faults, MCP run tool
+allowedContexts: [kind-tremor-nodes]   # exact names or cluster UIDs; node faults, control-plane faults, MCP run tool
 protectedNamespaces: [monitoring]      # added to the built-in protected namespaces
 nodeFaults:
   maxNodes: 1                          # 1 to 3
@@ -773,6 +774,26 @@ uv run tremor run examples/kind/nodes/drain-worker.tremor.yaml --context kind-tr
 make e2e-nodes                           # the end-to-end tests
 make e2e-runtime                         # runtime outage; builds chaosd, needs Go
 ```
+
+### Naming a cluster by its UID
+
+A context name is a label in a local kubeconfig. Anyone can rename it, or point it at another cluster. The UID of the `kube-system` namespace belongs to the cluster itself, so an `allowedContexts` entry can use that instead of a name, or as well as one:
+
+```yaml
+allowedContexts:
+  - kind-tremor                                          # this name, whatever it reaches
+  - name: staging                                        # this name, only while it reaches this cluster
+    clusterUid: 3f1c2a34-9b1d-4a53-8a70-0f6f3d1f6f10
+  - clusterUid: 8d0e7c11-52c4-4b8e-9a53-6b1f0c9d2e77     # this cluster, whatever the context is called
+```
+
+Read a cluster's UID with `kubectl get namespace kube-system -o jsonpath='{.metadata.uid}'`, or copy `clusterUid` from a report.
+
+- An entry with both is a pin, and it holds for every `tremor run`, dry runs and pod faults included, not only the faults that need the allowlist. If the name reaches another cluster, or Tremor cannot read the UID, nothing is run. A plain entry with the same name does not loosen it. To accept several clusters under one name, add an entry for each.
+- A pin covers its own name only. The same cluster under another context name is not pinned, so an entry without a name is what allows a cluster however it is reached.
+- `in-cluster` can be pinned too, which stops a tool config copied to another cluster from working there.
+- The account needs `get` on the `kube-system` namespace object. The Helm chart grants run Jobs that and nothing else in `kube-system`.
+- This guards against a mistaken or renamed context. It does not stop someone who can edit the tool config, or who controls the API server that answers.
 
 ## Runner image
 

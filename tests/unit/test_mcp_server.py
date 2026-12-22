@@ -126,6 +126,7 @@ def test_get_report_strips_internal_fields(
     for internal in ("abortReason", "haltNote", '"error"', "allowedHosts", "127.0.0.1"):
         assert internal not in text
     assert "context" not in out
+    assert "clusterUid" not in out
 
 
 @pytest.mark.parametrize("name", ["../etc", "a/b", ".."])

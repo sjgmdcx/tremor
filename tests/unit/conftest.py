@@ -31,3 +31,11 @@ def memory_switch(monkeypatch: pytest.MonkeyPatch) -> MemorySwitch:
 def no_event_api(monkeypatch: pytest.MonkeyPatch) -> None:
     """Unit tests never reach a cluster to write Events."""
     monkeypatch.setattr(cli, "build_event_api", lambda context: MagicMock())
+
+
+@pytest.fixture(autouse=True)
+def cluster_uid(monkeypatch: pytest.MonkeyPatch) -> str:
+    """Unit tests never reach a cluster for its identity."""
+    uid = "00000000-0000-4000-8000-000000000000"
+    monkeypatch.setattr(cli, "read_cluster_uid", lambda context: uid)
+    return uid

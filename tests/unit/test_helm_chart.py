@@ -233,12 +233,29 @@ def test_no_wildcards_and_no_secrets_anywhere(tmp_path: Path) -> None:
 def test_default_install_grants_no_fault_and_nothing_outside_its_namespace(tmp_path: Path) -> None:
     docs = render(tmp_path)
     rbac = Rbac(docs)
-    assert of_kind(docs, "ClusterRoleBinding") == []
+    (binding,) = of_kind(docs, "ClusterRoleBinding")
+    assert binding["metadata"]["name"] == "tremor-cluster-identity"
     assert {b["metadata"]["namespace"] for b in of_kind(docs, "RoleBinding")} == {NAMESPACE}
     for who in (RUNNER, JOB):
         assert not rbac.can(who, "delete", "pods", namespace="tremor-demo")
         assert not rbac.can(who, "delete", "pods", namespace=NAMESPACE)
         assert not rbac.can(who, "patch", "nodes")
+
+
+def test_run_jobs_may_read_the_cluster_identity_and_no_other_namespace(tmp_path: Path) -> None:
+    docs = render(tmp_path)
+    role = named(docs, "ClusterRole", "tremor-cluster-identity")
+    assert role["rules"] == [
+        {
+            "apiGroups": [""],
+            "resources": ["namespaces"],
+            "resourceNames": ["kube-system"],
+            "verbs": ["get"],
+        }
+    ]
+    rbac = Rbac(docs)
+    assert rbac.can(JOB, "get", "namespaces")
+    assert not rbac.has_cluster_binding(RUNNER)
 
 
 def test_every_fault_role_is_rendered_so_owners_can_read_it(tmp_path: Path) -> None:
@@ -270,7 +287,7 @@ def test_pod_delete_is_granted_only_in_listed_namespaces(tmp_path: Path) -> None
     assert rbac.can(JOB, "delete", "pods", namespace="cart")
     assert not rbac.can(JOB, "delete", "pods", namespace="default")
     assert not rbac.can(JOB, "delete", "pods", namespace="kube-system")
-    assert not rbac.has_cluster_binding(JOB)
+    assert not rbac.can(JOB, "delete", "pods")
 
 
 def test_protected_namespaces_are_refused(tmp_path: Path) -> None:

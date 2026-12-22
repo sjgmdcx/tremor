@@ -1075,6 +1075,19 @@
       "title": "Context",
       "x-tremor-sensitivity": "conditional"
     },
+    "clusterUid": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Clusteruid",
+      "x-tremor-sensitivity": "conditional"
+    },
     "expect": {
       "default": "held",
       "title": "Expect",
