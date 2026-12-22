@@ -34,6 +34,8 @@ faults:
     namespaces: []                # e.g. [shop, checkout]
   podDeleteChaosMesh:
     namespaces: []
+  network:                        # needs Chaos Mesh, and runner.engine: chaos-mesh
+    namespaces: []
   nodeCordon:
     enabled: false
   nodeDrain:
