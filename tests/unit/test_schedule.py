@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 from pydantic import ValidationError
 
+from tremor import cli
+from tremor.resources import to_manifest
 from tremor.schedule import Schedule
 from tremor.schema import parse_experiment
 
@@ -112,3 +116,55 @@ def test_experiment_takes_a_schedule(valid_yaml: str) -> None:
     exp = parse_experiment(yaml.safe_dump(data))
     assert exp.schedule is not None
     assert exp.schedule.starting_deadline_seconds == 300
+
+
+# --- what an approver sees ---------------------------------------------------------------
+
+
+@pytest.fixture
+def scheduled_file(tmp_path: Path, valid_yaml: str) -> Path:
+    data = yaml.safe_load(valid_yaml)
+    data["schedule"] = {"cron": "0 10 * * tue", "timeZone": "Europe/Dublin"}
+    path = tmp_path / "scheduled.yaml"
+    path.write_text(yaml.safe_dump(to_manifest(data)), encoding="utf-8")
+    return path
+
+
+def test_plan_shows_the_schedule(scheduled_file: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["plan", str(scheduled_file), "--json"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["schedule"]["cron"] == "0 10 * * tue"
+    assert plan["schedule"]["timeZone"] == "Europe/Dublin"
+    assert plan["schedule"]["until"] is None
+    assert len(plan["schedule"]["nextRuns"]) == 3
+    assert cli.main(["plan", str(scheduled_file)]) == 0
+    assert "schedule:    0 10 * * tue (Europe/Dublin), with no end date" in capsys.readouterr().out
+
+
+def test_plan_without_a_schedule_does_not_mention_one(
+    experiment_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["plan", str(experiment_file), "--json"]) == 0
+    assert "schedule" not in json.loads(capsys.readouterr().out)
+
+
+def test_approving_a_schedule_says_it_covers_every_run(
+    scheduled_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = ["approve", str(scheduled_file), "--by", "alice", "--as-resource"]
+    assert cli.main(args) == 0
+    captured = capsys.readouterr()
+    assert yaml.safe_load(captured.out)["kind"] == "ExperimentApproval"
+    assert "every run" in captured.err
+    assert "with no end date" in captured.err
+
+
+def test_an_unquoted_until_is_caught_before_it_is_approved(
+    scheduled_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = scheduled_file.read_text(encoding="utf-8")
+    text = text.replace("timeZone: Europe/Dublin", "until: 2999-01-01")
+    scheduled_file.write_text(text, encoding="utf-8")
+    args = ["approve", str(scheduled_file), "--by", "alice", "--as-resource"]
+    assert cli.main(args) == 2
+    assert "quote it" in capsys.readouterr().err
