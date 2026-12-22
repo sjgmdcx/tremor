@@ -155,13 +155,15 @@ def test_any_other_fis_template_is_refused(template: dict[str, Any]) -> None:
 
 class FakeSqs:
     def __init__(self, bodies: list[dict[str, Any]]) -> None:
-        self.batches = [[{"Body": json.dumps(b), "ReceiptHandle": str(i)}] for i, b in enumerate(bodies)]
+        self.batches = [
+            [{"Body": json.dumps(b), "ReceiptHandle": str(i)}] for i, b in enumerate(bodies)
+        ]
         self.deleted: list[str] = []
 
     def receive_message(self, **_: Any) -> dict[str, Any]:
         return {"Messages": self.batches.pop(0)} if self.batches else {}
 
-    def delete_message(self, *, QueueUrl: str, ReceiptHandle: str) -> None:  # noqa: N803
+    def delete_message(self, *, QueueUrl: str, ReceiptHandle: str) -> None:
         self.deleted.append(ReceiptHandle)
 
 
