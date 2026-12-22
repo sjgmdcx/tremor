@@ -10,6 +10,7 @@ import time
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
 
@@ -68,6 +69,7 @@ from tremor.ledger import (
     recover,
 )
 from tremor.lifecycle import LifecycleState, current_state, state_after_run
+from tremor.localtime import show
 from tremor.platforms import (
     INCIDENT_IO_TOKEN_ENV,
     KOMODOR_API_KEY_ENV,
@@ -1028,6 +1030,11 @@ def build_plan(
         "approvedBy": None,
         "lifecycleState": lifecycle_of(file, exp, approvals_dir, report_dir).value,
     }
+    if exp.schedule is not None:
+        plan["schedule"] = {
+            **exp.schedule.model_dump(mode="json", by_alias=True),
+            "nextRuns": [t.isoformat() for t in exp.schedule.upcoming(3)],
+        }
     record = _read_approval_or_none(approvals_dir, exp.metadata.name)
     if record is not None and record.file_hash == plan["fileHash"]:
         plan["approved"] = True
@@ -1050,6 +1057,13 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         f"  file hash:   {plan['fileHash']}\n  status:      {state}\n"
         f"  lifecycle:   {plan['lifecycleState']}"
     )
+    if exp.schedule is not None:
+        zone = ZoneInfo(exp.schedule.time_zone)
+        times = ", ".join(show(t, zone) for t in exp.schedule.upcoming(3))
+        print(
+            f"  schedule:    {exp.schedule.describe()}; in-cluster runner only\n"
+            f"  next runs:   {times or 'none, the schedule has ended'}"
+        )
     return EXIT_OK
 
 
