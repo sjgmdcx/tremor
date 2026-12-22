@@ -88,6 +88,17 @@ def test_one_run_carries_the_record_and_its_checksum(client: Client, reports: Pa
     assert detail["report"] == json.loads(body)
     assert detail["sha256"] == hashlib.sha256(body).hexdigest()
     assert detail["summary"]["outcome"] == "held"
+    assert detail["story"]["headline"].startswith("The hypothesis held")
+
+
+def test_a_record_of_another_shape_can_still_be_downloaded(client: Client, reports: Path) -> None:
+    out = reports / "odd" / "20261221T100000.000000Z"
+    out.mkdir(parents=True)
+    (out / "report.json").write_text('{"schemaVersion": 99}')
+    path = "/api/v1/runs/odd/20261221T100000.000000Z"
+    assert client(path)[0] == 422
+    assert client(f"{path}/report.pdf")[0] == 422
+    assert client(f"{path}/report.json")[2] == b'{"schemaVersion": 99}'
 
 
 @pytest.mark.parametrize(

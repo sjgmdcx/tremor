@@ -32,6 +32,7 @@ from tremor.approval import (
     require_approval,
     write_approval,
 )
+from tremor.console import server as console_server
 from tremor.drafting import CommandDrafter, DraftError
 from tremor.engines.base import Engine, EngineError
 from tremor.findings import (
@@ -1588,6 +1589,7 @@ def _parser() -> argparse.ArgumentParser:
     resources_cli.add_parsers(sub)
     run_resource.add_parser(sub)
     runner_loop.add_parser(sub)
+    console_server.add_parser(sub, DEFAULT_REPORT_DIR)
 
     findings = sub.add_parser("findings", help="derive findings from past run reports")
     findings.add_argument("--report-dir", default=DEFAULT_REPORT_DIR, help="default: %(default)s")
