@@ -2,6 +2,18 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## Network faults through Chaos Mesh
+
+**New**
+
+- Four fault types, `network-latency`, `network-loss`, `network-partition` and `network-bandwidth`. They need Chaos Mesh and `--engine chaos-mesh`, or `runner.engine: chaos-mesh` in the tool config. See [Network faults](../README.md#network-faults).
+- The chart takes `faults.network.namespaces`, empty by default. The Chaos Mesh admission policy also holds the other end of a network fault to its own namespace.
+- The `Experiment` CRD accepts the new fault types, so apply the CRDs again if you do not install them with the chart.
+
+**Changed behaviour**
+
+- If creating a Chaos Mesh object fails without a clear refusal, such as a timeout, restore now deletes it in case the API server stored it.
+
 ## Cluster identity
 
 **Do this when you upgrade the chart**

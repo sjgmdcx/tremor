@@ -25,6 +25,7 @@ Tremor then checks the system is healthy, injects the fault, watches the probes,
 | Fault | What it does | Injected by | Tested |
 | --- | --- | --- | --- |
 | `pod-delete` | Deletes pods in the blast radius | Tremor, or Chaos Mesh with `--engine chaos-mesh` | On kind |
+| `network-latency`, `network-loss`, `network-partition`, `network-bandwidth` | Delays, drops, cuts or caps pods' traffic | Chaos Mesh only | On kind |
 | `node-cordon` | Marks nodes unschedulable | Tremor | On kind |
 | `node-drain` | Cordons nodes and evicts their pods | Tremor | On kind |
 | `node-stop` | Stops the VM behind a node (AWS EC2 only) | Tremor, through the EC2 API | Against a fake only |
@@ -32,7 +33,7 @@ Tremor then checks the system is healthy, injects the fault, watches the probes,
 | `runtime-outage` | Stops or freezes containerd or CRI-O on a node | chaosd | containerd on kind. CRI-O not run |
 | `control-plane-stop` | Stops the scheduler or controller manager (kind only) | Tremor | On kind |
 
-Node faults are refused until an operator allows the cluster, and control-plane faults also have to be switched on. See [Node faults](#node-faults) and [Control-plane faults](#control-plane-faults). For any other fault, an external tool can inject while Tremor watches and judges. See [Observe mode](#observe-mode).
+Network faults need `--engine chaos-mesh`. See [Network faults](#network-faults). Node faults are refused until an operator allows the cluster, and control-plane faults also have to be switched on. See [Node faults](#node-faults) and [Control-plane faults](#control-plane-faults). For any other fault, an external tool can inject while Tremor watches and judges. See [Observe mode](#observe-mode).
 
 ### Who it is for
 
@@ -61,7 +62,7 @@ Whether this gap matters to enough teams is an open question we are testing, not
 ### Where it is going
 
 - Adapters that let Tremor start faults in more tools, such as Gremlin, LitmusChaos and Azure Chaos Studio. Each tool supports different faults, so an adapter rejects a file it cannot run rather than approximating it. A tool that must be installed in the cluster has to be installed by you.
-- More fault types, such as network latency and loss, and pod stress.
+- More fault types, such as pod stress.
 - A web console. Only a [simulated prototype](console/README.md) exists so far.
 - A library of ready-made experiments, and a GitHub Actions workflow that runs them on kind for every pull request.
 
@@ -205,6 +206,7 @@ tremor recover --context kind-tremor
 |---|---|
 | `pod-delete`, native engine | Nothing to undo. The owning controller replaces the pods. The entry is closed |
 | `pod-delete`, Chaos Mesh | Deletes the `PodChaos` object |
+| Network faults, Chaos Mesh | Deletes the `NetworkChaos` object, which removes the fault. Chaos Mesh also ends it by itself, about two and a half minutes after the run should have finished |
 | `node-cordon`, `node-drain` | Uncordons the node, but only if it still carries this run's `tremor/run-id` annotation. Evicted pods are not moved back |
 | `node-stop` (AWS) | Starts the instance if it is stopped. Needs AWS credentials where recover runs |
 | `host-stress` (chaosd) | Recovers the chaosd attack. Needs the `chaosd` section of the tool config |
@@ -216,7 +218,7 @@ What it does not do yet:
 - **Nothing runs `tremor recover` for you.** The in-cluster runner calls it on start-up and every `recoverEverySeconds`. Outside the cluster, run it by hand or from CI after a run that did not finish.
 - **It does not wait for pods.** It undoes the changes and reports. It does not judge whether the blast radius recovered, because it has no experiment file.
 - **Clocks.** Staleness compares the heartbeat with the clock of the machine running recover. A clock more than `--stale-seconds` ahead could treat a live run as orphaned.
-- **Verification.** CI kills `tremor run` with SIGKILL mid-fault and then runs `tremor recover` for native pod delete, Chaos Mesh pod kill, cordon, drain and the kind control-plane stop. A runtime outage is also killed this way, with chaosd stopped as well, to show the node restarts containerd alone. VM start and stress recovery are tested against fakes only, like the faults themselves. CI kills the process, not a runner pod, so recovery after a lost runner pod is not tested on a cluster.
+- **Verification.** CI kills `tremor run` with SIGKILL mid-fault and then runs `tremor recover` for native pod delete, Chaos Mesh pod kill, a Chaos Mesh network fault, cordon, drain and the kind control-plane stop. A runtime outage is also killed this way, with chaosd stopped as well, to show the node restarts containerd alone. VM start and stress recovery are tested against fakes only, like the faults themselves. CI kills the process, not a runner pod, so recovery after a lost runner pod is not tested on a cluster.
 - **A lost cluster or a lost ledger.** If the cluster's API is gone, the ledger is gone with it. Deleting a ledger ConfigMap by hand removes the only record outside the run report.
 
 ## Run record
@@ -561,6 +563,57 @@ The AWS test resources for this (CloudFormation, Terraform and CDK builds of one
 
 Verification status: the fake FIS and GitHub clients in the unit tests check Tremor's own logic. They do not check the AWS event fields or the `StopExperiment` response against a live account.
 
+## Network faults
+
+Network faults change the traffic of the pods in the blast radius for the length of the run. They answer questions such as "does checkout still work when the database is 200ms further away?"
+
+| Fault | Settings | What it does |
+| --- | --- | --- |
+| `network-latency` | `latency`, such as `200ms` or `1s`, at most 30s. Optional `jitter`, no larger than `latency` | Delays packets |
+| `network-loss` | `percent`, 0.1 to 100 | Drops that share of packets at random |
+| `network-partition` | None | Drops every packet, in both directions |
+| `network-bandwidth` | `rate`, from `8kbit` to `10gbit` | Caps throughput |
+
+```yaml
+fault:
+  type: network-latency
+  latency: 200ms
+  jitter: 50ms
+  peer:                       # optional: only traffic with this other end
+    labelSelector: app=db     # pods in the blast radius's namespace
+    maxPods: 3                # refuse if more pods match (default and ceiling 10)
+blastRadius:
+  namespace: shop
+  labelSelector: app=checkout
+  maxPods: 2
+```
+
+For something outside the cluster, name addresses instead: `peer: {cidrs: [203.0.113.0/24]}`. Rates are bits per second. `mbps` is refused because tools disagree on whether it means bits or bytes. Examples for each fault are in `examples/kind/network/`:
+
+```sh
+make demo-up chaos-mesh-up
+uv run tremor run examples/kind/network/latency.tremor.yaml --engine chaos-mesh --context kind-tremor
+```
+
+**Which traffic is touched.**
+
+| `peer` | Latency, loss, bandwidth | Partition |
+| --- | --- | --- |
+| Left out | Everything the pods send, including replies | Everything, both ways. The kubelet's probes fail too, so expect the pods to go unready and perhaps restart |
+| `labelSelector` | Traffic between the two sets of pods, applied as it leaves either side | Traffic between the two sets of pods |
+| `cidrs` | What the pods send to those addresses. Replies are untouched | Traffic to and from those addresses |
+
+- **Peer pods are part of the fault.** With `labelSelector` the fault is applied on the peer pods as well, because a packet sent to a Service does not carry the pod's address when it leaves, and only the reply can be matched. The peers are checked before injection and listed in the report. They must be in the same namespace and must not overlap the target pods.
+- **A round trip can be slowed once or twice.** Between two sets of pods, a call through a Service is usually delayed on the reply only. A call straight to a pod's address, or through a CNI that resolves Services inside the pod, is delayed both ways.
+- **Pods created during the fault are not affected.** Chaos Mesh picks its pods once, at the start.
+- **Pods on the host network are refused**, because the fault would hit everything on their node.
+
+**Only Chaos Mesh can inject them.** The native engine has no way to do this through the Kubernetes API, so it refuses the file before anything happens rather than approximating it. In the cluster, set `runner.engine: chaos-mesh` in the tool config. Chaos Mesh works inside each pod's own network namespace with `tc`, `ipset` and `iptables`, so the fault does not depend on the CNI. It does need Chaos Mesh's privileged daemon on the nodes, and the kernel modules for those tools (`sch_netem`, `sch_tbf`, `ip_set`, `xt_set`). If a module is missing, injection fails and the error carries Chaos Mesh's reason.
+
+**What ends the fault.** Restore deletes the `NetworkChaos` object and fails if Chaos Mesh does not confirm it is gone. Chaos Mesh keeps the object until it has cleaned up every pod. If Tremor is killed, `tremor recover` deletes it, and failing that Chaos Mesh ends the fault itself at a time set when it was created.
+
+**Tested.** CI runs all four on kind with Kubernetes 1.35, 1.36 and 1.37 and measures the traffic while each fault is on, for a peer reached through a Service as well. `cidrs` is covered by unit tests only, and only kind's default CNI has been tried.
+
 ## Node faults
 
 Node faults act on whole nodes rather than pods. They are the riskiest thing Tremor does, so they only run when every guard rail below passes. What CI proves is stated per fault.
@@ -845,20 +898,20 @@ What the image cannot do, by design: control-plane faults (they call `docker` on
 
 ## Engines
 
-An engine is whatever injects the fault. For `pod-delete`, pick one per run with `--engine`; the experiment file stays the same. Node and control-plane faults always use Tremor's own engines and are refused with `--engine chaos-mesh`. The in-cluster runner takes its engine from `runner.engine` in the tool config.
+An engine is whatever injects the fault. For `pod-delete`, pick one per run with `--engine`; the experiment file stays the same. Network faults run on Chaos Mesh only. Node and control-plane faults always use Tremor's own engines and are refused with `--engine chaos-mesh`. The in-cluster runner takes its engine from `runner.engine` in the tool config.
 
 | Engine | Flag | What it does | Needs |
 | --- | --- | --- | --- |
 | Native | `--engine kubernetes` (default) | Deletes pods, and cordons and drains nodes, through the Kubernetes API. Uses the EC2 API for `node-stop`, chaosd for `host-stress` and `runtime-outage`, and docker for `control-plane-stop` | A kubeconfig, or a service account in a pod. AWS credentials, chaosd or docker for the faults that use them |
-| Chaos Mesh | `--engine chaos-mesh` | Creates a `PodChaos` `pod-kill` object, waits for the controller to report it injected, and deletes it afterwards | [Chaos Mesh](https://chaos-mesh.org/) 2.8 already installed in the cluster |
+| Chaos Mesh | `--engine chaos-mesh` | Creates a `PodChaos` `pod-kill` or a `NetworkChaos` object, waits for the controller to report it injected, and deletes it afterwards | [Chaos Mesh](https://chaos-mesh.org/) 2.8 already installed in the cluster |
 
-Chaos Mesh 2.8 lists Kubernetes 1.35 to 1.37 as supported, and CI installs it with helm on kind for each of those versions and runs the pod-kill experiment through it. Snapshots, dry-run target selection and the restore wait use the Kubernetes API for every engine, so the evidence is judged the same way whatever injected the fault.
+Chaos Mesh 2.8 lists Kubernetes 1.35 to 1.37 as supported, and CI installs it with helm on kind for each of those versions and runs the pod-kill and network experiments through it. Snapshots, dry-run target selection and the restore wait use the Kubernetes API for every engine, so the evidence is judged the same way whatever injected the fault.
 
 Limits of the Chaos Mesh engine today:
 
-- Only `pod-delete` experiments are supported.
+- Only `pod-delete` and the [network faults](#network-faults) are supported.
 - Label selectors must be equality terms such as `app=demo,tier=web`. Set-based selectors (`in`, `notin`, `!=`) are refused rather than approximated.
-- Restore waits for the `PodChaos` object to finish deleting (Chaos Mesh removes it asynchronously) and fails if it does not go away.
+- Restore waits for the Chaos Mesh object to finish deleting (Chaos Mesh removes it asynchronously) and fails if it does not go away.
 - Tremor does not install or upgrade Chaos Mesh. `make chaos-mesh-up` shows a working helm install for kind.
 
 ### Adding an engine
