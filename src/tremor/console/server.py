@@ -51,6 +51,8 @@ PDF = "report.pdf"
 
 _API = "/api/v1/"
 _RUN_PATH = re.compile(r"runs/(?P<run>[^/]+/[^/]+?)(?:/(?P<file>report\.(?:json|md|pdf)))?")
+#: The build puts a hash of the content in the name of what it bundles.
+_HASHED = re.compile(r"-[\w-]{8}\.\w+$")
 _ASSET = re.compile(r"/assets/([A-Za-z0-9_-][A-Za-z0-9._-]*)")
 _DOWNLOAD_TYPES = {
     RECORD: "application/json",
@@ -180,8 +182,7 @@ def make_server(index: RunIndex, port: int, *, static: Path = STATIC) -> Threadi
             kind = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
             if kind.startswith("text/"):
                 kind += "; charset=utf-8"
-            # The build puts a hash of the content in each name.
-            cache = "public, max-age=31536000, immutable"
+            cache = "public, max-age=31536000, immutable" if _HASHED.search(path) else "no-cache"
             self._send(200, file.read_bytes(), kind, cache=cache)
 
         def _api(self, path: str) -> None:

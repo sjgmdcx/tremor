@@ -45,7 +45,7 @@ def static(tmp_path: Path) -> Path:
     root = tmp_path / "static"
     (root / "assets").mkdir(parents=True)
     (root / "index.html").write_text('<meta name="csp-nonce" content="__CSP_NONCE__">')
-    (root / "assets" / "index-abc.js").write_text("console.log(1)")
+    (root / "assets" / "index-abc12345.js").write_text("console.log(1)")
     return root
 
 
@@ -155,11 +155,12 @@ def test_the_page_has_a_strict_policy_and_a_fresh_nonce(client: Client) -> None:
 
 
 def test_assets_are_cached_and_reports_are_not(client: Client, reports: Path) -> None:
-    status, headers, _ = client("/assets/index-abc.js")
+    status, headers, _ = client("/assets/index-abc12345.js")
     assert status == 200
     assert headers["Content-Type"] == "text/javascript; charset=utf-8"
     assert "immutable" in headers["Cache-Control"]
     assert headers["X-Content-Type-Options"] == "nosniff"
+    assert client("/assets/licenses.md")[1]["Cache-Control"] == "no-cache"
     assert client("/api/v1/runs")[1]["Cache-Control"] == "no-store"
 
 

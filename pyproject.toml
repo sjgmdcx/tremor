@@ -39,6 +39,8 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/tremor"]
+# Built by `make console`, so not in git.
+artifacts = ["src/tremor/console/static/**"]
 
 [tool.ruff]
 line-length = 100
