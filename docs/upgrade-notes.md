@@ -9,6 +9,18 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 - `tremor console` serves stored runs, findings and PDF reports, read-only, on localhost. The chart's `console.enabled: true` runs it as a pod, reached with `kubectl port-forward`. It is off by default. See [The console](console.md).
 - The image build now needs `make console` before `melange build`. The image workflow does this. If your fork builds the image another way, add the step: the build stops without it.
 
+## Network faults through Chaos Mesh
+
+**New**
+
+- Four fault types, `network-latency`, `network-loss`, `network-partition` and `network-bandwidth`. They need Chaos Mesh and `--engine chaos-mesh`, or `runner.engine: chaos-mesh` in the tool config. See [Network faults](../README.md#network-faults).
+- The chart takes `faults.network.namespaces`, empty by default. The Chaos Mesh admission policy also holds the other end of a network fault to its own namespace.
+- The `Experiment` CRD accepts the new fault types, so apply the CRDs again if you do not install them with the chart.
+
+**Changed behaviour**
+
+- If creating a Chaos Mesh object fails without a clear refusal, such as a timeout, restore now deletes it in case the API server stored it.
+
 ## Cluster identity
 
 **Do this when you upgrade the chart**

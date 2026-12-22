@@ -1,0 +1,34 @@
+apiVersion: tremor.sjgmdcx.github.io/v1alpha1
+kind: Experiment
+metadata:
+  name: fragile-survives-packet-loss
+spec:
+  description: >-
+    Drop one packet in ten of those the single-replica app sends. Needs Chaos Mesh.
+  hypothesis: >-
+    TCP retransmission hides 10% packet loss, so the fragile app still answers within 5
+    seconds.
+  steadyState:
+    allowedHosts:
+      - 127.0.0.1
+    intervalSeconds: 2
+    probes:
+      - name: fragile-responds
+        type: http
+        url: http://127.0.0.1:30081/
+        expectStatus: 200
+        timeoutSeconds: 5
+        toleratedFailures: 2  # an unlucky run of lost packets is not an outage
+  fault:
+    type: network-loss
+    percent: 10
+  blastRadius:
+    namespace: tremor-demo
+    labelSelector: app=fragile
+    maxPods: 1
+  abortConditions:
+    - probe: fragile-responds
+      consecutiveFailures: 3
+  duration: 45s
+  restore:
+    timeoutSeconds: 90

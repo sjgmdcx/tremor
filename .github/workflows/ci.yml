@@ -72,6 +72,15 @@ jobs:
       - run: make e2e
       - name: Runner pod passes Pod Security restricted
         run: make psa-check
+      - name: Kernel modules for network faults
+        # The runner image leaves some of these out of its default kernel package.
+        run: |
+          modules="sch_netem sch_tbf sch_prio sch_sfq ip_set_hash_net ip_set_hash_netport ip_set_list_set xt_set xt_CLASSIFY"
+          sudo modprobe -a $modules || {
+            sudo apt-get update
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+            sudo modprobe -a $modules
+          }
       - name: Chaos Mesh engine
         run: |
           helm version --short

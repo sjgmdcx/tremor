@@ -1,0 +1,33 @@
+apiVersion: tremor.sjgmdcx.github.io/v1alpha1
+kind: Experiment
+metadata:
+  name: demo-survives-losing-fragile
+spec:
+  description: >-
+    Cut all traffic between the demo app and the app it could depend on. Needs Chaos Mesh.
+  hypothesis: >-
+    The demo app keeps answering while it cannot reach the fragile app.
+  steadyState:
+    allowedHosts:
+      - 127.0.0.1
+    intervalSeconds: 2
+    probes:
+      - name: demo-responds
+        type: http
+        url: http://127.0.0.1:30080/
+        expectStatus: 200
+        timeoutSeconds: 2
+  fault:
+    type: network-partition
+    peer:                        # leave peer out to cut the pods off from everything
+      labelSelector: app=fragile # pods in the blast radius's namespace, or cidrs: [...]
+  blastRadius:
+    namespace: tremor-demo
+    labelSelector: app=demo
+    maxPods: 3
+  abortConditions:
+    - probe: demo-responds
+      consecutiveFailures: 3
+  duration: 30s
+  restore:
+    timeoutSeconds: 90

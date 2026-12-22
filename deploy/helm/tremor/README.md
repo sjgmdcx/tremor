@@ -71,7 +71,7 @@ RBAC says which verbs an account has. These ValidatingAdmissionPolicies say wher
 | Policy | Refuses |
 | --- | --- |
 | Fault guard | Deleting or evicting a pod in a namespace not labelled for chaos, and always in `kube-system`, `kube-public`, `kube-node-lease` and the release namespace |
-| Chaos Mesh guard | Creating or changing a Chaos Mesh object under the same rule, or one that selects pods outside its own namespace. Deleting one is always allowed, as that undoes the fault |
+| Chaos Mesh guard | Creating or changing a Chaos Mesh object under the same rule, or one that selects pods outside its own namespace, at either end of a network fault. Deleting one is always allowed, as that undoes the fault |
 | Job guard | Any Job from the runner other than a run Job: this chart's image (or `runner.jobImage`), the `run-resource` command, the `tremor-job` account, and no volume or Secret beyond the tool config, scratch space, the configured credentials and the claim in `reports.volume.claim` |
 | Config guard | Changing the tool config ConfigMap or the kill switch |
 
@@ -103,6 +103,7 @@ Every fault ClusterRole is rendered whether or not it is used, so a cluster owne
 | --- | --- | --- | --- |
 | `faults.podDelete.namespaces` | `tremor-fault-pod-delete` | RoleBinding per namespace | get, list, delete pods |
 | `faults.podDeleteChaosMesh.namespaces` | `tremor-fault-pod-delete-chaos-mesh` | RoleBinding per namespace | get, list pods; get, create, delete PodChaos |
+| `faults.network.namespaces` | `tremor-fault-network` | RoleBinding per namespace | get, list pods; get, create, delete NetworkChaos. Covers latency, loss, partition and bandwidth |
 | `faults.nodeCordon.enabled` | `tremor-fault-node-cordon` | ClusterRoleBinding | get, list, patch nodes; get, list pods |
 | `faults.nodeDrain.enabled` | `tremor-fault-node-drain` | ClusterRoleBinding | node-cordon plus create pod evictions |
 | `faults.nodeStop.enabled` | `tremor-fault-node-stop` | ClusterRoleBinding | get, list nodes and pods. The stop itself uses cloud credentials |
@@ -111,7 +112,7 @@ Every fault ClusterRole is rendered whether or not it is used, so a cluster owne
 
 `kube-system`, `kube-public`, `kube-node-lease` and the release namespace are refused as fault namespaces. Control-plane faults cannot be enabled: they stop components through `docker exec` on a kind node, which no pod can do.
 
-`tremor recover` runs inside the runner, so two faults give the runner an undo right as well: `tremor-recover-chaos-mesh` (delete PodChaos, in the Chaos Mesh namespaces) and `tremor-recover-nodes` (get and patch nodes, to uncordon, when node-cordon or node-drain is on).
+`tremor recover` runs inside the runner, so some faults give the runner an undo right as well: `tremor-recover-chaos-mesh` (delete PodChaos, in the Chaos Mesh namespaces), `tremor-recover-network` (delete NetworkChaos, in the network fault namespaces) and `tremor-recover-nodes` (get and patch nodes, to uncordon, when node-cordon or node-drain is on).
 
 Node faults also need `allowedContexts: [in-cluster]` in the tool config, or an entry with the cluster's UID (see [Naming a cluster by its UID](../../../README.md#naming-a-cluster-by-its-uid)). For `node-stop`, give the Job account workload identity through `serviceAccounts.job.annotations` (EKS IRSA or Pod Identity, GKE Workload Identity, AKS Workload Identity). Recovering a stopped VM runs in the runner, so it needs the same identity on `serviceAccounts.runner.annotations`. `host-stress` and `runtime-outage` need chaosd on the nodes, which Talos does not allow.
 
