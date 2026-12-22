@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
 import pytest
 
 from tremor import cli
@@ -23,3 +25,9 @@ def memory_switch(monkeypatch: pytest.MonkeyPatch) -> MemorySwitch:
     switch = MemorySwitch()
     monkeypatch.setattr(cli, "build_kill_switch", lambda context, namespace: switch)
     return switch
+
+
+@pytest.fixture(autouse=True)
+def no_event_api(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unit tests never reach a cluster to write Events."""
+    monkeypatch.setattr(cli, "build_event_api", lambda context: MagicMock())
