@@ -21,6 +21,8 @@ function open(hash: string) {
 }
 
 beforeEach(() => {
+  // As Chromium does now: a promise, not undefined.
+  vi.stubGlobal("scrollTo", () => Promise.resolve());
   window.localStorage.clear();
   vi.stubGlobal("matchMedia", () => ({
     matches: false,
@@ -100,4 +102,14 @@ it("remembers the theme", async () => {
   fireEvent.click(await screen.findByRole("radio", { name: "Dark" }));
   await waitFor(() => expect(document.documentElement.getAttribute("data-theme")).toBe("dark"));
   expect(Object.values({ ...window.localStorage })).toContain("dark");
+});
+
+it("moves between pages without a reload", async () => {
+  serve({ runs: runList([run()]), findings });
+  open("#/runs");
+  await screen.findByRole("link", { name: "checkout" });
+  window.location.hash = "#/findings";
+  expect(await screen.findByRole("heading", { level: 1, name: "Findings" })).toBeTruthy();
+  window.location.hash = "#/runs";
+  expect(await screen.findByRole("link", { name: "checkout" })).toBeTruthy();
 });
