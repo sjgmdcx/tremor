@@ -83,3 +83,32 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "tremor.jobName" . }}
     namespace: {{ $ns }}
+---
+# Every run records which cluster it ran on: the UID of the kube-system namespace, which
+# allowedContexts can also name. This reads that one Namespace object and nothing in it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "tremor.fullname" . }}-cluster-identity
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    resourceNames: ["kube-system"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "tremor.fullname" . }}-cluster-identity
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "tremor.fullname" . }}-cluster-identity
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "tremor.jobName" . }}
+    namespace: {{ $ns }}

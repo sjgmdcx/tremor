@@ -2,6 +2,21 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## Cluster identity
+
+**Do this when you upgrade the chart**
+
+- The chart adds a ClusterRole and ClusterRoleBinding, `<release>-cluster-identity`, that let run Jobs `get` the `kube-system` Namespace object. Whoever installs the chart must be able to create a ClusterRoleBinding.
+
+**New**
+
+- `report.json` has `clusterUid`, the UID of the cluster's `kube-system` namespace, and `report.md` and the confirmation prompt show it.
+- An `allowedContexts` entry can name a cluster by that UID, alone or with a context name. See [Naming a cluster by its UID](../README.md#naming-a-cluster-by-its-uid). Existing entries work as before.
+
+**Changed behaviour**
+
+- Every `tremor run` reads the `kube-system` namespace once. Outside the chart, an account without that permission still runs, records a null `clusterUid` and prints why.
+
 ## Cluster guard rails and kill switch
 
 **Do this when you upgrade the chart**

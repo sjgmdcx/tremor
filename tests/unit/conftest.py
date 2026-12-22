@@ -23,3 +23,11 @@ def memory_switch(monkeypatch: pytest.MonkeyPatch) -> MemorySwitch:
     switch = MemorySwitch()
     monkeypatch.setattr(cli, "build_kill_switch", lambda context, namespace: switch)
     return switch
+
+
+@pytest.fixture(autouse=True)
+def cluster_uid(monkeypatch: pytest.MonkeyPatch) -> str:
+    """Unit tests never reach a cluster for its identity."""
+    uid = "00000000-0000-4000-8000-000000000000"
+    monkeypatch.setattr(cli, "read_cluster_uid", lambda context: uid)
+    return uid
