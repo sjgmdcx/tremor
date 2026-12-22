@@ -85,6 +85,20 @@ def test_drain_holds_and_uncordons(allowlisted: Path, tmp_path: Path) -> None:
     _assert_uncordoned(WORKER)
 
 
+def test_a_cordoned_node_says_who_cordoned_it(allowlisted: Path, tmp_path: Path) -> None:
+    _, data = _run(EXAMPLES / "cordon-worker.tremor.yaml", tmp_path)
+    assert data is not None
+    events = [
+        e
+        for e in _core().list_namespaced_event("default", field_selector="source=tremor").items
+        if data["runId"] in e.message
+    ]
+    assert {e.reason for e in events} == {"ChaosInjected", "ChaosRestored"}
+    for event in events:
+        assert (event.involved_object.kind, event.involved_object.name) == ("Node", WORKER)
+        assert event.involved_object.uid == _node(WORKER).metadata.uid
+
+
 def test_cordon_holds_and_uncordons(allowlisted: Path, tmp_path: Path) -> None:
     code, data = _run(EXAMPLES / "cordon-worker.tremor.yaml", tmp_path)
 
