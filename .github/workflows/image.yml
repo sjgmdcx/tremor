@@ -50,6 +50,13 @@ jobs:
           python-version: "3.13"
       - name: Recipes match uv.lock
         run: uv run --locked python -m image.recipes --check
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build the console's pages
+        # The tremor package picks them up from the source folder. The build tools are
+        # removed again, so none of them reach the package build.
+        run: make console && rm -rf console/app/node_modules
       - uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
