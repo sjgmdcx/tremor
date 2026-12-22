@@ -103,6 +103,17 @@ def experiment_crd(group: str | None = None) -> dict[str, Any]:
             "abortConditions": {"type": "array", "items": dict(_OPEN)},
             "restore": dict(_OPEN),
             "duration": {"x-kubernetes-int-or-string": True},
+            "schedule": {
+                **_OPEN,
+                "description": "Run it again on a cron schedule. One approval covers every run.",
+                "required": ["cron"],
+                "properties": {
+                    "cron": {"type": "string", "maxLength": 200},
+                    "timeZone": {"type": "string"},
+                    "until": {"type": "string", "format": "date"},
+                    "startingDeadlineSeconds": {"type": "integer"},
+                },
+            },
         },
     }
     schema = {
@@ -125,6 +136,7 @@ def experiment_crd(group: str | None = None) -> dict[str, Any]:
         {"name": "Target", "type": "string", "jsonPath": ".spec.blastRadius.namespace"},
         {"name": "Phase", "type": "string", "jsonPath": ".status.phase"},
         {"name": "Verdict", "type": "string", "jsonPath": ".status.lastRun.verdict"},
+        {"name": "Next run", "type": "string", "jsonPath": ".status.nextRunAt"},
         {"name": "Age", "type": "date", "jsonPath": ".metadata.creationTimestamp"},
     ]
     return _crd(EXPERIMENT_KIND, EXPERIMENT_PLURAL, ["texp"], schema, columns, group)

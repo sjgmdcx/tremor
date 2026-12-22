@@ -35,6 +35,9 @@ spec:
     - name: Verdict
       type: string
       jsonPath: .status.lastRun.verdict
+    - name: Next run
+      type: string
+      jsonPath: .status.nextRunAt
     - name: Age
       type: date
       jsonPath: .metadata.creationTimestamp
@@ -106,6 +109,24 @@ spec:
                 x-kubernetes-preserve-unknown-fields: true
               duration:
                 x-kubernetes-int-or-string: true
+              schedule:
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+                description: Run it again on a cron schedule. One approval covers
+                  every run.
+                required:
+                - cron
+                properties:
+                  cron:
+                    type: string
+                    maxLength: 200
+                  timeZone:
+                    type: string
+                  until:
+                    type: string
+                    format: date
+                  startingDeadlineSeconds:
+                    type: integer
           status:
             type: object
             x-kubernetes-preserve-unknown-fields: true
