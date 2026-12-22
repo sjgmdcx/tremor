@@ -1,0 +1,12 @@
+# The volume run Jobs hand their reports to and the console reads. It exists before the
+# chart is installed, since the console pod waits for it. The kind cluster's default
+# storage class provides the volume.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: tremor-reports
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 100Mi

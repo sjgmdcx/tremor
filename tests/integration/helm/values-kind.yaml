@@ -17,6 +17,9 @@ config:
         claim: tremor-reports
         retentionDays: 30
 
+console:
+  enabled: true
+
 faults:
   podDelete:
     namespaces: [tremor-demo]

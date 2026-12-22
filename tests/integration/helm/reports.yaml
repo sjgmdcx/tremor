@@ -1,15 +1,4 @@
-# The volume run Jobs hand their reports to, and a pod that reads it back once the
-# Job has gone. The kind cluster's default storage class provides the volume.
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: tremor-reports
-spec:
-  accessModes: [ReadWriteOnce]
-  resources:
-    requests:
-      storage: 100Mi
----
+# A pod that reads the reports volume back once the Job has gone.
 apiVersion: v1
 kind: Pod
 metadata:

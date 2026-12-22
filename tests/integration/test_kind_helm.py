@@ -12,8 +12,10 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import time
+import urllib.request
 from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
@@ -45,6 +47,7 @@ CONTEXT = os.environ.get("TREMOR_KIND_CONTEXT", "kind-tremor")
 NS = "tremor-system"
 RUNNER = f"system:serviceaccount:{NS}:tremor-runner"
 JOB = f"system:serviceaccount:{NS}:tremor-job"
+CONSOLE = f"system:serviceaccount:{NS}:tremor-console"
 
 
 def kubectl(*args: str, stdin: str | None = None, check: bool = True) -> str:
@@ -102,6 +105,11 @@ def test_crds_are_in_the_group_the_values_chose() -> None:
         (RUNNER, "get", "secrets", NS, False),
         (RUNNER, "patch", "nodes", None, False),
         (RUNNER, "list", "pods", "default", False),
+        # The console reads its volume and nothing in the cluster.
+        (CONSOLE, "get", "configmaps", NS, False),
+        (CONSOLE, "get", "secrets", NS, False),
+        (CONSOLE, "list", "pods", NS, False),
+        (CONSOLE, "list", f"experiments.{api_group()}", NS, False),
     ],
 )
 def test_accounts_have_only_what_the_chart_grants(
@@ -476,13 +484,8 @@ def _approval_status(name: str) -> dict[str, Any]:
 
 @pytest.fixture
 def reports_reader() -> dict[str, Any]:
-    """Create the reports volume claim. Returns a pod that can read the volume.
-
-    values-kind.yaml sets reports.volume, so every run Job needs the claim.
-    """
-    claim, reader = yaml.safe_load_all((HERE / "reports.yaml").read_text(encoding="utf-8"))
-    kubectl("-n", NS, "apply", "-f", "-", stdin=yaml.safe_dump(claim))
-    return dict(reader)
+    """A pod that can read the volume that `make helm-up` made the claim for."""
+    return dict(yaml.safe_load((HERE / "reports.yaml").read_text(encoding="utf-8")))
 
 
 def _read_stored_report(location: str, reader: dict[str, Any]) -> dict[str, Any]:
@@ -501,6 +504,47 @@ def _read_stored_report(location: str, reader: dict[str, Any]) -> dict[str, Any]
     )
     report: dict[str, Any] = json.loads(kubectl("-n", NS, "logs", "reports-reader"))
     return report
+
+
+@contextlib.contextmanager
+def _port_forward() -> Iterator[str]:
+    """The only way in to the console, as a user takes it. Yields its address."""
+    command = ["kubectl", "--context", CONTEXT, "-n", NS, "port-forward"]
+    with subprocess.Popen(  # noqa: S603
+        [*command, "deploy/tremor-console", ":8765"], stdout=subprocess.PIPE, text=True
+    ) as forward:
+        try:
+            assert forward.stdout is not None
+            line = forward.stdout.readline()  # Forwarding from 127.0.0.1:41234 -> 8765
+            assert "Forwarding from" in line, line
+            yield f"http://{line.split()[2]}"
+        finally:
+            forward.terminate()
+
+
+def _check_console(run: str, report: dict[str, Any]) -> None:
+    """The console pod serves the page, the run and its PDF, from the image's own files."""
+    kubectl("-n", NS, "rollout", "status", "deploy/tremor-console", "--timeout=120s")
+
+    def read(url: str) -> bytes:
+        with urllib.request.urlopen(url, timeout=30) as answer:  # noqa: S310
+            return bytes(answer.read())
+
+    with _port_forward() as base:
+        page = read(f"{base}/").decode()
+        assert "Tremor console" in page
+        (script,) = re.findall(r'src="\./(assets/[^"]+\.js)"', page)
+        assert len(read(f"{base}/{script}")) > 100_000
+
+        # The list is read again after a short while, so allow for one old answer.
+        deadline = time.monotonic() + 60
+        while run not in {r["id"] for r in json.loads(read(f"{base}/api/v1/runs"))["runs"]}:
+            assert time.monotonic() < deadline, f"{run} is not listed"
+            time.sleep(2)
+        detail = json.loads(read(f"{base}/api/v1/runs/{run}"))
+        assert detail["report"] == report
+        assert detail["summary"]["outcome"] == "held"
+        assert read(f"{base}/api/v1/runs/{run}/report.pdf").startswith(b"%PDF-")
 
 
 def _start(tmp_path: Path, duration: str | None = None) -> str:
@@ -583,6 +627,7 @@ def test_a_basic_run_with_only_the_charts_permissions(
     assert report["runId"] == status["runId"]
     assert report["verdict"] == "held"
     assert report["approvedBy"] == "ci"
+    _check_console(stored["location"].removeprefix("pvc/tremor-reports/"), report)
 
 
 def test_the_kill_switch_stops_a_run_and_holds_the_next(
