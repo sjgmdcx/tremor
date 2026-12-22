@@ -11,9 +11,9 @@ Endpoints used: ``POST /api/attack/stress`` and ``POST /api/attack/user_defined`
 with a body carrying our own ``uid`` (so the attack can be recovered even if the
 response is lost), and ``DELETE /api/attack/{uid}`` to recover.
 
-Verification status: the command attacks used by runtime-outage run against chaosd
-1.7.0 in the ``kind-runtime`` CI job. Stress attacks are tested against a fake
-connection only.
+Verification status: the command attacks used by runtime-outage and the stress attacks
+run against chaosd 1.7.0 in the ``kind-runtime`` CI job. Neither has been run on a
+cloud node image.
 """
 
 from __future__ import annotations

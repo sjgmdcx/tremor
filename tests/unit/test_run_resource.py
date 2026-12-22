@@ -17,6 +17,7 @@ from tremor.lease import lease_name, try_acquire
 from tremor.resources import approval_manifest, to_manifest
 
 from .fakes import FakeClock, FakeEngine, FakeProber
+from .freezes import frozen_today, use_config
 from .runner_fakes import FakeCluster
 
 NS = "tremor-system"
@@ -317,3 +318,32 @@ def test_no_store_means_no_reports_field(
 ) -> None:
     _, summary = _run(tmp_path)
     assert "reports" not in summary
+
+
+# --- change windows ---------------------------------------------------------------------
+
+
+def test_a_job_refuses_outside_the_change_window(
+    cluster: FakeCluster,
+    engine: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    use_config(tmp_path, monkeypatch, frozen_today())
+    _refused(tmp_path, engine, "release-week")
+    assert cluster.leases.objects == {}
+    outcome = json.loads((tmp_path / "termination-log").read_text(encoding="utf-8"))
+    assert outcome["refusal"]["by"] == "change-window"
+    assert outcome["refusal"]["nextOpening"].endswith("Z")
+
+
+def test_a_window_that_closes_during_the_checks_is_still_a_refusal(
+    cluster: FakeCluster,
+    engine: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    use_config(tmp_path, monkeypatch, frozen_today())
+    monkeypatch.setattr(run_resource, "refuse_now", lambda windows, exp: None)
+    _refused(tmp_path, engine, "release-week")
+    assert cluster.leases.objects == {}

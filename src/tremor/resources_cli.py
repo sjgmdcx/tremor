@@ -179,6 +179,13 @@ def approve_as_resource(args: argparse.Namespace) -> int:
     except ResourceError as exc:
         print(f"not approved: {exc}", file=sys.stderr)
         return EXIT_USAGE
+    schedule = experiment_from_document(data).schedule
+    if schedule is not None:
+        print(
+            f"note: this approves every run on the schedule {schedule.describe()}. Delete the "
+            "approval to stop it",
+            file=sys.stderr,
+        )
     sys.stdout.write(_dump(doc))
     return EXIT_OK
 

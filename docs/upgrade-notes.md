@@ -9,6 +9,22 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 - `tremor console` serves stored runs, findings and PDF reports, read-only, on localhost. The chart's `console.enabled: true` runs it as a pod, reached with `kubectl port-forward`. It is off by default. See [The console](console.md).
 - The image build now needs `make console` before `melange build`. The image workflow does this. If your fork builds the image another way, add the step: the build stops without it.
 
+## Schedules and change windows
+
+**Do this if you install the CRDs yourself**
+
+- Apply the new `experiments` CRD, which adds the `schedule` field and a `Next run` column. `helm upgrade` does it unless `crds.install` is false.
+
+**New**
+
+- `schedule` in an Experiment's spec runs it on a cron schedule, on one standing approval. See [Schedules](runner.md#schedules).
+- `changeWindows` in the tool config sets allowed times and freeze dates. See [Change windows](../README.md#change-windows).
+- Run records can have status `refused`, and the runner writes `lastRefusal` on Experiments and `refusal` on approvals.
+
+**Changed behaviour**
+
+- None until you set `changeWindows` or a `schedule`, except that the runner now removes status fields that no longer apply. Before, an old `message` could stay on a running Experiment.
+
 ## Network faults through Chaos Mesh
 
 **New**
@@ -35,6 +51,12 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 **Changed behaviour**
 
 - Every `tremor run` reads the `kube-system` namespace once. Outside the chart, an account without that permission still runs, records a null `clusterUid` and prints why.
+
+## AWS FIS events
+
+**Fixed**
+
+- `tremor fis` reads the experiment's state from `detail.new-state`, the field AWS documents. It used to read `detail.state`, so it ignored every event in the documented shape and never started an observe run. If you reshaped events to work around that, for example with an EventBridge input transformer, pass them through unchanged now.
 
 ## Cluster guard rails and kill switch
 

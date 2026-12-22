@@ -13,6 +13,7 @@ package:
     - tremor-py-kubernetes=37.0.3-r0
     - tremor-py-pydantic=2.14.4-r0
     - tremor-py-pyyaml=6.0.5-r0
+    - tremor-py-tzdata=2026.6-r0
 environment:
   contents:
     repositories:
