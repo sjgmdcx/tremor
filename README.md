@@ -4,7 +4,7 @@
 
 > **Run Tremor only against clusters you own or are explicitly authorised to test.** It deletes real pods, drains real nodes and can stop real virtual machines.
 
-**Status: pre-alpha.** Pod delete, node cordon and drain, and the control-plane faults run end to end in CI on kind with Kubernetes 1.35, 1.36 and 1.37. A containerd runtime outage runs end to end in CI on kind with Kubernetes 1.37. VM stop, host stress, CRI-O outages and the integrations with outside services are tested against fakes only.
+**Status: pre-alpha.** Pod delete, scale-down, rollout restart, node cordon and drain, and the control-plane faults run end to end in CI on kind with Kubernetes 1.35, 1.36 and 1.37. A containerd runtime outage runs end to end in CI on kind with Kubernetes 1.37. VM stop, host stress, CRI-O outages and the integrations with outside services are tested against fakes only.
 
 ## What Tremor is
 
@@ -25,6 +25,8 @@ Tremor then checks the system is healthy, injects the fault, watches the probes,
 | Fault | What it does | Injected by | Tested |
 | --- | --- | --- | --- |
 | `pod-delete` | Deletes pods in the blast radius | Tremor, or Chaos Mesh with `--engine chaos-mesh` | On kind |
+| `scale-down` | Lowers a Deployment's or StatefulSet's replica count, then puts it back | Tremor | Deployment on kind |
+| `rollout-restart` | Replaces every pod of a Deployment or StatefulSet at its own rollout pace | Tremor | Deployment on kind |
 | `node-cordon` | Marks nodes unschedulable | Tremor | On kind |
 | `node-drain` | Cordons nodes and evicts their pods | Tremor | On kind |
 | `node-stop` | Stops the VM behind a node (AWS EC2 only) | Tremor, through the EC2 API | Against a fake only |
@@ -127,7 +129,7 @@ restore:
 
 This is the short form, for `tremor run`. The in-cluster runner needs the same content as a Kubernetes resource, with everything after `metadata` under `spec` and an `apiVersion` in your own [API group](docs/fork-guide.md#choosing-the-api-group). `tremor run` accepts both, the files in `examples/` use the resource form, and `tremor convert FILE` rewrites the short form as a resource.
 
-The fault here is `pod-delete`. [Node faults](#node-faults) and [Control-plane faults](#control-plane-faults) show the fields those add.
+The fault here is `pod-delete`. [Workload faults](#workload-faults), [Node faults](#node-faults) and [Control-plane faults](#control-plane-faults) show the fields those add.
 
 ## How a run works
 
@@ -178,7 +180,7 @@ kubectl -n tremor-system delete configmap tremor-halt
 
 The runner is a Deployment that watches for `Experiment` and `ExperimentApproval` resources, which Flux, Argo CD or `kubectl` can deliver. For each approved experiment it starts one Job. The Job checks the approval against the experiment's current spec, takes a Lease on the blast radius so two runs do not overlap there, injects, restores and records the outcome. Each approval runs once. The runner itself never injects.
 
-`tremor approve FILE --by NAME --as-resource` prints the approval resource. The Helm chart gives the Job no fault permissions until you list the namespaces, or enable the node faults, that it may act on. The namespaces must also carry a label that allows chaos, which the API server enforces with [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces). Control-plane faults cannot run from a pod. CI installs the chart on kind, checks the policies refuse what they should, runs a `pod-delete` experiment through it and stops another with the kill switch. The other faults have not been run from the runner on a real cluster.
+`tremor approve FILE --by NAME --as-resource` prints the approval resource. The Helm chart gives the Job no fault permissions until you list the namespaces, or enable the node faults, that it may act on. The namespaces must also carry a label that allows chaos, which the API server enforces with [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces). Control-plane faults cannot run from a pod. CI installs the chart on kind, checks the policies refuse what they should, runs `pod-delete`, `scale-down` and `rollout-restart` experiments through it and stops another with the kill switch. The other faults have not been run from the runner on a real cluster.
 
 A Job's disk goes with its pod, so set `reports` in the [tool config](#tool-config) to hand each full report to [a volume or an S3-compatible bucket](docs/runner.md#reports). A run is refused before its fault starts if the report would have nowhere to go.
 
@@ -205,6 +207,8 @@ tremor recover --context kind-tremor
 |---|---|
 | `pod-delete`, native engine | Nothing to undo. The owning controller replaces the pods. The entry is closed |
 | `pod-delete`, Chaos Mesh | Deletes the `PodChaos` object |
+| `scale-down` | Puts the replica count back, but only if it is still the one this run set |
+| `rollout-restart` | Nothing if the restart finished. Otherwise puts the previous pod template back, but only if the restart annotation is still this run's |
 | `node-cordon`, `node-drain` | Uncordons the node, but only if it still carries this run's `tremor/run-id` annotation. Evicted pods are not moved back |
 | `node-stop` (AWS) | Starts the instance if it is stopped. Needs AWS credentials where recover runs |
 | `host-stress` (chaosd) | Recovers the chaosd attack. Needs the `chaosd` section of the tool config |
@@ -216,7 +220,7 @@ What it does not do yet:
 - **Nothing runs `tremor recover` for you.** The in-cluster runner calls it on start-up and every `recoverEverySeconds`. Outside the cluster, run it by hand or from CI after a run that did not finish.
 - **It does not wait for pods.** It undoes the changes and reports. It does not judge whether the blast radius recovered, because it has no experiment file.
 - **Clocks.** Staleness compares the heartbeat with the clock of the machine running recover. A clock more than `--stale-seconds` ahead could treat a live run as orphaned.
-- **Verification.** CI kills `tremor run` with SIGKILL mid-fault and then runs `tremor recover` for native pod delete, Chaos Mesh pod kill, cordon, drain and the kind control-plane stop. A runtime outage is also killed this way, with chaosd stopped as well, to show the node restarts containerd alone. VM start and stress recovery are tested against fakes only, like the faults themselves. CI kills the process, not a runner pod, so recovery after a lost runner pod is not tested on a cluster.
+- **Verification.** CI kills `tremor run` with SIGKILL mid-fault and then runs `tremor recover` for native pod delete, scale-down, rollout restart, Chaos Mesh pod kill, cordon, drain and the kind control-plane stop. A runtime outage is also killed this way, with chaosd stopped as well, to show the node restarts containerd alone. VM start and stress recovery are tested against fakes only, like the faults themselves. CI kills the process, not a runner pod, so recovery after a lost runner pod is not tested on a cluster.
 - **A lost cluster or a lost ledger.** If the cluster's API is gone, the ledger is gone with it. Deleting a ledger ConfigMap by hand removes the only record outside the run report.
 
 ## Run record
@@ -560,6 +564,40 @@ The AWS test resources for this (CloudFormation, Terraform and CDK builds of one
 
 Verification status: the fake FIS and GitHub clients in the unit tests check Tremor's own logic. They do not check the AWS event fields or the `StopExperiment` response against a live account.
 
+## Workload faults
+
+`scale-down` and `rollout-restart` act on one Deployment or StatefulSet, named in the experiment. They need no privileged pod, no daemon on the nodes and no cluster-wide permission, only rights on workloads in the target namespace, so they also suit clusters such as Talos where nothing can be installed on a node.
+
+```yaml
+fault:
+  type: scale-down             # or: rollout-restart, which takes no replicas
+  workload:
+    kind: Deployment           # or: StatefulSet
+    name: demo
+  replicas: 1                  # how many to leave running; 0 takes the workload away
+blastRadius:
+  namespace: tremor-demo
+  labelSelector: app=demo      # must cover every pod of the workload
+  maxPods: 2                   # the most pods it may lose; a restart replaces them all
+```
+
+`examples/kind/demo-scale-down.tremor.yaml` and `demo-rollout-restart.tremor.yaml` are complete files.
+
+**Checked first, on dry runs too.** Every replica must be ready with no rollout in progress, the workload's pods must all be inside the blast radius, and the pods affected must fit in `maxPods` (at most 10). Beyond that:
+
+- `scale-down` is refused if a HorizontalPodAutoscaler targets the workload, which would undo the fault, or if a StatefulSet deletes its volume claims when scaled down, which would lose data.
+- `rollout-restart` is refused if the Deployment is paused, or if a StatefulSet uses `OnDelete` or an update partition, since the restart would not reach every pod.
+
+**Restore.** A scale-down is put back and the run waits for the pods. A restart is left to finish, within `restore.timeoutSeconds` of the end of the fault window. If it does not, Tremor puts the previous pod template back, which keeps the old pods still running, and marks restore as failed: the verdict is `refuted` even if the service never blipped, because the workload could not complete a rollout. An abort or the kill switch rolls an unfinished restart back at once. If someone else changes the replica count or restarts the workload during the run, Tremor leaves their change alone and says so.
+
+What to know before using them:
+
+- **PodDisruptionBudgets do not apply.** Kubernetes checks them for evictions only, not for scaling or rollouts.
+- **Other controllers.** An operator, or a GitOps tool that manages `replicas`, may put the count back during the run. The report's restore line says so if it did.
+- **A stuck StatefulSet** can wait for a broken pod for ever, even with its old template back. Tremor cannot delete pods with these permissions, so it lists that as a manual step.
+- **Permissions.** `scale-down` writes only the `scale` subresource. `rollout-restart` needs `patch` on the workload, which RBAC cannot narrow, so in a cluster the chart's [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces) limit it to the restart annotation.
+- **Tested.** Both run end to end on kind with a Deployment, including a restart that cannot finish and `tremor recover` after a SIGKILL. StatefulSets are covered by unit tests only.
+
 ## Node faults
 
 Node faults act on whole nodes rather than pods. They are the riskiest thing Tremor does, so they only run when every guard rail below passes. What CI proves is stated per fault.
@@ -824,11 +862,11 @@ What the image cannot do, by design: control-plane faults (they call `docker` on
 
 ## Engines
 
-An engine is whatever injects the fault. For `pod-delete`, pick one per run with `--engine`; the experiment file stays the same. Node and control-plane faults always use Tremor's own engines and are refused with `--engine chaos-mesh`. The in-cluster runner takes its engine from `runner.engine` in the tool config.
+An engine is whatever injects the fault. For `pod-delete`, pick one per run with `--engine`; the experiment file stays the same. Workload, node and control-plane faults always use Tremor's own engines and are refused with `--engine chaos-mesh`. The in-cluster runner takes its engine from `runner.engine` in the tool config.
 
 | Engine | Flag | What it does | Needs |
 | --- | --- | --- | --- |
-| Native | `--engine kubernetes` (default) | Deletes pods, and cordons and drains nodes, through the Kubernetes API. Uses the EC2 API for `node-stop`, chaosd for `host-stress` and `runtime-outage`, and docker for `control-plane-stop` | A kubeconfig, or a service account in a pod. AWS credentials, chaosd or docker for the faults that use them |
+| Native | `--engine kubernetes` (default) | Deletes pods, scales and restarts workloads, and cordons and drains nodes, through the Kubernetes API. Uses the EC2 API for `node-stop`, chaosd for `host-stress` and `runtime-outage`, and docker for `control-plane-stop` | A kubeconfig, or a service account in a pod. AWS credentials, chaosd or docker for the faults that use them |
 | Chaos Mesh | `--engine chaos-mesh` | Creates a `PodChaos` `pod-kill` object, waits for the controller to report it injected, and deletes it afterwards | [Chaos Mesh](https://chaos-mesh.org/) 2.8 already installed in the cluster |
 
 Chaos Mesh 2.8 lists Kubernetes 1.35 to 1.37 as supported, and CI installs it with helm on kind for each of those versions and runs the pod-kill experiment through it. Snapshots, dry-run target selection and the restore wait use the Kubernetes API for every engine, so the evidence is judged the same way whatever injected the fault.
