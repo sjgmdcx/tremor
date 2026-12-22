@@ -103,13 +103,17 @@ def _sample(name: str, labels: _Labels, value: float) -> str:
     return f"{name}{{{text}}} {_number(value)}" if text else f"{name} {_number(value)}"
 
 
+#: No restore observed yet, as (count per bucket, sum, count).
+_NO_RESTORES: tuple[list[int], float, int] = ([0] * len(RESTORE_BUCKETS), 0.0, 0)
+
+
 class RunnerMetrics:
     """What one runner replica has counted. Safe to render while it is updated."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._values: dict[str, dict[_Labels, float]] = {name: {} for name in _FAMILIES}
-        #: fault type -> observed restore times, as (count per bucket, sum, count)
+        #: fault type -> observed restore times, in the shape of _NO_RESTORES
         self._restores: dict[str, tuple[list[int], float, int]] = {}
         self._set("tremor_runner_leader", 0)
 
@@ -141,9 +145,7 @@ class RunnerMetrics:
             self._add("tremor_restore_failures_total", 1, experiment=name)
         elif run.restore_ok and run.restore_seconds is not None and run.fault:
             seconds = run.restore_seconds
-            buckets, total, count = self._restores.get(
-                run.fault, ([0] * len(RESTORE_BUCKETS), 0.0, 0)
-            )
+            buckets, total, count = self._restores.get(run.fault, _NO_RESTORES)
             buckets = [n + (seconds <= le) for n, le in zip(buckets, RESTORE_BUCKETS, strict=True)]
             self._restores[run.fault] = (buckets, total + seconds, count + 1)
 
@@ -152,6 +154,8 @@ class RunnerMetrics:
         with self._lock:
             for name in {*result.experiments, *(r.experiment for r in result.finished)}:
                 self._prepare(name)
+            for fault in result.experiments.values():
+                self._restores.setdefault(fault, _NO_RESTORES)
             for run in result.finished:
                 self._count(run)
             self._set("tremor_runs_in_progress", result.running)

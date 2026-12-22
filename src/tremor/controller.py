@@ -136,8 +136,8 @@ class ReconcileResult:
     needs_recover: bool = False
     #: Runs whose final status was written in this pass, so each appears once.
     finished: list[FinishedRun] = field(default_factory=list)
-    #: The valid Experiments here.
-    experiments: list[str] = field(default_factory=list)
+    #: The valid Experiments here, by name, with their fault type.
+    experiments: dict[str, str] = field(default_factory=dict)
     #: Approvals whose Job was started and has not finished.
     running: int = 0
 
@@ -379,7 +379,11 @@ class _Reconciler:
         self.desired: dict[str, dict[str, Any]] = {}
         #: approval name -> what its Job said when it finished in this pass
         self.bodies: dict[str, dict[str, Any]] = {}
-        self.result.experiments = sorted(n for n, p in self.experiments.items() if p.experiment)
+        self.result.experiments = {
+            n: p.experiment.fault.type
+            for n, p in self.experiments.items()
+            if p.experiment is not None
+        }
 
     def _halted(self) -> str | None:
         try:
