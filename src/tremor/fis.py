@@ -49,7 +49,7 @@ def parse_state_change(event: Mapping[str, Any]) -> StateChange | None:
     detail = event.get("detail")
     if not isinstance(detail, Mapping):
         return None
-    state = detail.get("state")
+    state = detail.get("new-state")
     experiment_id = detail.get("experiment-id")
     if not isinstance(state, Mapping) or not isinstance(experiment_id, str):
         return None
