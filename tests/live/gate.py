@@ -89,8 +89,7 @@ def _named(env: Mapping[str, str]) -> set[str]:
     unknown = sorted(names - set(SUITES))
     if unknown:
         raise LiveConfigError(
-            f"{SUITES_VAR} has unknown suites {', '.join(unknown)}; choose from "
-            f"{', '.join(SUITES)}"
+            f"{SUITES_VAR} has unknown suites {', '.join(unknown)}; choose from {', '.join(SUITES)}"
         )
     return names
 

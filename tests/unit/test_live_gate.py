@@ -103,7 +103,7 @@ def test_every_live_test_is_skipped_by_default() -> None:
     import os
 
     env = {k: v for k, v in os.environ.items() if not k.startswith("TREMOR_")}
-    done = subprocess.run(  # noqa: S603
+    done = subprocess.run(
         [sys.executable, "-m", "pytest", "tests/live", "-q", "-p", "no:cacheprovider"],
         env=env,
         capture_output=True,
