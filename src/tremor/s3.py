@@ -16,14 +16,17 @@ Credentials are looked up for each request, in this order:
 
 The node's own instance role is never used, because every pod on the node shares it.
 
-The identity needs ``s3:PutObject`` on the prefix and nothing else. It cannot read,
-list or delete reports. Set how long they are kept with a lifecycle rule on the bucket.
+A run Job's identity needs ``s3:PutObject`` on the prefix and nothing else. It cannot
+read, list or delete reports. The console's needs ``s3:ListBucket`` on the bucket and
+``s3:GetObject`` on the prefix, and cannot write; see :class:`BucketReader`. Set how long
+reports are kept with a lifecycle rule on the bucket.
 """
 
 from __future__ import annotations
 
 import hashlib
 import hmac
+import html
 import http.client
 import ipaddress
 import json
@@ -35,6 +38,7 @@ import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
@@ -57,11 +61,20 @@ MAX_ATTEMPTS = 3
 BACKOFF_SECONDS = (1.0, 2.0)
 TIMEOUT_SECONDS = 10.0
 MAX_RESPONSE_BYTES = 64 * 1024
+#: Reading only: a listing page of 1000 keys fits well inside this.
+MAX_LIST_PAGES = 200
+#: The shortest AWS session is 15 minutes, so a reader can reuse credentials this long.
+CREDENTIALS_REUSE_SECONDS = 300.0
 
 _CONTENT_TYPES = {".json": "application/json", ".md": "text/markdown; charset=utf-8"}
 _ERROR_CODE = re.compile(rb"<Code>([A-Za-z0-9.]{1,64})</Code>")
 #: Addresses the ECS and EKS credential agents use. Loopback is allowed as well.
 _AGENT_HOSTS = frozenset({"169.254.170.2", "169.254.170.23", "fd00:ec2::23"})
+
+#: Characters S3 leaves unencoded in a key's path.
+_KEY_SAFE = "/-_.~"
+MAX_LIST_BYTES = 8 * 1024 * 1024
+_CONTENTS = re.compile(rb"<Contents>(.*?)</Contents>", re.DOTALL)
 
 #: method, url, body, headers, whether to use the environment's proxy -> status, body
 HttpFn = Callable[[str, str, "bytes | None", Mapping[str, str], bool], "tuple[int, bytes]"]
@@ -80,7 +93,13 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _http(
-    method: str, url: str, body: bytes | None, headers: Mapping[str, str], proxy: bool
+    method: str,
+    url: str,
+    body: bytes | None,
+    headers: Mapping[str, str],
+    proxy: bool,
+    *,
+    limit: int = MAX_RESPONSE_BYTES,
 ) -> tuple[int, bytes]:
     request = urllib.request.Request(  # noqa: S310 (callers fix or check the scheme)
         url, data=body, headers=dict(headers), method=method
@@ -91,7 +110,7 @@ def _http(
     opener = urllib.request.build_opener(*handlers)
     try:
         with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
-            return int(response.status), response.read(MAX_RESPONSE_BYTES)
+            return int(response.status), response.read(limit)
     except urllib.error.HTTPError as exc:
         with exc:
             return exc.code, exc.read(MAX_RESPONSE_BYTES)
@@ -127,6 +146,12 @@ def _call(
         if attempt < MAX_ATTEMPTS:
             sleep(BACKOFF_SECONDS[attempt - 1])
     raise HandoffError(f"{what} failed: {problem}")
+
+
+def _xml(body: bytes, tag: str) -> str | None:
+    """The text of the first ``tag``. S3's answers are flat enough not to need a parser."""
+    found = re.search(rf"<{tag}>([^<]*)</{tag}>".encode(), body)
+    return html.unescape(found[1].decode("utf-8", "replace")) if found else None
 
 
 # --- credentials --------------------------------------------------------------------------
@@ -251,7 +276,7 @@ def sign_headers(
 ) -> dict[str, str]:
     """``headers`` plus a Signature Version 4 ``Authorization`` for S3.
 
-    ``url`` must already be percent-encoded and have no query string.
+    ``url`` must already be percent-encoded, and any query string sorted by name.
     """
     parts = urlsplit(url)
     stamp = now.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -262,7 +287,15 @@ def sign_headers(
     canonical = sorted((k.lower(), v.strip()) for k, v in signed.items())
     names = ";".join(k for k, _ in canonical)
     request = "\n".join(
-        [method, parts.path or "/", "", *(f"{k}:{v}" for k, v in canonical), "", names, payload]
+        [
+            method,
+            parts.path or "/",
+            parts.query,
+            *(f"{k}:{v}" for k, v in canonical),
+            "",
+            names,
+            payload,
+        ]
     )
     scope = f"{stamp[:8]}/{region}/s3/aws4_request"
     digest = hashlib.sha256(request.encode("utf-8")).hexdigest()
@@ -280,10 +313,8 @@ def sign_headers(
 # --- the store ----------------------------------------------------------------------------
 
 
-class BucketStore:
-    """One prefix of an S3-compatible bucket."""
-
-    kind = "bucket"
+class _Bucket:
+    """One prefix of an S3-compatible bucket, and how to sign a request to it."""
 
     def __init__(
         self,
@@ -312,6 +343,46 @@ class BucketStore:
         self._sleep = sleep
         self._clock = clock
 
+    def _credentials(self) -> Credentials:
+        return resolve_credentials(
+            self._env, region=self.region, http=self._http, sleep=self._sleep
+        )
+
+    def _request(
+        self,
+        what: str,
+        method: str,
+        target: str,
+        credentials: Credentials,
+        *,
+        body: bytes | None = None,
+        headers: Mapping[str, str] | None = None,
+        http: HttpFn | None = None,
+    ) -> bytes:
+        """Send one signed request to ``target``, an encoded path below the bucket."""
+        url = f"{self._base}/{target}"
+        sender = http or self._http
+
+        def send() -> tuple[int, bytes]:
+            signed = sign_headers(
+                method,
+                url,
+                body or b"",
+                {**(headers or {}), "User-Agent": "tremor"},
+                credentials,
+                region=self.region,
+                now=self._clock(),
+            )
+            return sender(method, url, body, signed, True)
+
+        return _call(f"{what} bucket {self.name}", send, self._sleep)
+
+
+class BucketStore(_Bucket):
+    """Where a run Job puts its report."""
+
+    kind = "bucket"
+
     def check(self) -> None:
         self._put(f"{self.prefix}{CHECK_OBJECT}", b"ok\n", self._credentials())
 
@@ -323,25 +394,57 @@ class BucketStore:
             self._put(f"{base}/{name}", body, credentials)
         return f"s3://{self.name}/{base}"
 
-    def _credentials(self) -> Credentials:
-        return resolve_credentials(
-            self._env, region=self.region, http=self._http, sleep=self._sleep
+    def _put(self, key: str, body: bytes, credentials: Credentials) -> None:
+        kind = _CONTENT_TYPES.get(Path(key).suffix, "text/plain")
+        self._request(
+            "writing to",
+            "PUT",
+            quote(key, safe=_KEY_SAFE),
+            credentials,
+            body=body,
+            headers={"Content-Type": kind},
         )
 
-    def _put(self, key: str, body: bytes, credentials: Credentials) -> None:
-        url = f"{self._base}/{quote(key, safe='/-_.~')}"
-        kind = _CONTENT_TYPES.get(Path(key).suffix, "text/plain")
 
-        def send() -> tuple[int, bytes]:
-            headers = sign_headers(
-                "PUT",
-                url,
-                body,
-                {"Content-Type": kind, "User-Agent": "tremor"},
-                credentials,
-                region=self.region,
-                now=self._clock(),
-            )
-            return self._http("PUT", url, body, headers, True)
+class BucketReader(_Bucket):
+    """Reads the reports run Jobs put under the prefix. For the console."""
 
-        _call(f"writing to bucket {self.name}", send, self._sleep)
+    _cached: tuple[float, Credentials] | None = None
+
+    def _reused_credentials(self) -> Credentials:
+        now = time.monotonic()
+        if self._cached is None or now - self._cached[0] > CREDENTIALS_REUSE_SECONDS:
+            self._cached = (now, self._credentials())
+        return self._cached[1]
+
+    def _get(self, target: str, limit: int) -> bytes:
+        http = partial(_http, limit=limit) if self._http is _http else self._http
+        return self._request("reading from", "GET", target, self._reused_credentials(), http=http)
+
+    def list(self) -> dict[str, str]:
+        """Every key under the prefix, without the prefix, mapped to its ETag."""
+        found: dict[str, str] = {}
+        token: str | None = None
+        for _ in range(MAX_LIST_PAGES):
+            query = {"list-type": "2", "prefix": self.prefix}
+            if token is not None:
+                query["continuation-token"] = token
+            encoded = "&".join(f"{k}={quote(v, safe='-_.~')}" for k, v in sorted(query.items()))
+            page = self._get(f"?{encoded}", MAX_LIST_BYTES)
+            if b"</ListBucketResult>" not in page:
+                raise HandoffError(f"bucket {self.name} answered a listing Tremor cannot read")
+            for item in _CONTENTS.findall(page):
+                key, etag = _xml(item, "Key"), _xml(item, "ETag")
+                if key is not None and key.startswith(self.prefix):
+                    found[key[len(self.prefix) :]] = etag or ""
+            token = _xml(page, "NextContinuationToken")
+            if token is None:
+                return found
+        raise HandoffError(
+            f"bucket {self.name} holds more than {MAX_LIST_PAGES * 1000} objects under the "
+            "prefix; add a lifecycle rule that removes old reports"
+        )
+
+    def get(self, key: str, *, limit: int) -> bytes:
+        """The object's body. An answer of more than ``limit`` bytes comes back cut short."""
+        return self._get(quote(f"{self.prefix}{key}", safe=_KEY_SAFE), limit)
