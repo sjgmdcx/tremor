@@ -15,12 +15,13 @@ import socket
 import time
 from collections.abc import Callable
 from datetime import datetime, timezone
+from http.server import ThreadingHTTPServer
 from typing import Any
 
 from tremor.controller import ClusterApi, RunnerContext, reconcile_once
 from tremor.lease import LeaseApi, release, try_acquire
 from tremor.ledger import LedgerStore
-from tremor.metrics import RunnerMetrics
+from tremor.metrics import RunnerMetrics, serve_metrics
 from tremor.toolconfig import ToolConfig
 
 log = logging.getLogger("tremor.runner")
@@ -113,6 +114,17 @@ def serve(
         release(leases, namespace, LEADER_LEASE, holder=holder)
 
 
+def start_metrics(config: ToolConfig) -> tuple[RunnerMetrics | None, ThreadingHTTPServer | None]:
+    """Start the metrics endpoint if the tool config asks for one."""
+    settings = config.telemetry.metrics
+    if settings is None:
+        return None, None
+    metrics = RunnerMetrics()
+    server = serve_metrics(metrics, settings.port)
+    log.info("serving metrics on port %d", settings.port)
+    return metrics, server
+
+
 def preflight(api: ClusterApi, namespace: str) -> str | None:
     """None if the cluster serves Experiments in this runner's group, else why not.
 
@@ -138,6 +150,8 @@ def preflight(api: ClusterApi, namespace: str) -> str | None:
 
 def run_forever(config: ToolConfig, namespace: str) -> int:
     """The process entrypoint: the live cluster, stopping on SIGTERM."""
+    from tremor.cli import build_ledger_store
+    from tremor.kube import IN_CLUSTER
     from tremor.run_resource import build_cluster_api
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -153,6 +167,12 @@ def run_forever(config: ToolConfig, namespace: str) -> int:
     if problem is not None:
         log.error("%s", problem)
         return 2
+    try:
+        metrics, _ = start_metrics(config)
+    except OSError as exc:
+        log.error("cannot serve metrics: %s", exc)
+        return 2
+    ledger = build_ledger_store(IN_CLUSTER, namespace) if metrics is not None else None
     serve(
         api,
         leases,
@@ -161,6 +181,8 @@ def run_forever(config: ToolConfig, namespace: str) -> int:
         holder=holder_name(),
         default_image=default_image_from_env(),
         should_stop=lambda: stopping["flag"],
+        metrics=metrics,
+        ledger=ledger,
     )
     return 0
 

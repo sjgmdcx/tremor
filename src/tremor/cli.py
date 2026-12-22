@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import time
+import uuid
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -67,6 +68,7 @@ from tremor.ledger import (
     recover,
 )
 from tremor.lifecycle import LifecycleState, current_state, state_after_run
+from tremor.otlp import OtlpError, exporter_headers
 from tremor.platforms import (
     INCIDENT_IO_TOKEN_ENV,
     KOMODOR_API_KEY_ENV,
@@ -99,6 +101,7 @@ from tremor.schema import (
     load_experiment,
 )
 from tremor.sink import SINK_SECRET_ENV, SinkError, build_event, deliver, validate_sink_url
+from tremor.telemetry import RunTelemetry
 from tremor.toolconfig import (
     CONFIG_ENV,
     ContextNotAllowedError,
@@ -203,6 +206,13 @@ def build_kill_switch(context: str | None, namespace: str) -> ConfigMapSwitch:
     from kubernetes import client
 
     return ConfigMapSwitch(client.CoreV1Api(_api_client(context)), namespace)
+
+
+def build_event_api(context: str | None) -> object:
+    """The API client that writes Events on a run's targets."""
+    from kubernetes import client
+
+    return client.CoreV1Api(_api_client(context))
 
 
 def build_undoers(context: str | None) -> dict[str, Undoer]:
@@ -778,6 +788,12 @@ def execute_run(
     The summary is None when the run was refused before it started.
     """
     secret = os.environ.get(SINK_SECRET_ENV)
+    otlp = tool_config.telemetry.otlp
+    try:
+        otlp_headers = exporter_headers(otlp.endpoint) if otlp is not None else {}
+    except OtlpError as exc:
+        print(f"telemetry: {exc}; nothing was run", file=sys.stderr)
+        return EXIT_USAGE, None
     context: str | None = args.context
     node_config: ToolConfig | None = None
     control_plane = is_control_plane_fault(exp)
@@ -830,6 +846,15 @@ def execute_run(
         json_path, _ = write_report(provisional, args.report_dir)
         report_out.append(json_path.parent)
 
+    run_id = uuid.uuid4().hex[:12]
+    telemetry = RunTelemetry(
+        tool_config,
+        exp,
+        run_id,
+        event_api=lambda: build_event_api(context),
+        headers=otlp_headers,
+        dry_run=args.dry_run,
+    )
     with handle_sigterm():
         result = run_experiment(
             exp,
@@ -844,6 +869,9 @@ def execute_run(
             checkpoint=checkpoint if control_plane else None,
             ledger=ledger,
             kill_switch=kill_switch,
+            run_id=run_id,
+            observers=telemetry.observers,
+            on_result=telemetry.probe,
             sleep=_sleep,
             clock=_clock,
         )
@@ -851,6 +879,7 @@ def execute_run(
     json_path, md_path = write_report(
         result, args.report_dir, out_dir=report_out[0] if report_out else None
     )
+    telemetry.finish(result)
     if args.sink and secret:
         delivery = deliver(
             args.sink, build_event(result, args.sink_format), secret, args.sink_format
@@ -862,6 +891,8 @@ def execute_run(
         if not delivery.delivered:
             print(f"sink: not delivered after {delivery.attempts} attempt(s)", file=sys.stderr)
     _send_to_platforms(args, result, json_path)
+    for problem in telemetry.close():
+        print(problem, file=sys.stderr)
     code = EXIT_OK if _succeeded(result, args.expect) else EXIT_RUN_FAILED
     if result.restore is not None and result.restore.manual_actions:
         print("MANUAL RESTORE NEEDED: Tremor could not undo the fault. Run:", file=sys.stderr)

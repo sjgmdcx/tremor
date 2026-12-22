@@ -9,8 +9,8 @@ from typing import Any
 
 import pytest
 import yaml
-from tremor.events import TargetEvents
 
+from tremor.events import TargetEvents
 from tremor.resources import label_prefix
 from tremor.runner import RunResult, run_experiment
 from tremor.schema import Experiment, parse_experiment

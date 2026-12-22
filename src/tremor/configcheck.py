@@ -29,6 +29,7 @@ from pydantic import ValidationError
 from tremor import github_runs, s3
 from tremor.apigroup import API_GROUP_ENV, ApiGroupError, ResolvedGroup, resolve_api_group
 from tremor.jira import JIRA_EMAIL_ENV, JIRA_TOKEN_ENV
+from tremor.otlp import OtlpError, exporter_headers
 from tremor.platforms import (
     INCIDENT_IO_TOKEN_ENV,
     KOMODOR_API_KEY_ENV,
@@ -199,6 +200,15 @@ def _check_bucket(config: ToolConfig, env: Mapping[str, str], report: CheckRepor
         )
 
 
+def _check_otlp(config: ToolConfig, env: Mapping[str, str], report: CheckReport) -> None:
+    if config.telemetry.otlp is None:
+        return
+    try:
+        exporter_headers(config.telemetry.otlp.endpoint, env)
+    except OtlpError as exc:
+        report.warnings.append(Problem("telemetry.otlp.endpoint", str(exc)))
+
+
 def _check_api_group(path: Path, env: Mapping[str, str], report: CheckReport) -> None:
     try:
         report.owner = resolve_owner(environ=env, config_path=path)
@@ -301,6 +311,7 @@ def check_config(
         )
     _check_files(config, report)
     _check_bucket(config, env, report)
+    _check_otlp(config, env, report)
     for section in _configured_sections(config):
         for name in CREDENTIALS[section]:
             present = bool(env.get(name))
@@ -328,6 +339,18 @@ def _reports_line(config: ToolConfig) -> str:
     if bucket is not None:
         stores.append(f"bucket {bucket.name}")
     return ", ".join(stores) or "none, so each run Job's report is lost with its pod"
+
+
+def _telemetry_line(config: ToolConfig) -> str:
+    telemetry = config.telemetry
+    parts: list[str] = []
+    if telemetry.metrics is not None:
+        parts.append(f"metrics on port {telemetry.metrics.port}")
+    if telemetry.events:
+        parts.append("Kubernetes Events")
+    if telemetry.otlp is not None:
+        parts.append(f"OTLP to {telemetry.otlp.endpoint}")
+    return ", ".join(parts) or "none"
 
 
 def summary(
@@ -359,6 +382,7 @@ def summary(
         lines.append("control-plane faults: enabled")
     lines.append(f"fault ledger namespace: {config.ledger.namespace or 'default rules'}")
     lines.append(f"reports: {_reports_line(config)}")
+    lines.append(f"telemetry: {_telemetry_line(config)}")
     return lines
 
 
