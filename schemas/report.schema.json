@@ -50,6 +50,28 @@
       "title": "BlastRadius",
       "type": "object"
     },
+    "ContainerKillFault": {
+      "additionalProperties": false,
+      "description": "Kill one container in each target pod. The pod stays, and the kubelet restarts it.",
+      "properties": {
+        "type": {
+          "const": "container-kill",
+          "title": "Type",
+          "type": "string"
+        },
+        "container": {
+          "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+          "title": "Container",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "container"
+      ],
+      "title": "ContainerKillFault",
+      "type": "object"
+    },
     "ControlPlaneStopFault": {
       "additionalProperties": false,
       "description": "Stop one control-plane component on a kind cluster, then start it again.\n\nOnly the scheduler and controller manager can be stopped. The API server and etcd\nare refused because the runner needs them to watch the run and confirm restore.",
@@ -116,6 +138,7 @@
         "fault": {
           "discriminator": {
             "mapping": {
+              "container-kill": "#/$defs/ContainerKillFault",
               "control-plane-stop": "#/$defs/ControlPlaneStopFault",
               "host-stress": "#/$defs/HostStressFault",
               "network-bandwidth": "#/$defs/NetworkBandwidthFault",
@@ -126,6 +149,7 @@
               "node-drain": "#/$defs/NodeDrainFault",
               "node-stop": "#/$defs/NodeStopFault",
               "pod-delete": "#/$defs/PodDeleteFault",
+              "pod-stress": "#/$defs/PodStressFault",
               "runtime-outage": "#/$defs/RuntimeOutageFault"
             },
             "propertyName": "type"
@@ -163,6 +187,12 @@
             },
             {
               "$ref": "#/$defs/NetworkBandwidthFault"
+            },
+            {
+              "$ref": "#/$defs/PodStressFault"
+            },
+            {
+              "$ref": "#/$defs/ContainerKillFault"
             }
           ],
           "title": "Fault"
@@ -834,6 +864,77 @@
         "type"
       ],
       "title": "PodDeleteFault",
+      "type": "object"
+    },
+    "PodStressFault": {
+      "additionalProperties": false,
+      "description": "CPU or memory stress inside one container of each target pod.\n\nThe stress runs in the container's own cgroup, so it counts against the container's\nlimits and competes with the application for them.",
+      "properties": {
+        "type": {
+          "const": "pod-stress",
+          "title": "Type",
+          "type": "string"
+        },
+        "stressor": {
+          "enum": [
+            "cpu",
+            "memory"
+          ],
+          "title": "Stressor",
+          "type": "string"
+        },
+        "workers": {
+          "maximum": 64,
+          "minimum": 1,
+          "title": "Workers",
+          "type": "integer"
+        },
+        "load": {
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Load"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Size"
+        },
+        "container": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Container"
+        }
+      },
+      "required": [
+        "type",
+        "stressor",
+        "workers"
+      ],
+      "title": "PodStressFault",
       "type": "object"
     },
     "ProbeResult": {

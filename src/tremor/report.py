@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from tremor.runner import ProbeResult, RunResult, RunStatus
-from tremor.schema import NetworkFault
+from tremor.schema import ContainerKillFault, InPodFault
 
 #: Above this many probe results the Markdown timeline lists failures only.
 TIMELINE_FULL_LIMIT = 50
@@ -72,6 +72,8 @@ _VERBS = {
     "host-stress": ("Stressed", "Would stress"),
     "runtime-outage": ("Took down the runtime on", "Would take down the runtime on"),
     "control-plane-stop": ("Stopped", "Would stop"),
+    "pod-stress": ("Stressed", "Would stress"),
+    "container-kill": ("Killed container", "Would kill container"),
     "network-latency": ("Delayed traffic of", "Would delay traffic of"),
     "network-loss": ("Dropped packets of", "Would drop packets of"),
     "network-partition": ("Cut off", "Would cut off"),
@@ -124,7 +126,7 @@ def render_markdown(result: RunResult) -> str:
         f"| Fault | {exp.fault.type} |",
         *(
             [f"| Effect | {_cell(exp.fault.summary())} |"]
-            if isinstance(exp.fault, NetworkFault)
+            if isinstance(exp.fault, InPodFault)
             else []
         ),
         f"| Blast radius | namespace `{br.namespace}`, selector `{_cell(br.label_selector)}`, "
@@ -149,6 +151,8 @@ def render_markdown(result: RunResult) -> str:
     else:
         done, planned = _VERBS.get(exp.fault.type, ("Deleted", "Would delete"))
         verb = planned if result.injection.dry_run else done
+        if isinstance(exp.fault, ContainerKillFault):
+            verb = f"{verb} `{exp.fault.container}` in"
         lines.append(f"{verb}: {_code_list(result.injection.targets)}.")
         if peers := result.injection.details.get("peers"):
             lines += ["", f"Peer pods, also touched: {_code_list(peers)}."]

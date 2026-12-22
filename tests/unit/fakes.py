@@ -227,9 +227,9 @@ class FakeCustomObjectsApi:
         containers = spec.get("containerNames")
         if spec.get("action") == "container-kill" and self.restart_containers:
             for pod in self.core.pods:
-                for status in pod.status.container_statuses:
-                    if pod.metadata.name in victims and status.name in containers:
-                        status.restart_count += 1
+                for container in pod.status.container_statuses:
+                    if pod.metadata.name in victims and container.name in containers:
+                        container.restart_count += 1
         if spec.get("action") == "pod-kill":
             self.core.pods = [p for p in self.core.pods if p.metadata.name not in victims]
         picked = [(".", name) for name in victims]

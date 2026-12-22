@@ -451,6 +451,81 @@ NetworkFault = (
 )
 
 
+_BYTE_UNITS = {
+    "": 1,
+    "B": 1,
+    "KB": 10**3,
+    "MB": 10**6,
+    "GB": 10**9,
+    "KiB": 2**10,
+    "MiB": 2**20,
+    "GiB": 2**30,
+}
+
+
+class PodStressFault(_Model):
+    """CPU or memory stress inside one container of each target pod.
+
+    The stress runs in the container's own cgroup, so it counts against the container's
+    limits and competes with the application for them.
+    """
+
+    type: Literal["pod-stress"]
+    stressor: Literal["cpu", "memory"]
+    #: CPU: how many cores' worth of load. Memory: how many processes share ``size``.
+    workers: int = Field(ge=1, le=64)
+    #: CPU load per worker, percent of one core. CPU only.
+    load: int | None = Field(default=None, ge=1, le=100)
+    #: Total memory across workers, such as 256MiB. Memory only.
+    size: str | None = None
+    #: Needed only when the pods have more than one container.
+    container: DnsLabel | None = None
+
+    @model_validator(mode="after")
+    def _fields_match_stressor(self) -> PodStressFault:
+        if self.stressor == "cpu":
+            if self.load is None:
+                raise ValueError("pod-stress with stressor cpu needs load (1 to 100)")
+            if self.size is not None:
+                raise ValueError("size applies only to stressor memory")
+            return self
+        if self.load is not None:
+            raise ValueError("load applies only to stressor cpu")
+        if self.size is not None and self.size.endswith("%"):
+            raise ValueError(
+                "size cannot be a percentage: it would be of the node's memory, not the "
+                "container's limit; use a size such as 256MiB"
+            )
+        if self.size is None or not _SIZE_RE.fullmatch(self.size) or self.size_bytes == 0:
+            raise ValueError("pod-stress with stressor memory needs a size, such as 256MiB")
+        return self
+
+    @property
+    def size_bytes(self) -> int:
+        digits = (self.size or "0").rstrip("BKMGi")
+        return int(digits) * _BYTE_UNITS[(self.size or "0")[len(digits) :]]
+
+    def summary(self) -> str:
+        where = f"container {self.container!r}" if self.container else "the pod's only container"
+        if self.stressor == "memory":
+            return f"{self.size} of memory held in {where}"
+        workers = "worker" if self.workers == 1 else "workers"
+        return f"{self.load}% load on {self.workers} CPU {workers} in {where}"
+
+
+class ContainerKillFault(_Model):
+    """Kill one container in each target pod. The pod stays, and the kubelet restarts it."""
+
+    type: Literal["container-kill"]
+    container: DnsLabel
+
+    def summary(self) -> str:
+        return f"SIGKILL to container {self.container!r}"
+
+
+#: Faults that act inside running pods. The Kubernetes API has no way to make them.
+InPodFault = NetworkFault | PodStressFault | ContainerKillFault
+
 Fault = Annotated[
     PodDeleteFault
     | NodeCordonFault
@@ -462,7 +537,9 @@ Fault = Annotated[
     | NetworkLatencyFault
     | NetworkLossFault
     | NetworkPartitionFault
-    | NetworkBandwidthFault,
+    | NetworkBandwidthFault
+    | PodStressFault
+    | ContainerKillFault,
     Field(discriminator="type"),
 ]
 
@@ -473,6 +550,7 @@ CONTROL_PLANE_FAULT_TYPES = frozenset({"control-plane-stop"})
 NETWORK_FAULT_TYPES = frozenset(
     {"network-latency", "network-loss", "network-partition", "network-bandwidth"}
 )
+IN_POD_FAULT_TYPES = NETWORK_FAULT_TYPES | {"pod-stress", "container-kill"}
 
 
 class NodeTarget(_Model):
@@ -601,6 +679,10 @@ def is_control_plane_fault(experiment: Experiment) -> bool:
 
 def is_network_fault(experiment: Experiment) -> bool:
     return experiment.fault.type in NETWORK_FAULT_TYPES
+
+
+def is_in_pod_fault(experiment: Experiment) -> bool:
+    return experiment.fault.type in IN_POD_FAULT_TYPES
 
 
 def parse_experiment(text: str) -> Experiment:
