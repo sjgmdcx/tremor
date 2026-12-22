@@ -283,6 +283,17 @@ class ScaleDownFault(_Model):
     replicas: int = Field(ge=0)
 
 
+class RolloutRestartFault(_Model):
+    """Replace every pod of a workload at the pace its update strategy sets.
+
+    The same change as ``kubectl rollout restart``. ``blastRadius.maxPods`` must cover
+    every replica.
+    """
+
+    type: Literal["rollout-restart"]
+    workload: Workload
+
+
 #: Control-plane components Tremor refuses to stop, and why.
 REFUSED_COMPONENTS = {
     "kube-apiserver": (
@@ -320,6 +331,7 @@ Fault = Annotated[
     | HostStressFault
     | RuntimeOutageFault
     | ScaleDownFault
+    | RolloutRestartFault
     | ControlPlaneStopFault,
     Field(discriminator="type"),
 ]
@@ -329,7 +341,7 @@ NODE_FAULT_TYPES = frozenset(
 )
 CONTROL_PLANE_FAULT_TYPES = frozenset({"control-plane-stop"})
 #: Faults on one named Deployment or StatefulSet, through the Kubernetes API alone.
-WORKLOAD_FAULT_TYPES = frozenset({"scale-down"})
+WORKLOAD_FAULT_TYPES = frozenset({"scale-down", "rollout-restart"})
 
 
 class NodeTarget(_Model):

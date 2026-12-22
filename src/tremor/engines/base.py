@@ -112,6 +112,7 @@ UndoKind = Literal[
     "recover-chaosd",
     "restore-manifest",
     "restore-replicas",
+    "undo-restart",
 ]
 
 
