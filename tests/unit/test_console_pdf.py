@@ -6,10 +6,9 @@ import re
 import zlib
 from typing import Any
 
+from tremor.console.index import summarise
 from tremor.console.pdf import render_pdf
 from tremor.console.pdfwriter import Document, wrap
-
-from tremor.console.index import summarise
 from tremor.engines.base import RestoreResult
 
 from .console_records import experiment, record, result
@@ -80,10 +79,10 @@ def test_manual_steps_are_on_the_first_page() -> None:
 
 
 def test_text_that_would_break_the_file_is_escaped() -> None:
-    odd = experiment().model_copy(update={"hypothesis": r"a (b \ c) " + "é ł 漢 – done"})
+    odd = experiment().model_copy(update={"hypothesis": r"a (b \ c) " + "é ş 漢 \u2014 done"})
     text = pages(_render(experiment=odd))[0]
     # Letters outside Windows-1252 lose their accent, or become a question mark.
-    assert r"a (b \ c) é l ? – done" in text
+    assert "a (b \\ c) é s ? \u2014 done" in text
 
 
 def test_a_long_run_flows_onto_more_pages() -> None:

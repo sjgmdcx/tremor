@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from itertools import pairwise
 from typing import Any
 
 import pytest
-from tremor.console.story import tell
 
 from tremor.console.index import summarise
+from tremor.console.story import tell
 from tremor.engines.base import RestoreResult
 from tremor.runner import RunStatus, Verdict
 
@@ -65,7 +66,7 @@ def test_the_headline_states_the_finding(changes: dict[str, Any], says: str) -> 
 def test_events_are_in_order_and_group_repeated_failures() -> None:
     events = _tell(refuted=True, halt_note="cannot recall a deleted pod")["events"]
     assert [e["kind"] for e in events] == ["check", "fault", "failure", "abort", "restore", "check"]
-    assert events[0]["text"] == "1 of 1 probes passed before the fault"
+    assert events[0]["text"] == "1 of 1 probe passed before the fault"
     assert events[1]["text"] == "Deleted web-1"
     assert events[2]["text"] == "web failed 3 checks in a row: HTTP 503, expected 200"
     assert "cannot recall a deleted pod" in events[3]["text"]
@@ -78,7 +79,7 @@ def test_phases_cover_the_run_without_gaps() -> None:
     assert [p["name"] for p in phases] == ["Before", "Fault", "Restore", "After"]
     assert phases[0]["start"] == 0
     assert phases[-1]["end"] == story["totalSeconds"] == 30
-    for left, right in zip(phases, phases[1:], strict=False):
+    for left, right in pairwise(phases):
         assert left["end"] == right["start"]
 
 
