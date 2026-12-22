@@ -28,6 +28,18 @@ pytestmark = [
 EXAMPLES = Path(__file__).parents[2] / "examples" / "kind"
 
 
+OTHER_CLUSTER = "aaaaaaaa-0000-4000-8000-000000000001"
+
+
+def _kube_system_uid() -> str:
+    from kubernetes import client, config
+
+    api = client.CoreV1Api(
+        config.new_client_from_config(context="kind-tremor")  # type: ignore[no-untyped-call]
+    )
+    return str(api.read_namespace("kube-system").metadata.uid)
+
+
 def _run(name: str, tmp_path: Path, *extra: str) -> tuple[int, dict[str, Any]]:
     code = cli.main(
         [
@@ -53,6 +65,7 @@ def test_replicated_app_survives_pod_loss(tmp_path: Path) -> None:
     assert code == 0
     assert len(data["injection"]["targets"]) == 1
     assert data["restore"]["ok"] is True
+    assert data["clusterUid"] == _kube_system_uid()
 
 
 def test_failed_probe_aborts_and_restores(tmp_path: Path) -> None:
@@ -85,3 +98,46 @@ def test_recover_after_sigkill_mid_pod_delete(tmp_path: Path) -> None:
     assert report["decision"] == "recovered"
     assert report["outcomes"] == []
     lh.assert_clean("kind-tremor")
+
+
+@pytest.mark.parametrize("pinned_here", [True, False])
+def test_a_pin_follows_the_cluster_not_the_context_name(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    pinned_here: bool,
+) -> None:
+    """A context renamed to ``staging`` runs only if this cluster is the one pinned."""
+    from kubernetes import config
+
+    source = Path(config.KUBE_CONFIG_DEFAULT_LOCATION).expanduser()
+    kubeconfig = yaml.safe_load(source.read_text(encoding="utf-8"))
+    for entry in kubeconfig["contexts"]:
+        if entry["name"] == "kind-tremor":
+            entry["name"] = "staging"
+    renamed = tmp_path / "kubeconfig"
+    renamed.write_text(yaml.safe_dump(kubeconfig), encoding="utf-8")
+    renamed.chmod(0o600)
+    uid = _kube_system_uid()
+    pin = {"name": "staging", "clusterUid": uid if pinned_here else OTHER_CLUSTER}
+    tool_config = tmp_path / "config.yaml"
+    tool_config.write_text(yaml.safe_dump({"allowedContexts": [pin]}), encoding="utf-8")
+    tool_config.chmod(0o600)
+    monkeypatch.setenv("TREMOR_CONFIG", str(tool_config))
+    # The client library reads $KUBECONFIG once, at import.
+    monkeypatch.setattr("kubernetes.config.kube_config.KUBE_CONFIG_DEFAULT_LOCATION", str(renamed))
+
+    code = cli.main(
+        [
+            "run",
+            str(EXAMPLES / "demo-pod-delete.tremor.yaml"),
+            "--context",
+            "staging",
+            "--report-dir",
+            str(tmp_path / "reports"),
+            "--dry-run",
+        ]
+    )
+
+    assert code == (0 if pinned_here else 2)
+    assert (uid in capsys.readouterr().err) is not pinned_here

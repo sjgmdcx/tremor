@@ -266,3 +266,23 @@ def test_label_gate_approvers_fall_back_to_the_tool_config(
     )  # fmt: skip
 
     assert code == 0
+
+
+@pytest.mark.parametrize(("name", "code"), [(CONTEXT, 0), (None, 1)])
+def test_the_start_step_matches_pinned_entries_by_name(
+    gh: FakeGitHubRuns,
+    experiment_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    name: str | None,
+    code: int,
+) -> None:
+    """It runs before the kubeconfig exists. tremor run checks the pin afterwards."""
+    number = _requested(gh, experiment_file)
+    monkeypatch.delenv("TREMOR_ALLOWED_CONTEXTS", raising=False)
+    named = f"name: {name}, " if name else ""
+    uid = "3f1c2a34-9b1d-4a53-8a70-0f6f3d1f6f10"
+    _tool_config(tmp_path, monkeypatch, f"allowedContexts: [{{{named}clusterUid: {uid}}}]\n")
+    argv = _start_argv(number, experiment_file, file_hash(experiment_file))[:-2]
+
+    assert cli.main(argv) == code
