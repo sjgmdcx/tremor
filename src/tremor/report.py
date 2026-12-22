@@ -71,6 +71,8 @@ _VERBS = {
     "host-stress": ("Stressed", "Would stress"),
     "runtime-outage": ("Took down the runtime on", "Would take down the runtime on"),
     "control-plane-stop": ("Stopped", "Would stop"),
+    "scale-down": ("Scaled down", "Would scale down"),
+    "rollout-restart": ("Restarted", "Would restart"),
 }
 
 

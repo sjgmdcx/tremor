@@ -94,8 +94,11 @@ from tremor.schema import (
     ControlPlaneStopFault,
     Experiment,
     ExperimentLoadError,
+    RolloutRestartFault,
+    ScaleDownFault,
     is_control_plane_fault,
     is_node_fault,
+    is_workload_fault,
     load_experiment,
 )
 from tremor.sink import SINK_SECRET_ENV, SinkError, build_event, deliver, validate_sink_url
@@ -159,6 +162,13 @@ def build_node_engine(context: str | None, exp: Experiment, config: ToolConfig) 
     return NodeEngine.from_kubeconfig(context, tool_config=config, vm_adapter=vm, chaosd=chaosd)
 
 
+def build_workload_engine(context: str | None) -> Engine:
+    """The native engine for faults on one Deployment or StatefulSet."""
+    from tremor.engines.workloads import WorkloadEngine
+
+    return WorkloadEngine.from_kubeconfig(context=context)
+
+
 def build_control_plane_engine(context: str | None, exp: Experiment, config: ToolConfig) -> Engine:
     """The engine for control-plane faults on kind, restoring through docker exec."""
     from tremor.engines.control_plane import ControlPlaneEngine
@@ -218,6 +228,7 @@ def build_undoers(context: str | None) -> dict[str, Undoer]:
     from tremor.engines.cloud import build_vm_adapter
     from tremor.engines.control_plane import DockerNodeShell, manifest_undoer
     from tremor.engines.nodes import chaosd_undoer, uncordon_undoer, vm_undoer
+    from tremor.engines.workloads import replicas_undoer, restart_undoer
 
     api: list[object] = []
 
@@ -242,6 +253,8 @@ def build_undoers(context: str | None) -> dict[str, Undoer]:
         "start-vm": vm_undoer(build_vm_adapter),
         "recover-chaosd": chaosd,
         "restore-manifest": manifest_undoer(DockerNodeShell()),
+        "restore-replicas": lambda a: replicas_undoer(client.AppsV1Api(api_client()))(a),
+        "undo-restart": lambda a: restart_undoer(client.AppsV1Api(api_client()))(a),
     }
 
 
@@ -346,6 +359,12 @@ def _target_text(exp: Experiment) -> str:
             f"{exp.fault.type} of {exp.fault.component} on "
             f"{exp.fault.node or 'the kind control-plane node'}, watching pods matching "
             f"{br.label_selector!r} in namespace {br.namespace!r}"
+        )
+    if isinstance(exp.fault, ScaleDownFault | RolloutRestartFault):
+        to = f" to {exp.fault.replicas} replicas" if isinstance(exp.fault, ScaleDownFault) else ""
+        return (
+            f"{exp.fault.type} of {exp.fault.workload.ref}{to}, up to {br.max_pods} pod(s) "
+            f"matching {br.label_selector!r} in namespace {br.namespace!r}"
         )
     if exp.nodes is not None:
         return (
@@ -786,6 +805,13 @@ def execute_run(
         if preflight is None:
             return EXIT_USAGE, None
         node_config, context = preflight
+    if is_workload_fault(exp) and args.engine != "kubernetes":
+        print(
+            f"workload faults run on the kubernetes engine only, not {args.engine!r}; "
+            "nothing was run",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE, None
     ledger: Ledger | None = None
     kill_switch: KillSwitch | None = None
     if not args.dry_run:
@@ -807,6 +833,8 @@ def execute_run(
             engine = build_control_plane_engine(context, exp, node_config)
         elif node_config is not None:
             engine = build_node_engine(context, exp, node_config)
+        elif is_workload_fault(exp):
+            engine = build_workload_engine(args.context)
         else:
             engine = build_engine(args.context, args.engine)
     except EngineError as exc:
