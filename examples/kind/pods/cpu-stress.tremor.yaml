@@ -1,0 +1,34 @@
+apiVersion: tremor.sjgmdcx.github.io/v1alpha1
+kind: Experiment
+metadata:
+  name: fragile-survives-a-busy-cpu
+spec:
+  description: >-
+    Keep one core 80% busy inside the single-replica app's container. Needs Chaos Mesh.
+  hypothesis: >-
+    With its container short of CPU the fragile app still answers within 2 seconds.
+  steadyState:
+    allowedHosts:
+      - 127.0.0.1
+    intervalSeconds: 2
+    probes:
+      - name: fragile-responds
+        type: http
+        url: http://127.0.0.1:30081/
+        expectStatus: 200
+        timeoutSeconds: 2
+  fault:
+    type: pod-stress
+    stressor: cpu
+    workers: 1
+    load: 80
+  blastRadius:
+    namespace: tremor-demo
+    labelSelector: app=fragile
+    maxPods: 1
+  abortConditions:
+    - probe: fragile-responds
+      consecutiveFailures: 3
+  duration: 30s
+  restore:
+    timeoutSeconds: 90

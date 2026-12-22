@@ -84,6 +84,10 @@ faults:
   # Needs runner.engine: chaos-mesh in the tool config.
   network:
     namespaces: []
+  # CPU and memory stress inside pods through a Chaos Mesh StressChaos. Needs
+  # runner.engine: chaos-mesh in the tool config.
+  podStress:
+    namespaces: []
   # Node faults are cluster-scoped and off by default. They also need
   # allowedContexts: [in-cluster] in the tool config.
   nodeCordon:
