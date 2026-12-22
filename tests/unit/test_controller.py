@@ -10,7 +10,7 @@ import pytest
 import yaml
 
 from tremor import controller
-from tremor.controller import RunnerContext, job_name_for, reconcile_once
+from tremor.controller import FinishedRun, RunnerContext, job_name_for, reconcile_once
 from tremor.killswitch import HaltFlag
 from tremor.lease import lease_name, try_acquire
 from tremor.resources import (
@@ -549,3 +549,75 @@ def test_status_message_says_when_a_report_was_not_stored(
     assert status["phase"] == "Completed"
     assert status["verdict"] == "held"
     assert "report not stored in bucket: HTTP 403 AccessDenied" in status["message"]
+
+
+# --- what the metrics are counted from ------------------------------------------------
+
+
+def test_a_finished_run_is_handed_over_once(cluster: FakeCluster, manifest: dict[str, Any]) -> None:
+    name = _started(cluster, manifest)
+    message = _summary(
+        verdict="refuted",
+        status="aborted",
+        abortCause="probe",
+        restoreOk=True,
+        restoreSeconds=4.5,
+    )
+    cluster.finish_job(name, succeeded=False, message=message)
+    (run,) = _reconcile(cluster).finished
+    assert run == FinishedRun(
+        experiment="demo-survives-pod-loss",
+        fault="pod-delete",
+        phase="Completed",
+        verdict="refuted",
+        abort_cause="probe",
+        restore_ok=True,
+        restore_seconds=4.5,
+    )
+    assert _reconcile(cluster).finished == []
+
+
+def test_a_run_is_not_handed_over_until_its_status_is_written(
+    cluster: FakeCluster, manifest: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    name = _started(cluster, manifest)
+    cluster.finish_job(name, succeeded=True, message=_summary())
+    write = cluster.patch_approval_status
+
+    def refuse(*args: Any) -> None:
+        raise RuntimeError("API server unavailable")
+
+    monkeypatch.setattr(cluster, "patch_approval_status", refuse)
+    assert _reconcile(cluster).finished == []
+    monkeypatch.setattr(cluster, "patch_approval_status", write)
+    assert len(_reconcile(cluster).finished) == 1
+
+
+def test_nonsense_in_a_result_is_not_counted(
+    cluster: FakeCluster, manifest: dict[str, Any]
+) -> None:
+    name = _started(cluster, manifest)
+    message = _summary(
+        verdict="held", abortCause="made-up", restoreOk="yes", restoreSeconds=float("nan")
+    )
+    cluster.finish_job(name, succeeded=True, message=message)
+    (run,) = _reconcile(cluster).finished
+    assert (run.abort_cause, run.restore_ok, run.restore_seconds) == (None, None, None)
+
+
+def test_a_refused_approval_of_no_known_experiment_has_no_name(
+    cluster: FakeCluster, manifest: dict[str, Any]
+) -> None:
+    """Otherwise anyone who can create approvals could add a series per approval."""
+    cluster.add_approval({"metadata": {"name": "bad"}, "spec": {"experiment": "invented"}})
+    (run,) = _reconcile(cluster).finished
+    assert (run.phase, run.experiment) == ("Refused", "")
+
+
+def test_the_result_names_valid_experiments_and_counts_running_ones(
+    cluster: FakeCluster, manifest: dict[str, Any]
+) -> None:
+    _started(cluster, manifest)
+    result = _reconcile(cluster)
+    assert result.experiments == ["demo-survives-pod-loss"]
+    assert result.running == 1

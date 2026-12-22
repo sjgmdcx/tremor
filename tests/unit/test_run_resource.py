@@ -317,3 +317,28 @@ def test_no_store_means_no_reports_field(
 ) -> None:
     _, summary = _run(tmp_path)
     assert "reports" not in summary
+
+
+def test_the_outcome_carries_what_the_runner_counts(
+    cluster: FakeCluster, engine: dict[str, Any], tmp_path: Path
+) -> None:
+    _, summary = _run(tmp_path)
+    assert summary["restoreOk"] is True
+    assert summary["restoreSeconds"] == 3.0
+    assert summary["abortCause"] is None
+
+
+def test_a_shortened_outcome_keeps_what_the_runner_counts(tmp_path: Path) -> None:
+    path = tmp_path / "log"
+    summary = {
+        "verdict": "refuted",
+        "status": "aborted",
+        "runId": "abc",
+        "restoreOk": False,
+        "restoreSeconds": 9.0,
+        "abortCause": "probe",
+        "error": "x" * 5000,
+    }
+    run_resource._write_termination(path, summary)
+    kept = json.loads(path.read_text(encoding="utf-8"))
+    assert kept == {k: v for k, v in summary.items() if k != "error"}
