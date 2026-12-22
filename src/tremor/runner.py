@@ -118,6 +118,8 @@ class RunResult(BaseModel):
     experiment: Experiment = level(PUBLIC)
     engine: str = level(PUBLIC)
     context: str | None = level(CONDITIONAL, default=None)
+    #: UID of the cluster's kube-system namespace; see :mod:`tremor.cluster`.
+    cluster_uid: str | None = level(CONDITIONAL, default=None)
     expect: str = level(PUBLIC, default="held")
     started_by: str | None = level(PUBLIC, default=None)
     file_hash: str | None = level(PUBLIC, default=None)
@@ -381,6 +383,7 @@ def run_experiment(
     observe: bool = False,
     on_result: Callable[[ProbeResult], None] | None = None,
     context: str | None = None,
+    cluster_uid: str | None = None,
     expect: str = "held",
     started_by: str | None = None,
     file_hash: str | None = None,
@@ -418,6 +421,7 @@ def run_experiment(
             experiment=experiment,
             engine=engine.name if engine is not None else EXTERNAL_ENGINE,
             context=context,
+            cluster_uid=cluster_uid,
             expect=expect,
             started_by=started_by,
             file_hash=file_hash,
@@ -602,6 +606,7 @@ def run_experiment(
         experiment=experiment,
         engine=engine.name if engine is not None else EXTERNAL_ENGINE,
         context=context,
+        cluster_uid=cluster_uid,
         expect=expect,
         started_by=started_by,
         file_hash=file_hash,

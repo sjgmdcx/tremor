@@ -628,6 +628,9 @@ def test_a_basic_run_with_only_the_charts_permissions(
     assert report["verdict"] == "held"
     assert report["approvedBy"] == "ci"
     _check_console(stored["location"].removeprefix("pvc/tremor-reports/"), report)
+    # Read with the Job account's own permission.
+    uid = kubectl("get", "namespace", "kube-system", "-o", "jsonpath={.metadata.uid}")
+    assert report["clusterUid"] == uid
 
 
 def test_the_kill_switch_stops_a_run_and_holds_the_next(

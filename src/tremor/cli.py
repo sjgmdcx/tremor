@@ -32,6 +32,7 @@ from tremor.approval import (
     require_approval,
     write_approval,
 )
+from tremor.cluster import ClusterIdentity, ClusterIdentityError, read_cluster_uid
 from tremor.console import server as console_server
 from tremor.drafting import CommandDrafter, DraftError
 from tremor.engines.base import Engine, EngineError
@@ -102,10 +103,12 @@ from tremor.schema import (
 from tremor.sink import SINK_SECRET_ENV, SinkError, build_event, deliver, validate_sink_url
 from tremor.toolconfig import (
     CONFIG_ENV,
+    AllowedCluster,
     ContextNotAllowedError,
     ControlPlaneNotAllowedError,
     ToolConfig,
     ToolConfigError,
+    check_cluster_pin,
     check_context_allowed,
     check_control_plane_allowed,
     default_config_path,
@@ -254,8 +257,29 @@ def current_context() -> str | None:
     return resolve_context(None)
 
 
+def _pin_preflight(args: argparse.Namespace, config: ToolConfig, cluster: ClusterIdentity) -> bool:
+    """False, saying why, if this run's context is pinned to a cluster it does not reach."""
+    if not any(isinstance(entry, AllowedCluster) for entry in config.allowed_contexts):
+        return True
+    try:
+        check_cluster_pin(args.context or current_context(), config.allowed_contexts, cluster.uid)
+    except ContextNotAllowedError as exc:
+        print(f"refused: {exc}; nothing was run", file=sys.stderr)
+        return False
+    return True
+
+
+def _cluster_uid_or_none(cluster: ClusterIdentity) -> str | None:
+    """The UID for the run record. A run that no pin covers goes ahead without it."""
+    try:
+        return cluster.uid()
+    except ClusterIdentityError as exc:
+        print(f"cluster UID not recorded: {exc}", file=sys.stderr)
+        return None
+
+
 def _node_preflight(
-    args: argparse.Namespace, exp: Experiment | None = None
+    args: argparse.Namespace, cluster: ClusterIdentity, exp: Experiment | None = None
 ) -> tuple[ToolConfig, str] | None:
     """Check the shared allowlist for a node or control-plane fault.
 
@@ -282,7 +306,7 @@ def _node_preflight(
             return None
     context = args.context or current_context()
     try:
-        check_context_allowed(context, config)
+        check_context_allowed(context, config, cluster.uid)
     except ContextNotAllowedError as exc:
         print(f"refused: {exc}; nothing was run", file=sys.stderr)
         return None
@@ -359,10 +383,13 @@ def _target_text(exp: Experiment) -> str:
     )
 
 
-def _confirm(exp: Experiment, context: str | None, engine_name: str) -> bool:
+def _confirm(
+    exp: Experiment, context: str | None, engine_name: str, cluster_uid: str | None
+) -> bool:
     print(
         f"About to run {exp.metadata.name!r}: {_target_text(exp)}, "
-        f"context {context or '(current)'}, engine {engine_name}.\n"
+        f"context {context or '(current)'}, cluster {cluster_uid or 'unknown'}, "
+        f"engine {engine_name}.\n"
         "Only run this against a cluster you own."
     )
     return input("Proceed? [y/N] ").strip().lower() in {"y", "yes"}
@@ -782,8 +809,11 @@ def execute_run(
     context: str | None = args.context
     node_config: ToolConfig | None = None
     control_plane = is_control_plane_fault(exp)
+    cluster = ClusterIdentity(context, read_cluster_uid)
+    if not _pin_preflight(args, tool_config, cluster):
+        return EXIT_USAGE, None
     if is_node_fault(exp) or control_plane:
-        preflight = _node_preflight(args, exp if control_plane else None)
+        preflight = _node_preflight(args, cluster, exp if control_plane else None)
         if preflight is None:
             return EXIT_USAGE, None
         node_config, context = preflight
@@ -796,11 +826,12 @@ def execute_run(
         ledger = _ledger_preflight(context, args.ledger_namespace, tool_config)
         if ledger is None:
             return EXIT_USAGE, None
+    cluster_uid = _cluster_uid_or_none(cluster)
     if not args.yes and not args.dry_run:
         if not sys.stdin.isatty():
             print("refusing to run without a terminal; pass --yes to confirm", file=sys.stderr)
             return EXIT_USAGE, None
-        if not _confirm(exp, context, args.engine):
+        if not _confirm(exp, context, args.engine, cluster_uid):
             print("cancelled", file=sys.stderr)
             return EXIT_USAGE, None
     try:
@@ -838,6 +869,7 @@ def execute_run(
             prober=build_prober(),
             dry_run=args.dry_run,
             context=context,
+            cluster_uid=cluster_uid,
             expect=args.expect,
             started_by=args.started_by or os.environ.get("TREMOR_STARTED_BY") or None,
             file_hash=file_hash_value,
@@ -1408,6 +1440,7 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
         experiments_dir=args.experiments_dir,
         confirm_dir=args.confirm_dir,
         allowed_contexts=effective_allowlist(config, args.allow_context),
+        read_cluster_uid=read_cluster_uid,
         github_runs=github,
     )
     mcp_server.serve(server, sys.stdin, sys.stdout)
