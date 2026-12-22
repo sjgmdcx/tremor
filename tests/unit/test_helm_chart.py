@@ -738,3 +738,17 @@ def test_events_turned_off_are_not_granted(tmp_path: Path) -> None:
     rbac = Rbac(render(tmp_path, {**_telemetry(events=False), "faults": faults}))
     assert not rbac.can(JOB, "create", "events", namespace="shop")
     assert not rbac.can(JOB, "create", "events", namespace="default")
+
+
+def test_change_windows_survive_the_chart(tmp_path: Path) -> None:
+    """Helm rewrites the tool config, and reads times and dates by other rules than Python."""
+    text = """
+changeWindows:
+  timeZone: Europe/Dublin
+  allowed: [{name: office, days: [mon, tue], start: "10:00", end: "16:00"}]
+  freezes: [{name: year-end, from: 2026-12-18, to: 2027-01-04}]
+"""
+    docs = render(tmp_path, {"config": {"toolConfig": text}})
+    rendered = yaml.safe_load(named(docs, "ConfigMap", "tremor-config")["data"]["config.yaml"])
+    config = ToolConfig.model_validate(rendered)
+    assert config.change_windows == ToolConfig.model_validate(yaml.safe_load(text)).change_windows

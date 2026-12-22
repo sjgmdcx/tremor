@@ -74,6 +74,22 @@ trackers: {}
 approvals:
   approvers: []
 
+# When runs may start, in timeZone (an IANA name; unset means UTC). A run must fit its
+# fault window and restore timeout before the window closes or a freeze begins. One
+# that does not is refused, and the refusal is recorded. Unset means any time.
+changeWindows: {}
+#   timeZone: Europe/Dublin
+#   allowed:                      # none means any time outside a freeze
+#     - name: office-hours
+#       days: [mon, tue, wed, thu]  # unset means every day
+#       start: "10:00"            # keep the quotes, or YAML reads a number
+#       end: "16:00"              # earlier than start means the next day
+#   freezes:                      # whole days, first and last included
+#     - name: year-end
+#       from: 2026-12-18
+#       to: 2027-01-04
+#       reason: peak trading
+
 # Namespace of the fault ledger in each target cluster: one ConfigMap per fault in
 # progress, so tremor recover can undo it if the run is killed. Unset means the
 # runner pod's own namespace, else default. TREMOR_LEDGER_NAMESPACE and

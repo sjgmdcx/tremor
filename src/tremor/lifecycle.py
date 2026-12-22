@@ -17,7 +17,8 @@ disk: the file's SHA-256, its approval record and the run records.
 - ``amended``: the file changed after its approval. It needs a new ``tremor approve``.
 
 Only approved, non-dry runs of the approved bytes, started after the approval, move the
-state. An unapproved run or a dry run leaves it where it was. An approval is a record of
+state. An unapproved run, a dry run or one refused by a change window leaves it where it
+was. An approval is a record of
 a claim, not a signature; see :mod:`tremor.approval`.
 """
 
@@ -129,6 +130,7 @@ def current_state(
             or record.get("fileHash") != current_hash
             or not record.get("approvedBy")
             or record.get("dryRun")
+            or record.get("status") == "refused"
             or started < approval.approved_at
         ):
             continue

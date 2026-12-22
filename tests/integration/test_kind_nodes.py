@@ -2,8 +2,8 @@
 
 Opt-in: set TREMOR_KIND_NODES=1 after `make kind-nodes-up` (see README). The
 cluster must be created from examples/kind/nodes/cluster.yaml. Only cordon and
-drain are tested here: node-stop needs a cloud account and host-stress needs
-chaosd on each host, so both are covered by unit tests against fakes only.
+drain are tested here: host-stress needs chaosd, so it is in test_kind_runtime.py, and
+node-stop needs a cloud account, so it is in the opt-in tests/live/test_aws_vm.py.
 Never point this at a cluster you do not own.
 """
 

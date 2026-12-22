@@ -388,6 +388,15 @@ def summary(
         lines.append("tracker: none")
     approvers = config.approvals.approvers
     lines.append(f"approvers: {', '.join(approvers) if approvers else 'anyone'}")
+    windows = config.change_windows
+    if windows.allowed:
+        names = ", ".join(w.name for w in windows.allowed)
+        lines.append(f"change windows: {names} ({windows.time_zone})")
+    else:
+        lines.append("change windows: any time")
+    if windows.freezes:
+        spans = ", ".join(f"{f.name} {f.first} to {f.last}" for f in windows.freezes)
+        lines.append(f"freezes: {spans}")
     if config.control_plane_faults.enabled:
         lines.append("control-plane faults: enabled")
     lines.append(f"fault ledger namespace: {config.ledger.namespace or 'default rules'}")

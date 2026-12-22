@@ -6,7 +6,7 @@ standard AWS sources on the machine running Tremor (environment, profile or
 instance role), never from the experiment file.
 
 Verification status: the adapter is tested against a fake EC2 client only. It has
-not been run against a live AWS account.
+not been run against a live AWS account; tests/live/test_aws_vm.py does that, opt-in.
 """
 
 from __future__ import annotations

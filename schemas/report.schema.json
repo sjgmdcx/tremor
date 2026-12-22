@@ -194,6 +194,17 @@
         "duration": {
           "title": "Duration",
           "type": "integer"
+        },
+        "schedule": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Schedule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -1018,7 +1029,8 @@
         "completed",
         "aborted",
         "failed",
-        "not-steady"
+        "not-steady",
+        "refused"
       ],
       "title": "RunStatus",
       "type": "string"
@@ -1055,6 +1067,47 @@
         "runtime"
       ],
       "title": "RuntimeOutageFault",
+      "type": "object"
+    },
+    "Schedule": {
+      "additionalProperties": false,
+      "description": "When the runner starts a recurring experiment.",
+      "properties": {
+        "cron": {
+          "maxLength": 200,
+          "title": "Cron",
+          "type": "string"
+        },
+        "timeZone": {
+          "default": "UTC",
+          "title": "Timezone",
+          "type": "string"
+        },
+        "until": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Until"
+        },
+        "startingDeadlineSeconds": {
+          "default": 300,
+          "maximum": 86400,
+          "minimum": 60,
+          "title": "Startingdeadlineseconds",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "cron"
+      ],
+      "title": "Schedule",
       "type": "object"
     },
     "SinkDelivery": {

@@ -621,3 +621,74 @@ def test_the_result_names_valid_experiments_and_counts_running_ones(
     result = _reconcile(cluster)
     assert result.experiments == {"demo-survives-pod-loss": "pod-delete"}
     assert result.running == 1
+
+
+# --- status patches ----------------------------------------------------------------------
+
+
+def test_status_that_no_longer_applies_is_removed(
+    cluster: FakeCluster, manifest: dict[str, Any]
+) -> None:
+    """The API server merges a status patch, so a key that is left out would stay."""
+    _approve(cluster, manifest)
+    cluster.halt = HaltFlag(reason="incident")
+    _reconcile(cluster)
+    assert "incident" in _exp_status(cluster)["message"]
+    cluster.halt = None
+    _reconcile(cluster)
+    assert _exp_status(cluster)["phase"] == "Running"
+    assert "message" not in _exp_status(cluster)
+
+
+# --- change windows ----------------------------------------------------------------------
+
+FROZEN = ToolConfig.model_validate(
+    {"changeWindows": {"freezes": [{"name": "year-end", "from": "2026-12-18", "to": "2027-01-04"}]}}
+)
+
+
+def test_approval_outside_the_change_window_is_refused(
+    cluster: FakeCluster, manifest: dict[str, Any]
+) -> None:
+    _approve(cluster, manifest)
+    _reconcile(cluster, _ctx(FROZEN))
+    assert cluster.jobs == {}
+    status = _apr_status(cluster)
+    assert status["phase"] == "Refused"
+    assert "year-end" in status["message"]
+    assert status["refusal"] == {"by": "change-window", "nextOpening": "2027-01-05T00:00:00Z"}
+    assert status["finishedAt"] == "2026-12-21T12:00:00Z"
+
+
+def test_a_window_refusal_is_recorded_on_the_experiment(
+    cluster: FakeCluster, manifest: dict[str, Any]
+) -> None:
+    _approve(cluster, manifest)
+    _reconcile(cluster, _ctx(FROZEN))
+    status = _exp_status(cluster)
+    assert status["phase"] == "AwaitingApproval"
+    assert "lastRun" not in status
+    assert status["lastRefusal"]["approval"] == "run-1"
+    assert status["lastRefusal"]["at"] == "2026-12-21T12:00:00Z"
+    assert "year-end" in status["lastRefusal"]["message"]
+
+
+def test_a_refused_approval_does_not_run_when_the_window_opens(
+    cluster: FakeCluster, manifest: dict[str, Any]
+) -> None:
+    _approve(cluster, manifest)
+    _reconcile(cluster, _ctx(FROZEN))
+    _reconcile(cluster, _ctx(FROZEN), now=datetime(2027, 1, 6, 12, 0, tzinfo=timezone.utc))
+    assert cluster.jobs == {}
+    assert _apr_status(cluster)["phase"] == "Refused"
+
+
+def test_a_job_refused_by_the_window_is_recorded_the_same_way(
+    cluster: FakeCluster, manifest: dict[str, Any]
+) -> None:
+    name = _started(cluster, manifest)
+    message = json.dumps({"refused": "freeze", "refusal": {"by": "change-window"}})
+    cluster.finish_job(name, succeeded=False, message=message)
+    _reconcile(cluster)
+    assert _apr_status(cluster)["refusal"] == {"by": "change-window"}
+    assert _exp_status(cluster)["lastRefusal"]["message"] == "freeze"
