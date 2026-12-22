@@ -8,7 +8,7 @@ the experiment. It lives at ``$TREMOR_CONFIG`` or ``~/.config/tremor/config.yaml
 
     owner: acme                        # GitHub owner; the defaults below derive from it
     apiGroup: tremor.acme.example      # CRD group; default tremor.<owner>.github.io
-    allowedContexts: [kind-tremor]     # exact kubeconfig context names, default none
+    allowedContexts: [kind-tremor]     # context names or cluster UIDs, default none
     protectedNamespaces: [monitoring]  # added to kube-system, kube-public, kube-node-lease
     nodeFaults:
       maxNodes: 1                      # operator cap on nodes per run, 1 to 3
@@ -64,9 +64,10 @@ from __future__ import annotations
 import os
 import re
 import stat
-from collections.abc import Iterable, Mapping
+import uuid
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 import yaml
@@ -74,7 +75,9 @@ from pydantic import (
     AfterValidator,
     BaseModel,
     ConfigDict,
+    Discriminator,
     Field,
+    Tag,
     ValidationError,
     field_validator,
     model_validator,
@@ -82,6 +85,7 @@ from pydantic import (
 from pydantic.alias_generators import to_camel
 
 from tremor.apigroup import validate_api_group
+from tremor.cluster import ClusterIdentityError, read_cluster_uid
 from tremor.github_runs import GitHubRunConfig, ProjectConfig
 from tremor.platforms import validate_platform_url
 from tremor.project import validate_owner
@@ -390,6 +394,51 @@ class ReportSettings(_Model):
     bucket: BucketReportSettings | None = None
 
 
+def _exact_name(name: str) -> str:
+    if not name.strip() or any(c in name for c in "*?[]"):
+        raise ValueError(f"allowedContexts entry {name!r} must be an exact context name")
+    return name
+
+
+def _cluster_uid(value: str) -> str:
+    try:
+        return str(uuid.UUID(value))
+    except ValueError as exc:
+        raise ValueError(
+            f"{value!r} is not a UID; read it with: kubectl get namespace kube-system "
+            "-o jsonpath='{.metadata.uid}'"
+        ) from exc
+
+
+class AllowedCluster(_Model):
+    """An ``allowedContexts`` entry that names a cluster by its ``kube-system`` UID.
+
+    With ``name`` the entry pins that context name to the cluster. Without it, the
+    cluster is allowed whatever the context is called.
+    """
+
+    cluster_uid: Annotated[str, AfterValidator(_cluster_uid)]
+    name: Annotated[str, AfterValidator(_exact_name)] | None = None
+
+
+def _entry_kind(value: Any) -> str | None:
+    if isinstance(value, str):
+        return "name"
+    return "cluster" if isinstance(value, (dict, AllowedCluster)) else None
+
+
+#: A context name, or a cluster by UID.
+AllowedContext = Annotated[
+    Annotated[str, AfterValidator(_exact_name), Tag("name")]
+    | Annotated[AllowedCluster, Tag("cluster")],
+    Discriminator(
+        _entry_kind,
+        custom_error_type="allowed_context",
+        custom_error_message="must be a context name, or a mapping with clusterUid",
+    ),
+]
+
+
 class ToolConfig(_Model):
     #: API group of Tremor's custom resources. Unset: $TREMOR_API_GROUP, else the default.
     #: Set it once, before installing the CRDs; see tremor.apigroup.
@@ -397,7 +446,7 @@ class ToolConfig(_Model):
     #: GitHub owner of this copy of Tremor. Unset: $TREMOR_OWNER, else upstream's.
     #: The API group and runner image default from it; see tremor.project.
     owner: str | None = None
-    allowed_contexts: list[str] = Field(default_factory=list)
+    allowed_contexts: list[AllowedContext] = Field(default_factory=list)
     protected_namespaces: list[str] = Field(default_factory=list)
     node_faults: NodeFaultConfig = Field(default_factory=NodeFaultConfig)
     control_plane_faults: ControlPlaneFaultConfig = Field(default_factory=ControlPlaneFaultConfig)
@@ -419,14 +468,6 @@ class ToolConfig(_Model):
     @classmethod
     def _api_group(cls, value: str | None) -> str | None:
         return None if value is None else validate_api_group(value)
-
-    @field_validator("allowed_contexts")
-    @classmethod
-    def _exact_names(cls, names: list[str]) -> list[str]:
-        for name in names:
-            if not name.strip() or any(c in name for c in "*?[]"):
-                raise ValueError(f"allowedContexts entry {name!r} must be an exact context name")
-        return names
 
     def all_protected_namespaces(self) -> frozenset[str]:
         return PROTECTED_NAMESPACES | frozenset(self.protected_namespaces)
@@ -484,17 +525,92 @@ def load_tool_config(path: Path | str | None = None) -> ToolConfig:
         raise ToolConfigError(f"invalid tool config {p}: {exc}") from exc
 
 
-def check_context_allowed(context: str | None, config: ToolConfig) -> None:
-    """Raise :class:`ContextNotAllowedError` unless ``context`` is on the allowlist."""
+def _uid_or_refuse(read_uid: Callable[[], str]) -> str:
+    try:
+        return read_uid()
+    except ClusterIdentityError as exc:
+        raise ContextNotAllowedError(
+            f"allowedContexts names a cluster UID to compare with, and it is not known: {exc}"
+        ) from exc
+
+
+def check_cluster_pin(
+    context: str | None, entries: Iterable[str | AllowedCluster], read_uid: Callable[[], str]
+) -> bool:
+    """Hold a pinned context name to its cluster. True if ``context`` is pinned.
+
+    Raises :class:`ContextNotAllowedError` if the name now reaches another cluster, or
+    if that cannot be told. The cluster is contacted only for a pinned name.
+    """
+    pins = {e.cluster_uid for e in entries if isinstance(e, AllowedCluster) and e.name == context}
+    if context is None or not pins:
+        return False
+    uid = _uid_or_refuse(read_uid)
+    if uid not in pins:
+        raise ContextNotAllowedError(
+            f"context {context!r} is pinned to cluster {', '.join(sorted(pins))} in "
+            f"allowedContexts, but it reaches cluster {uid}"
+        )
+    return True
+
+
+def check_allowlist(
+    context: str, entries: Iterable[str | AllowedCluster], read_uid: Callable[[], str]
+) -> None:
+    """Raise :class:`ContextNotAllowedError` unless an entry allows ``context``.
+
+    A pin wins over a plain entry with the same name. The cluster is contacted only
+    when no plain name settles it.
+    """
+    entries = list(entries)
+    if check_cluster_pin(context, entries, read_uid) or context in entries:
+        return
+    refusal = f"context {context!r} is not on the allowlist"
+    uids = {e.cluster_uid for e in entries if isinstance(e, AllowedCluster) and e.name is None}
+    if uids:
+        uid = _uid_or_refuse(read_uid)
+        if uid in uids:
+            return
+        refusal += f", nor is its cluster {uid}"
+    raise ContextNotAllowedError(refusal)
+
+
+def allowed_names(entries: Iterable[str | AllowedCluster]) -> list[str]:
+    """The context names the entries mention, for a check made without the cluster.
+
+    Entries that give only a UID are left out: their cluster cannot be told by name.
+    """
+    names = (e.name if isinstance(e, AllowedCluster) else e for e in entries)
+    return sorted({name for name in names if name is not None})
+
+
+def describe_allowed(entry: str | AllowedCluster) -> str:
+    if isinstance(entry, str):
+        return entry
+    return f"{entry.name or 'any name'} (cluster {entry.cluster_uid})"
+
+
+def check_context_allowed(
+    context: str | None, config: ToolConfig, read_uid: Callable[[], str] | None = None
+) -> None:
+    """Raise :class:`ContextNotAllowedError` unless ``context`` is on the allowlist.
+
+    ``read_uid`` gives the UID of the cluster the context reaches. By default Tremor
+    asks the cluster, and only when an entry needs it.
+    """
     if context is None:
         raise ContextNotAllowedError(
             "cannot tell which kube context this run would use, so it is refused"
         )
-    if context not in config.allowed_contexts:
-        raise ContextNotAllowedError(
-            f"context {context!r} is not on the allowlist in Tremor's tool config "
-            f"({default_config_path()}); add it to allowedContexts to allow it"
+    try:
+        check_allowlist(
+            context, config.allowed_contexts, read_uid or (lambda: read_cluster_uid(context))
         )
+    except ContextNotAllowedError as exc:
+        raise ContextNotAllowedError(
+            f"{exc}; the allowlist is allowedContexts in Tremor's tool config "
+            f"({default_config_path()})"
+        ) from exc
 
 
 def check_control_plane_allowed(experiment: Experiment, config: ToolConfig) -> None:
@@ -512,6 +628,8 @@ def check_control_plane_allowed(experiment: Experiment, config: ToolConfig) -> N
         )
 
 
-def effective_allowlist(config: ToolConfig, extra: Iterable[str]) -> list[str]:
-    """The tool config's contexts plus any given on the command line, sorted."""
-    return sorted(set(config.allowed_contexts) | set(extra))
+def effective_allowlist(config: ToolConfig, extra: Iterable[str]) -> list[str | AllowedCluster]:
+    """The tool config's entries plus any names given on the command line, names first."""
+    plain = {e for e in config.allowed_contexts if isinstance(e, str)}
+    pins = [e for e in config.allowed_contexts if isinstance(e, AllowedCluster)]
+    return [*sorted(plain | set(extra)), *pins]

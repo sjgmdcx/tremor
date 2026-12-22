@@ -51,6 +51,7 @@ Run `TREMOR_CONFIG=config/tremor.yaml uv run tremor manifests` as well, so `depl
 | --- | --- | --- | --- |
 | `tremor-runner` | Release namespace | Read Experiments and approvals, patch their status, create Jobs, read pods (Job results), Leases, ledger ConfigMaps | Delete or create pods, read Secrets, touch any other namespace |
 | `tremor-job` | Release namespace | Read Experiments and approvals, Leases, ledger ConfigMaps | Change Experiments or approvals, read Secrets |
+| `tremor-job` | Cluster | Read the `kube-system` Namespace object, whose UID identifies the cluster in reports and `allowedContexts` | Read any other namespace, or anything inside `kube-system` |
 | `tremor-job` | Namespaces you list | What the fault type's ClusterRole allows | Anything in a namespace you did not list |
 
 Check it on a live cluster:
@@ -111,7 +112,7 @@ Every fault ClusterRole is rendered whether or not it is used, so a cluster owne
 
 `tremor recover` runs inside the runner, so two faults give the runner an undo right as well: `tremor-recover-chaos-mesh` (delete PodChaos, in the Chaos Mesh namespaces) and `tremor-recover-nodes` (get and patch nodes, to uncordon, when node-cordon or node-drain is on).
 
-Node faults also need `allowedContexts: [in-cluster]` in the tool config. For `node-stop`, give the Job account workload identity through `serviceAccounts.job.annotations` (EKS IRSA or Pod Identity, GKE Workload Identity, AKS Workload Identity). Recovering a stopped VM runs in the runner, so it needs the same identity on `serviceAccounts.runner.annotations`. `host-stress` and `runtime-outage` need chaosd on the nodes, which Talos does not allow.
+Node faults also need `allowedContexts: [in-cluster]` in the tool config, or an entry with the cluster's UID (see [Naming a cluster by its UID](../../../README.md#naming-a-cluster-by-its-uid)). For `node-stop`, give the Job account workload identity through `serviceAccounts.job.annotations` (EKS IRSA or Pod Identity, GKE Workload Identity, AKS Workload Identity). Recovering a stopped VM runs in the runner, so it needs the same identity on `serviceAccounts.runner.annotations`. `host-stress` and `runtime-outage` need chaosd on the nodes, which Talos does not allow.
 
 ## Reports
 

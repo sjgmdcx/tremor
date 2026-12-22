@@ -19,7 +19,7 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, TextIO
@@ -28,10 +28,17 @@ from pydantic import ValidationError
 
 from tremor import __version__
 from tremor.approval import ApprovalError, file_hash, require_approval
+from tremor.cluster import read_cluster_uid
 from tremor.confirm import ConfirmError, consume_confirmation
 from tremor.findings import FINDINGS_FILE
 from tremor.github_runs import GitHubRunError, GitHubRuns
 from tremor.schema import ExperimentLoadError, load_experiment
+from tremor.toolconfig import (
+    AllowedCluster,
+    ContextNotAllowedError,
+    allowed_names,
+    check_allowlist,
+)
 
 RUN_TIMEOUT_MARGIN_SECONDS = 300.0
 RUN_KILL_GRACE_SECONDS = 60.0
@@ -140,9 +147,9 @@ def _sanitise_experiment(experiment: dict[str, Any]) -> None:
 
 
 def sanitise_report(data: dict[str, Any]) -> dict[str, Any]:
-    """Drop every field the schema marks internal, or that names a context."""
+    """Drop every field the schema marks internal, or that names a context or cluster."""
     clean = copy.deepcopy(data)
-    for key in ("context", "abortReason", "haltNote", "error"):
+    for key in ("context", "clusterUid", "abortReason", "haltNote", "error"):
         clean.pop(key, None)
     experiment = clean.get("experiment")
     if isinstance(experiment, dict):
@@ -182,7 +189,8 @@ class MCPServer:
         approvals_dir: Path | str,
         experiments_dir: Path | str,
         confirm_dir: Path | str = "tremor-confirmations",
-        allowed_contexts: list[str] | None = None,
+        allowed_contexts: Sequence[str | AllowedCluster] | None = None,
+        read_cluster_uid: Callable[[str | None], str] = read_cluster_uid,
         run_cmd: RunCmd | None = None,
         clock: Callable[[], datetime] | None = None,
         github_runs: GitHubRuns | None = None,
@@ -193,7 +201,8 @@ class MCPServer:
         self._approvals_dir = Path(approvals_dir)
         self._experiments_dir = Path(experiments_dir)
         self._confirm_dir = Path(confirm_dir)
-        self._allowed = set(allowed_contexts or [])
+        self._allowed = list(allowed_contexts or [])
+        self._read_cluster_uid = read_cluster_uid
         self._run = run_cmd or _default_run
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._github = github_runs
@@ -310,8 +319,10 @@ class MCPServer:
         path = _str_arg(args, "file")
         context = _str_arg(args, "context")
         token = _str_arg(args, "token")
-        if context not in self._allowed:
-            raise ToolError(f"context {context!r} is not on the allowlist")
+        try:
+            check_allowlist(context, self._allowed, lambda: self._read_cluster_uid(context))
+        except ContextNotAllowedError as exc:
+            raise ToolError(str(exc)) from exc
         try:
             exp = load_experiment(path)
             require_approval(path, self._approvals_dir)
@@ -346,7 +357,9 @@ class MCPServer:
             raise ToolError("GitHub-hosted runs are not configured")
         path = Path(_str_arg(args, "file"))
         context = _str_arg(args, "context")
-        if context not in self._allowed:
+        # By name only: the cluster may be out of reach from here. The workflow's tremor run
+        # holds a pinned name to its cluster.
+        if context not in allowed_names(self._allowed):
             raise ToolError(f"context {context!r} is not on the allowlist")
         root = self._experiments_dir.resolve()
         resolved = (path if path.is_absolute() else root / path).resolve()
