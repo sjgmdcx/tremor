@@ -10,6 +10,7 @@ from tremor.console.index import summarise
 from tremor.console.pdf import render_pdf
 from tremor.console.pdfwriter import Document, wrap
 from tremor.engines.base import RestoreResult
+from tremor.runner import refused_run
 
 from .console_records import experiment, record, result
 
@@ -102,3 +103,10 @@ def test_long_words_are_broken_to_fit() -> None:
 def test_the_cluster_uid_is_in_the_report() -> None:
     uid = "1b2c3d4e-0000-4000-8000-123456789abc"
     assert uid in "\n".join(pages(_render(cluster_uid=uid)))
+
+
+def test_a_refused_run_says_why_and_that_nothing_ran() -> None:
+    run = refused_run(experiment(), "outside the change windows", engine="kubernetes")
+    data = record(run)
+    text = "\n".join(pages(render_pdf(data, summarise("demo/1", data), SHA)))
+    assert "Refused, so nothing was run: outside the change windows" in text

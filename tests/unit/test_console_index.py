@@ -60,6 +60,7 @@ def test_runs_are_newest_first_with_what_the_list_shows(tmp_path: Path) -> None:
         ),
         ({"dry_run": True, "verdict": Verdict.INCONCLUSIVE}, "dry-run"),
         ({"status": RunStatus.IN_PROGRESS, "verdict": Verdict.INCONCLUSIVE}, "in-progress"),
+        ({"status": RunStatus.REFUSED, "verdict": Verdict.INCONCLUSIVE}, "refused"),
     ],
 )
 def test_the_outcome_a_person_reads(

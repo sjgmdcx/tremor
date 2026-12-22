@@ -114,3 +114,9 @@ it("moves between pages without a reload", async () => {
   window.location.hash = "#/runs";
   expect(await screen.findByRole("link", { name: "checkout" })).toBeTruthy();
 });
+
+it("names a run that was refused", async () => {
+  serve({ runs: runList([run({ outcome: "refused", restoreOk: null })]) });
+  open("#/runs");
+  expect(await screen.findByText("Refused")).toBeTruthy();
+});
