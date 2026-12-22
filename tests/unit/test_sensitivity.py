@@ -50,6 +50,7 @@ def test_every_top_level_field_has_a_sensitivity_level() -> None:
         ("fileHash", "public"),
         ("symptoms", "public"),
         ("context", "conditional"),
+        ("clusterUid", "conditional"),
         ("abortReason", "internal"),
         ("haltNote", "internal"),
         ("error", "internal"),
