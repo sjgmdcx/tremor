@@ -111,6 +111,7 @@ UndoKind = Literal[
     "start-vm",
     "recover-chaosd",
     "restore-manifest",
+    "restore-replicas",
 ]
 
 

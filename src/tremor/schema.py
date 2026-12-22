@@ -58,6 +58,11 @@ NodeName = Annotated[
     StringConstraints(max_length=253, pattern=r"^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"),
 ]
 
+ObjectName = Annotated[
+    str,
+    StringConstraints(max_length=253, pattern=r"^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"),
+]
+
 _HOST_RE = re.compile(r"[a-z0-9_.:\-]+")
 _DURATION_RE = re.compile(r"^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$")
 
@@ -254,6 +259,30 @@ class RuntimeOutageFault(_Model):
     mode: Literal["stop", "freeze"] = "stop"
 
 
+class Workload(_Model):
+    """One Deployment or StatefulSet in the blast radius's namespace, by name."""
+
+    kind: Literal["Deployment", "StatefulSet"]
+    name: ObjectName
+
+    @property
+    def ref(self) -> str:
+        """As kubectl writes it, such as ``deployment/demo``."""
+        return f"{self.kind.lower()}/{self.name}"
+
+
+class ScaleDownFault(_Model):
+    """Lower a workload's replica count, and put it back afterwards.
+
+    ``blastRadius.maxPods`` caps how many pods it may lose.
+    """
+
+    type: Literal["scale-down"]
+    workload: Workload
+    #: How many replicas to leave running. 0 takes the whole workload away.
+    replicas: int = Field(ge=0)
+
+
 #: Control-plane components Tremor refuses to stop, and why.
 REFUSED_COMPONENTS = {
     "kube-apiserver": (
@@ -290,6 +319,7 @@ Fault = Annotated[
     | NodeStopFault
     | HostStressFault
     | RuntimeOutageFault
+    | ScaleDownFault
     | ControlPlaneStopFault,
     Field(discriminator="type"),
 ]
@@ -298,6 +328,8 @@ NODE_FAULT_TYPES = frozenset(
     {"node-cordon", "node-drain", "node-stop", "host-stress", "runtime-outage"}
 )
 CONTROL_PLANE_FAULT_TYPES = frozenset({"control-plane-stop"})
+#: Faults on one named Deployment or StatefulSet, through the Kubernetes API alone.
+WORKLOAD_FAULT_TYPES = frozenset({"scale-down"})
 
 
 class NodeTarget(_Model):
@@ -422,6 +454,10 @@ def is_node_fault(experiment: Experiment) -> bool:
 
 def is_control_plane_fault(experiment: Experiment) -> bool:
     return experiment.fault.type in CONTROL_PLANE_FAULT_TYPES
+
+
+def is_workload_fault(experiment: Experiment) -> bool:
+    return experiment.fault.type in WORKLOAD_FAULT_TYPES
 
 
 def parse_experiment(text: str) -> Experiment:
