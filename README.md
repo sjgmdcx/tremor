@@ -54,8 +54,8 @@ Whether this gap matters to enough teams is an open question we are testing, not
 ### What works today
 
 - **Running experiments:** the faults above, HTTP and Prometheus probes, abort, restore, and the [fault ledger](#fault-ledger-and-recovery) that lets `tremor recover` clean up after a killed run.
-- **Control:** [plan, approve and run](#staged-commands-and-approval) as separate steps, lifecycle states, and one [tool config](#tool-config) for an organisation's settings.
-- **In the cluster:** a [runner](#in-cluster-runner) that starts a Job for each approved `Experiment` resource, a [distroless image](#runner-image) and a Helm chart with separate permissions for each fault type and [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces) that limit where they apply.
+- **Control:** [plan, approve and run](#staged-commands-and-approval) as separate steps, lifecycle states, [change windows and freeze dates](#change-windows), and one [tool config](#tool-config) for an organisation's settings.
+- **In the cluster:** a [runner](#in-cluster-runner) that starts a Job for each approved `Experiment` resource, a [distroless image](#runner-image) and a Helm chart with separate permissions for each fault type and [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces) that limit where they apply. Experiments can [recur on a schedule](docs/runner.md#schedules).
 - **Results:** [findings](#findings), a signed [webhook](#webhook-sink), [incident.io, PagerDuty and Komodor](#platform-sinks), [GitHub and Jira issues](#trackers), and [draft pull requests](#remediation-proposals-and-draft-prs) that propose a fix for a person to review.
 - **Agents and other tools:** an [MCP server](#mcp-server-read-tools), [GitHub-hosted runs](#github-hosted-runs), observe mode, and an [AWS FIS](#aws-fis-integration) trigger.
 
@@ -177,11 +177,13 @@ kubectl -n tremor-system delete configmap tremor-halt
 
 ## In-cluster runner
 
-The runner is a Deployment that watches for `Experiment` and `ExperimentApproval` resources, which Flux, Argo CD or `kubectl` can deliver. For each approved experiment it starts one Job. The Job checks the approval against the experiment's current spec, takes a Lease on the blast radius so two runs do not overlap there, injects, restores and records the outcome. Each approval runs once. The runner itself never injects.
+The runner is a Deployment that watches for `Experiment` and `ExperimentApproval` resources, which Flux, Argo CD or `kubectl` can deliver. For each approved experiment it starts one Job. The Job checks the approval against the experiment's current spec, takes a Lease on the blast radius so two runs do not overlap there, injects, restores and records the outcome. Each approval runs once, unless the experiment has a schedule. The runner itself never injects.
 
 `tremor approve FILE --by NAME --as-resource` prints the approval resource. The Helm chart gives the Job no fault permissions until you list the namespaces, or enable the node faults, that it may act on. The namespaces must also carry a label that allows chaos, which the API server enforces with [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces). Control-plane faults cannot run from a pod. CI installs the chart on kind, checks the policies refuse what they should, runs a `pod-delete` experiment through it and stops another with the kill switch. The other faults have not been run from the runner on a real cluster.
 
 A Job's disk goes with its pod, so set `reports` in the [tool config](#tool-config) to hand each full report to [a volume or an S3-compatible bucket](docs/runner.md#reports). A run is refused before its fault starts if the report would have nowhere to go.
+
+Add a `schedule` block to run an experiment again and again. One approval then covers every run on that schedule, until the experiment changes, the approval is deleted or a run may have left damage. See [Schedules](docs/runner.md#schedules).
 
 See the [runner guide](docs/runner.md) for the flow and its limits, and the [chart README](deploy/helm/tremor/README.md) for installing it and what each account can do.
 
@@ -794,6 +796,12 @@ trackers:                              # default for track, status and verify; g
   github: {repo: acme/reliability}
 approvals:
   approvers: [alice, bob]              # who tremor approve --by may name; empty means anyone
+changeWindows:                         # when runs may start; unset means any time
+  timeZone: Europe/Dublin
+  allowed:
+    - {name: office-hours, days: [mon, tue, wed, thu], start: "10:00", end: "16:00"}
+  freezes:
+    - {name: year-end, from: 2026-12-18, to: 2027-01-04}
 ledger:
   namespace: tremor-system             # fault ledger ConfigMaps; unset: runner pod's namespace, else default
 reports:                               # where in-cluster run Jobs hand the full report; one or both
@@ -808,6 +816,17 @@ Unknown keys and wildcards are rejected. Credentials never go in this file: each
 ```sh
 uv run tremor config check config/tremor.yaml
 ```
+
+### Change windows
+
+`changeWindows` limits when a run may start. `allowed` lists the times of day that are open, and `freezes` lists whole days on which nothing runs, which win over any allowed window. A run must have time for its fault window and its restore timeout before the window closes or a freeze begins, so a run that has started is never cut short by the clock.
+
+Tremor refuses a run that does not fit, touches nothing and records it:
+
+- `tremor run` exits 2 and writes a report with status `refused` and the reason. It is not sent to sinks, is not a finding and does not change the file's lifecycle state.
+- In the cluster, the approval becomes `Refused` with the reason and the next opening, and the Experiment shows it as `lastRefusal`. The Job checks again before it injects.
+
+Dry runs are not limited. Nor is [observe mode](#observe-mode) or an [AWS FIS](#aws-fis-integration) run, whose fault another tool injects. There is no flag to override a window, because whoever owns this file decides: change the file instead.
 
 To try node faults on kind:
 

@@ -37,6 +37,12 @@ the experiment. It lives at ``$TREMOR_CONFIG`` or ``~/.config/tremor/config.yaml
       # jira: {site: https://acme.atlassian.net, project: OPS, issueType: Task}
     approvals:
       approvers: [alice, bob]          # who may approve; empty means anyone
+    changeWindows:                     # when runs may start; see tremor.changewindow
+      timeZone: Europe/Dublin
+      allowed:
+        - {name: office-hours, days: [mon, tue, wed, thu], start: "10:00", end: "16:00"}
+      freezes:
+        - {name: year-end, from: 2026-12-18, to: 2027-01-04}
     ledger:
       namespace: tremor-system         # fault ledger; default: the runner pod's, else default
     runner:                            # the in-cluster runner; see deploy/helm/tremor
@@ -85,6 +91,7 @@ from pydantic import (
 from pydantic.alias_generators import to_camel
 
 from tremor.apigroup import validate_api_group
+from tremor.changewindow import ChangeWindowSettings
 from tremor.cluster import ClusterIdentityError, read_cluster_uid
 from tremor.github_runs import GitHubRunConfig, ProjectConfig
 from tremor.platforms import validate_platform_url
@@ -455,6 +462,7 @@ class ToolConfig(_Model):
     sinks: SinkSettings = Field(default_factory=SinkSettings)
     trackers: TrackerSettings = Field(default_factory=TrackerSettings)
     approvals: ApprovalSettings = Field(default_factory=ApprovalSettings)
+    change_windows: ChangeWindowSettings = Field(default_factory=ChangeWindowSettings)
     ledger: LedgerSettings = Field(default_factory=LedgerSettings)
     runner: RunnerSettings = Field(default_factory=RunnerSettings)
     reports: ReportSettings = Field(default_factory=ReportSettings)
