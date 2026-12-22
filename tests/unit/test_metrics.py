@@ -43,6 +43,7 @@ def test_series_start_at_zero_so_increase_sees_the_first_run() -> None:
     m = RunnerMetrics()
     m.observe(ReconcileResult(experiments={"demo": "pod-delete"}))
     assert _value(m, 'tremor_runs_total{experiment="demo",result="completed"}') == 0
+    assert _value(m, 'tremor_runs_total{experiment="demo",result="missed"}') == 0
     assert _value(m, 'tremor_aborts_total{cause="probe",experiment="demo"}') == 0
     assert _value(m, 'tremor_restore_failures_total{experiment="demo"}') == 0
     assert _value(m, 'tremor_restore_duration_seconds_count{fault="pod-delete"}') == 0

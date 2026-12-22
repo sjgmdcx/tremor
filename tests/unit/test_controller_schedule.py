@@ -9,7 +9,13 @@ from typing import Any
 import pytest
 import yaml
 
-from tremor.controller import RUNS_KEPT, ReconcileResult, RunnerContext, reconcile_once
+from tremor.controller import (
+    RUNS_KEPT,
+    FinishedRun,
+    ReconcileResult,
+    RunnerContext,
+    reconcile_once,
+)
 from tremor.killswitch import HaltFlag
 from tremor.resources import approval_manifest, to_manifest
 from tremor.toolconfig import ToolConfig
@@ -291,3 +297,59 @@ def test_a_job_that_refused_leaves_the_schedule_in_force(cluster: FakeCluster) -
     _tick(cluster, TUESDAY + timedelta(minutes=1))
     assert _apr(cluster)["phase"] == "Scheduled"
     assert _apr(cluster)["runs"][0]["message"] == "lease is held"
+
+
+# --- what the metrics are counted from ------------------------------------------------
+
+
+def test_each_scheduled_run_is_counted_once(cluster: FakeCluster) -> None:
+    for week, verdict in enumerate(("held", "refuted")):
+        (job,) = _tick(cluster, TUESDAY + week * WEEK).jobs_created
+        _finish(cluster, job, verdict=verdict, restoreSeconds=4.5, abortCause="probe")
+        (run,) = _tick(cluster, TUESDAY + week * WEEK + timedelta(minutes=2)).finished
+        assert run == FinishedRun(
+            experiment=EXP,
+            fault="pod-delete",
+            phase="Completed",
+            verdict=verdict,
+            abort_cause="probe",
+            restore_ok=True,
+            restore_seconds=4.5,
+        )
+        assert _tick(cluster, TUESDAY + week * WEEK + timedelta(minutes=3)).finished == []
+
+
+def test_a_failed_restore_that_stops_the_schedule_is_counted_as_one_run(
+    cluster: FakeCluster,
+) -> None:
+    (job,) = _tick(cluster, TUESDAY).jobs_created
+    _finish(cluster, job, verdict="refuted", restoreOk=False)
+    (run,) = _tick(cluster, TUESDAY + timedelta(minutes=2)).finished
+    assert (run.phase, run.verdict, run.restore_ok) == ("Completed", "refuted", False)
+
+
+def test_missed_and_refused_times_are_counted(cluster: FakeCluster) -> None:
+    (missed,) = _tick(cluster, TUESDAY + timedelta(hours=3)).finished
+    assert (missed.experiment, missed.phase, missed.verdict) == (EXP, "Missed", None)
+    freeze = {"freezes": [{"name": "year-end", "from": "2026-12-18", "to": "2027-01-04"}]}
+    (refused,) = _tick(cluster, TUESDAY + WEEK, changeWindows=freeze).finished
+    assert (refused.phase, refused.verdict) == ("Refused", None)
+
+
+def test_the_end_of_a_schedule_is_not_a_run(manifest: dict[str, Any]) -> None:
+    manifest["spec"]["schedule"]["until"] = "2026-12-22"
+    cluster = FakeCluster()
+    cluster.add_experiment(manifest)
+    _approve(cluster, manifest)
+    _tick(cluster, MONDAY)
+    assert _tick(cluster, TUESDAY + WEEK).finished[0].phase == "Missed"
+    assert _apr(cluster)["phase"] == "Completed"
+
+    late = FakeCluster()
+    late.add_experiment(manifest)
+    late.add_approval(
+        approval_manifest(manifest, approval_name="late", approved_by="alice", namespace=NS),
+        created="2026-12-23T12:00:00Z",
+    )
+    assert _tick(late, TUESDAY + WEEK).finished == []
+    assert _apr(late, "late")["phase"] == "Completed"
