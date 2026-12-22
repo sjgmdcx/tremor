@@ -14,6 +14,8 @@ kind node, which no pod can do, so the chart has no way to enable them.
 {{- $f := .Values.faults }}
 {{- include "tremor.checkNamespaces" (list . "podDelete" $f.podDelete.namespaces) }}
 {{- include "tremor.checkNamespaces" (list . "podDeleteChaosMesh" $f.podDeleteChaosMesh.namespaces) }}
+{{- include "tremor.checkNamespaces" (list . "scaleDown" $f.scaleDown.namespaces) }}
+{{- include "tremor.checkNamespaces" (list . "rolloutRestart" $f.rolloutRestart.namespaces) }}
 # pod-delete: find the target pods, delete them, wait for their replacements.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -158,6 +160,72 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]
+---
+# scale-down: read the workload, its pods and any autoscaler, then lower and raise its
+# replica count through the scale subresource. Nothing else in the workload can change.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-fault-scale-down
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: scale-down
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get"]
+  - apiGroups: ["apps"]
+    resources: ["deployments/scale", "statefulsets/scale"]
+    verbs: ["get", "patch"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["list"]
+---
+# Recovery by the runner (tremor recover): scale back a workload a dead Job left down.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-recover-scale-down
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: scale-down
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments/scale", "statefulsets/scale"]
+    verbs: ["get", "patch"]
+---
+# rollout-restart: set the restart annotation on the pod template. RBAC cannot grant less
+# than a patch of the whole workload, so the restart guard limits it to that annotation.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-fault-rollout-restart
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: rollout-restart
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get", "patch"]
+---
+# Recovery by the runner (tremor recover): roll back a restart that never finished.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-recover-rollout-restart
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: rollout-restart
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get", "patch"]
 {{- range $f.podDelete.namespaces }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -209,6 +277,29 @@ subjects:
   - kind: ServiceAccount
     name: {{ $runner }}
     namespace: {{ $ns }}
+{{- end }}
+{{- /* Workload faults: the Job injects, and the runner may only undo. */ -}}
+{{- range $fault := list "scale-down" "rollout-restart" }}
+{{- range $target := (index $f ($fault | camelcase | untitle)).namespaces }}
+{{- range $role, $account := dict "fault" $job "recover" $runner }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $full }}-{{ $role }}-{{ $fault }}
+  namespace: {{ $target }}
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $full }}-{{ $role }}-{{ $fault }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $account }}
+    namespace: {{ $ns }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- range $fault := list "node-cordon" "node-drain" "node-stop" "host-stress" "runtime-outage" }}
 {{- $key := $fault | camelcase | untitle }}

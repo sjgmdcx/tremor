@@ -34,6 +34,10 @@ faults:
     namespaces: []                # e.g. [shop, checkout]
   podDeleteChaosMesh:
     namespaces: []
+  scaleDown:
+    namespaces: []
+  rolloutRestart:
+    namespaces: []
   nodeCordon:
     enabled: false
   nodeDrain:

@@ -57,6 +57,103 @@ spec:
   policyName: {{ $prefix }}-fault-guard
   validationActions: ["Deny"]
 ---
+# Lowering a replica count is a fault, so it needs the same label. Raising one is the
+# undo and is never refused, even if the label has gone since.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $prefix }}-scale-guard
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["deployments/scale", "statefulsets/scale"]
+  matchConditions:
+    - name: tremor-accounts-only
+      expression: {{ printf "request.userInfo.username in %s" (toJson (list $runner $job)) | quote }}
+  variables:
+    - name: undo
+      expression: "object.spec.?replicas.orValue(0) >= oldObject.spec.?replicas.orValue(0)"
+  validations:
+    - expression: {{ printf "!(request.namespace in %s)" (toJson $protected) | quote }}
+      message: "Tremor never injects faults in system namespaces or its own"
+    - expression: {{ printf "variables.undo || request.userInfo.username == %s" (squote $job) | quote }}
+      message: "the runner only undoes faults; a run Job injects them"
+    - expression: {{ printf "variables.undo || (%s)" $labelled | quote }}
+      messageExpression: {{ $needLabel | quote }}
+      message: "the namespace is not labelled for chaos"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $prefix }}-scale-guard
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $prefix }}-scale-guard
+  validationActions: ["Deny"]
+---
+# The right to patch a workload would otherwise be the right to run anything in its
+# namespace. Tremor may change only the annotation that kubectl rollout restart sets.
+# Removing it, or putting an earlier time back, is the undo and never needs the label.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $prefix }}-restart-guard
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["deployments", "statefulsets"]
+  matchConditions:
+    - name: tremor-accounts-only
+      expression: {{ printf "request.userInfo.username in %s" (toJson (list $runner $job)) | quote }}
+  variables:
+    - name: key
+      expression: "'kubectl.kubernetes.io/restartedAt'"
+    - name: annotations
+      expression: "object.spec.template.?metadata.?annotations.orValue({})"
+    - name: oldAnnotations
+      expression: "oldObject.spec.template.?metadata.?annotations.orValue({})"
+    - name: undo
+      expression: "!(variables.key in variables.annotations) || (variables.key in variables.oldAnnotations && timestamp(variables.annotations[variables.key]) <= timestamp(variables.oldAnnotations[variables.key]))"
+  validations:
+    - expression: {{ printf "!(request.namespace in %s)" (toJson $protected) | quote }}
+      message: "Tremor never injects faults in system namespaces or its own"
+    - expression: {{ printf "variables.undo || request.userInfo.username == %s" (squote $job) | quote }}
+      message: "the runner only undoes faults; a run Job injects them"
+    - expression: {{ printf "variables.undo || (%s)" $labelled | quote }}
+      messageExpression: {{ $needLabel | quote }}
+      message: "the namespace is not labelled for chaos"
+    - expression: "dyn(object.spec).all(k, k == 'template' || (k in dyn(oldObject.spec) && dyn(object.spec)[k] == dyn(oldObject.spec)[k])) && dyn(oldObject.spec).all(k, k in dyn(object.spec))"
+      message: "Tremor may change only the restart annotation of a workload"
+    - expression: "object.spec.template.spec == oldObject.spec.template.spec && object.spec.template.?metadata.?labels.orValue({}) == oldObject.spec.template.?metadata.?labels.orValue({})"
+      message: "Tremor may change only the restart annotation of a workload"
+    - expression: "variables.annotations.all(k, k == variables.key || (k in variables.oldAnnotations && variables.annotations[k] == variables.oldAnnotations[k])) && variables.oldAnnotations.all(k, k == variables.key || k in variables.annotations)"
+      message: "Tremor may change only the restart annotation of a workload"
+    - expression: "object.metadata.?labels.orValue({}) == oldObject.metadata.?labels.orValue({}) && object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) && object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([]) && object.metadata.?finalizers.orValue([]) == oldObject.metadata.?finalizers.orValue([])"
+      message: "Tremor may change only the restart annotation of a workload"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $prefix }}-restart-guard
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $prefix }}-restart-guard
+  validationActions: ["Deny"]
+---
 # The same rule for faults Chaos Mesh injects on Tremor's behalf. A PodChaos can name
 # pods in any namespace, so it is held to its own. Deleting one is never refused: that
 # is how a fault is undone.
