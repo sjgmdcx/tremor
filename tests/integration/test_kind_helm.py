@@ -149,29 +149,34 @@ def test_tremor_accounts_cannot_change_the_tool_config() -> None:
 
 DEMO = "tremor-demo"
 UNLABELLED = "tremor-unlabelled"
-CHAOS_CRD = {
-    "apiVersion": "apiextensions.k8s.io/v1",
-    "kind": "CustomResourceDefinition",
-    "metadata": {"name": "podchaos.chaos-mesh.org"},
-    "spec": {
-        "group": "chaos-mesh.org",
-        "scope": "Namespaced",
-        "names": {"plural": "podchaos", "singular": "podchaos", "kind": "PodChaos"},
-        "versions": [
-            {
-                "name": "v1alpha1",
-                "served": True,
-                "storage": True,
-                "schema": {
-                    "openAPIV3Schema": {
-                        "type": "object",
-                        "x-kubernetes-preserve-unknown-fields": True,
-                    }
-                },
-            }
-        ],
-    },
-}
+CHAOS_KINDS = ("PodChaos", "NetworkChaos")
+
+
+def _chaos_crd(kind: str) -> dict[str, Any]:
+    plural = kind.lower()
+    return {
+        "apiVersion": "apiextensions.k8s.io/v1",
+        "kind": "CustomResourceDefinition",
+        "metadata": {"name": f"{plural}.chaos-mesh.org"},
+        "spec": {
+            "group": "chaos-mesh.org",
+            "scope": "Namespaced",
+            "names": {"plural": plural, "singular": plural, "kind": kind},
+            "versions": [
+                {
+                    "name": "v1alpha1",
+                    "served": True,
+                    "storage": True,
+                    "schema": {
+                        "openAPIV3Schema": {
+                            "type": "object",
+                            "x-kubernetes-preserve-unknown-fields": True,
+                        }
+                    },
+                }
+            ],
+        },
+    }
 
 
 def chaos_label(value: str = "=allowed") -> str:
@@ -213,7 +218,7 @@ def widened() -> Iterator[str]:
                 },
                 {
                     "apiGroups": ["chaos-mesh.org"],
-                    "resources": ["podchaos"],
+                    "resources": ["podchaos", "networkchaos"],
                     "verbs": ["get", "create", "delete"],
                 },
             ],
@@ -249,13 +254,16 @@ def widened() -> Iterator[str]:
             },
         },
     ]
-    had_chaos_mesh = "podchaos.chaos-mesh.org" in kubectl("get", "crd", "-o", "name")
-    if not had_chaos_mesh:
-        manifests.append(CHAOS_CRD)
+    installed = kubectl("get", "crd", "-o", "name")
+    for kind in CHAOS_KINDS:
+        if f"{kind.lower()}.chaos-mesh.org" not in installed:
+            manifests.append(_chaos_crd(kind))
     everything = yaml.safe_dump_all(manifests)
     kubectl("apply", "-f", "-", stdin=yaml.safe_dump(manifests[0]))
     _retry(lambda: kubectl("apply", "-f", "-", stdin=everything))
-    kubectl("wait", "--for=condition=Established", "crd/podchaos.chaos-mesh.org", "--timeout=60s")
+    for kind in CHAOS_KINDS:
+        crd = f"crd/{kind.lower()}.chaos-mesh.org"
+        kubectl("wait", "--for=condition=Established", crd, "--timeout=60s")
     yield "bystander"
     kubectl("delete", "--ignore-not-found", "--wait=false", "-f", "-", stdin=everything)
 
@@ -290,16 +298,26 @@ def _evict_pod(namespace: str, name: str) -> str:
     )
 
 
+def _pods(*namespaces: str) -> dict[str, Any]:
+    selector = {"namespaces": list(namespaces), "labelSelectors": {"app": "demo"}}
+    return {"mode": "one", "selector": selector}
+
+
 def _pod_chaos(namespace: str, *selects: str) -> str:
+    return _create_chaos("PodChaos", namespace, {"action": "pod-kill", **_pods(*selects)})
+
+
+def _network_chaos(namespace: str, **target: Any) -> str:
+    spec = {"action": "partition", "direction": "both", **_pods(namespace), **target}
+    return _create_chaos("NetworkChaos", namespace, spec)
+
+
+def _create_chaos(kind: str, namespace: str, spec: dict[str, Any]) -> str:
     body = {
         "apiVersion": "chaos-mesh.org/v1alpha1",
-        "kind": "PodChaos",
+        "kind": kind,
         "metadata": {"name": "tremor-guard-check", "namespace": namespace},
-        "spec": {
-            "action": "pod-kill",
-            "mode": "one",
-            "selector": {"namespaces": list(selects), "labelSelectors": {"app": "demo"}},
-        },
+        "spec": spec,
     }
     return kubectl(
         "create", "-f", "-", f"--as={JOB}", "--dry-run=server", stdin=json.dumps(body), check=False
@@ -432,6 +450,19 @@ def test_a_chaos_mesh_object_cannot_reach_another_namespace(
 ) -> None:
     for selects in ([UNLABELLED], [DEMO, UNLABELLED], []):
         assert "its own namespace only" in _pod_chaos(DEMO, *selects)
+
+
+def test_a_network_fault_cannot_reach_another_namespace_through_its_peer(
+    widened: str, demo_labelled: None
+) -> None:
+    assert "created" in _network_chaos(DEMO)
+    assert "created" in _network_chaos(DEMO, target=_pods(DEMO))
+    assert "created" in _network_chaos(DEMO, externalTargets=["203.0.113.0/24"])
+    assert "is not labelled" in _network_chaos(UNLABELLED)
+    for selects in ([UNLABELLED], [DEMO, UNLABELLED], []):
+        assert "its own namespace only" in _network_chaos(DEMO, target=_pods(*selects))
+    by_name = {"mode": "all", "selector": {"pods": {UNLABELLED: [widened]}}}
+    assert "its own namespace only" in _network_chaos(DEMO, target=by_name)
 
 
 def test_other_users_are_not_affected(widened: str) -> None:

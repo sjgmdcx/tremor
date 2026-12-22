@@ -89,6 +89,10 @@ spec:
                     - scale-down
                     - rollout-restart
                     - control-plane-stop
+                    - network-latency
+                    - network-loss
+                    - network-partition
+                    - network-bandwidth
               blastRadius:
                 type: object
                 x-kubernetes-preserve-unknown-fields: true

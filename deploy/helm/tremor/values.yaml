@@ -88,6 +88,10 @@ faults:
   # of the workload, so keep guardRails on: they limit it to the restart annotation.
   rolloutRestart:
     namespaces: []
+  # Network latency, loss, partition and bandwidth through a Chaos Mesh NetworkChaos.
+  # Needs runner.engine: chaos-mesh in the tool config.
+  network:
+    namespaces: []
   # Node faults are cluster-scoped and off by default. They also need
   # allowedContexts: [in-cluster] in the tool config.
   nodeCordon:

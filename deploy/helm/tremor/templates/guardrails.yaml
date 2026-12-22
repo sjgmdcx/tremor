@@ -154,8 +154,9 @@ spec:
   policyName: {{ $prefix }}-restart-guard
   validationActions: ["Deny"]
 ---
-# The same rule for faults Chaos Mesh injects on Tremor's behalf. A PodChaos can name
-# pods in any namespace, so it is held to its own. Deleting one is never refused: that
+# The same rule for faults Chaos Mesh injects on Tremor's behalf. A Chaos Mesh object can
+# name pods in any namespace, and a NetworkChaos also acts on the pods at the other end
+# (target), so both are held to the object's own namespace. Deleting one is never refused: that
 # is how a fault is undone.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -182,6 +183,8 @@ spec:
       message: "the namespace is not labelled for chaos"
     - expression: "has(object.spec.selector.namespaces) && size(object.spec.selector.namespaces) > 0 && object.spec.selector.namespaces.all(n, n == request.namespace) && !has(object.spec.selector.pods)"
       message: "a Chaos Mesh object from Tremor must select pods in its own namespace only"
+    - expression: "!has(object.spec.target) || (has(object.spec.target.selector.namespaces) && size(object.spec.target.selector.namespaces) > 0 && object.spec.target.selector.namespaces.all(n, n == request.namespace) && !has(object.spec.target.selector.pods))"
+      message: "the other end of a network fault from Tremor must be in its own namespace only"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

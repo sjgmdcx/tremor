@@ -1,14 +1,14 @@
 """Engine that triggers faults through Chaos Mesh.
 
-Tremor creates a ``PodChaos`` object (``chaos-mesh.org/v1alpha1``), waits until
+Tremor creates a Chaos Mesh object (``chaos-mesh.org/v1alpha1``), waits until
 the Chaos Mesh controller reports it injected, and deletes it on halt or
 restore. Snapshots, dry-run target selection and the restore wait stay on the
 Kubernetes API through :class:`KubernetesEngine`, so evidence and recovery are
 judged the same way whichever engine injected the fault.
 
 Chaos Mesh itself must already be installed in the cluster; Tremor does not
-install it. Only ``pod-delete`` experiments are supported today, mapped to
-``PodChaos`` with ``action: pod-kill``.
+install it. ``pod-delete`` maps to ``PodChaos`` with ``action: pod-kill``, and the
+network faults to ``NetworkChaos`` (see :mod:`tremor.engines.chaos_mesh_network`).
 """
 
 from __future__ import annotations
@@ -18,6 +18,8 @@ import re
 import secrets
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 
 from tremor.engines.base import (
@@ -30,16 +32,31 @@ from tremor.engines.base import (
     UndoRecorder,
     record_undo,
 )
+from tremor.engines.chaos_mesh_network import network_spec
 from tremor.engines.kubernetes import DEFAULT_REQUEST_TIMEOUT, KubernetesEngine
-from tremor.schema import Experiment, PodDeleteFault
+from tremor.schema import Experiment, NetworkFault, NetworkPeer, PodDeleteFault
 
 GROUP = "chaos-mesh.org"
 VERSION = "v1alpha1"
-PLURAL = "podchaos"
+
+
+@dataclass(frozen=True, order=True)
+class ChaosKind:
+    """One of Chaos Mesh's custom resources."""
+
+    kind: str
+    plural: str
+
+
+POD_CHAOS = ChaosKind("PodChaos", "podchaos")
+NETWORK_CHAOS = ChaosKind("NetworkChaos", "networkchaos")
 
 #: Seconds to wait for the controller to report the fault injected.
 DEFAULT_READY_TIMEOUT = 30.0
 _POLL_SECONDS = 1.0
+#: How long after the run should be over Chaos Mesh ends a lasting fault by itself, in
+#: case Tremor died. Slow probes can stretch a run, so this errs on the long side.
+_BACKSTOP_SECONDS = 120
 
 _EQUALITY = re.compile(r"^\s*([A-Za-z0-9][-A-Za-z0-9_./]*)\s*==?\s*([-A-Za-z0-9_.]*)\s*$")
 
@@ -62,28 +79,77 @@ def parse_equality_selector(selector: str) -> dict[str, str]:
     return labels
 
 
+def _fault_kind(experiment: Experiment) -> ChaosKind | None:
+    if isinstance(experiment.fault, PodDeleteFault):
+        return POD_CHAOS
+    if isinstance(experiment.fault, NetworkFault):
+        return NETWORK_CHAOS
+    return None
+
+
+def check_supported(experiment: Experiment) -> ChaosKind:
+    """The Chaos Mesh resource for this experiment. Needs no cluster.
+
+    Raises :class:`EngineError` if the engine cannot run it exactly as written.
+    """
+    kind = _fault_kind(experiment)
+    if kind is None:
+        raise EngineError(
+            f"the {ChaosMeshEngine.name} engine supports only pod-delete and network faults, "
+            f"not {experiment.fault.type!r}"
+        )
+    parse_equality_selector(experiment.blast_radius.label_selector)
+    peer = _peer(experiment)
+    if peer is not None and peer.label_selector is not None:
+        parse_equality_selector(peer.label_selector)
+    return kind
+
+
+def _peer(experiment: Experiment) -> NetworkPeer | None:
+    return experiment.fault.peer if isinstance(experiment.fault, NetworkFault) else None
+
+
 def _is_not_found(exc: Exception) -> bool:
     return getattr(exc, "status", None) == 404
+
+
+def _was_refused(exc: Exception) -> bool:
+    """True if the API server answered no, so the object certainly does not exist."""
+    status = getattr(exc, "status", None)
+    return isinstance(status, int) and 400 <= status < 500
 
 
 def _pod_name(record_id: str) -> str:
     return record_id.rsplit("/", 1)[-1]
 
 
+def _records(obj: dict[str, Any]) -> list[dict[str, Any]]:
+    return ((obj.get("status") or {}).get("experiment") or {}).get("containerRecords") or []
+
+
+def _last_failure(obj: dict[str, Any]) -> str | None:
+    """What went wrong on a pod, in the controller's words."""
+    for record in _records(obj):
+        for event in reversed(record.get("events") or []):
+            if event.get("type") == "Failed" and event.get("message"):
+                return f"Chaos Mesh reports for {record.get('id')}: {event['message']}"
+    return None
+
+
 #: Label on Chaos Mesh objects naming the Tremor run that created them.
 RUN_ID_LABEL = "tremor.dev/run-id"
 
 
-def _delete_action(namespace: str, name: str) -> UndoAction:
+def _delete_action(chaos: ChaosKind, namespace: str, name: str) -> UndoAction:
     return UndoAction(
         kind="delete-chaos-object",
-        label=f"delete PodChaos {namespace}/{name}",
-        manual=f"kubectl -n {namespace} delete podchaos.chaos-mesh.org {name}",
+        label=f"delete {chaos.kind} {namespace}/{name}",
+        manual=f"kubectl -n {namespace} delete {chaos.plural}.{GROUP} {name}",
         params={
             "group": GROUP,
             "version": VERSION,
-            "plural": PLURAL,
-            "kind": "PodChaos",
+            "plural": chaos.plural,
+            "kind": chaos.kind,
             "namespace": namespace,
             "name": name,
         },
@@ -138,7 +204,7 @@ class ChaosMeshEngine:
         self._native = KubernetesEngine(
             core_v1, rng, request_timeout=request_timeout, sleep=sleep, clock=clock
         )
-        self._active: set[tuple[str, str]] = set()
+        self._active: set[tuple[ChaosKind, str, str]] = set()
         self._recorder: UndoRecorder | None = None
         self._run_id: str | None = None
         self._stop_check: StopCheck | None = None
@@ -167,40 +233,56 @@ class ChaosMeshEngine:
     # --- injection ----------------------------------------------------------------
 
     def inject(self, experiment: Experiment, *, dry_run: bool = False) -> Injection:
-        if not isinstance(experiment.fault, PodDeleteFault):
-            raise EngineError(
-                f"the {self.name} engine supports only pod-delete, not {experiment.fault.type!r}"
-            )
+        chaos = check_supported(experiment)
         br = experiment.blast_radius
-        labels = parse_equality_selector(br.label_selector)
-        plan = self._native.inject(experiment, dry_run=True)
+        started = datetime.now(timezone.utc)
+        eligible = self._native.running_pods(br.namespace, br.label_selector)
+        planned = self._native.choose(experiment, eligible)
+        peers = self._peers(experiment, eligible)
+        details: dict[str, Any] = {"eligible": len(eligible)}
+        if isinstance(experiment.fault, PodDeleteFault):
+            details["gracePeriodSeconds"] = experiment.fault.grace_period_seconds
+        if peers:
+            details["peers"] = peers
         if dry_run:
-            return plan.model_copy(update={"engine": self.name})
+            return Injection(
+                engine=self.name,
+                fault_type=experiment.fault.type,
+                targets=planned,
+                started_at=started,
+                dry_run=True,
+                details=details,
+            )
 
         before = self._native.snapshot(experiment)
         obj_name = self._object_name(experiment)
-        body = self._body(experiment, obj_name, labels)
+        body = self._body(experiment, chaos, obj_name, len(peers))
         if self._run_id is not None:
             body["metadata"]["labels"][RUN_ID_LABEL] = self._run_id
-        started = plan.started_at
-        record_undo(self._recorder, _delete_action(br.namespace, obj_name))
+        key = (chaos, br.namespace, obj_name)
+        record_undo(self._recorder, _delete_action(*key))
+        # Before the call: if it times out or is interrupted, the object may exist anyway.
+        self._active.add(key)
         try:
             self._custom.create_namespaced_custom_object(
-                GROUP, VERSION, br.namespace, PLURAL, body, _request_timeout=self._timeout
+                GROUP, VERSION, br.namespace, chaos.plural, body, _request_timeout=self._timeout
             )
         except Exception as exc:
+            if _was_refused(exc):
+                self._active.discard(key)
             raise EngineError(
-                f"creating PodChaos {obj_name!r} failed (is Chaos Mesh installed?): {exc}"
+                f"creating {chaos.kind} {obj_name!r} failed (is Chaos Mesh installed?): {exc}"
             ) from exc
-        self._active.add((br.namespace, obj_name))
 
         try:
-            obj = self._wait_injected(br.namespace, obj_name)
+            obj = self._wait_injected(*key)
+            targets, source = self._targets(obj, chaos, experiment, before)
         except EngineError:
-            self._delete(br.namespace, obj_name)
+            self._delete(*key)
             raise
 
-        targets, source = self._targets(obj, experiment, before)
+        if peers:
+            details["peers"] = self._recorded(obj, ".Target")
         return Injection(
             engine=self.name,
             fault_type=experiment.fault.type,
@@ -208,7 +290,9 @@ class ChaosMeshEngine:
             started_at=started,
             dry_run=False,
             details={
+                **details,
                 "chaosObject": obj_name,
+                "chaosKind": chaos.kind,
                 "namespace": br.namespace,
                 "mode": "fixed",
                 "value": body["spec"]["value"],
@@ -216,25 +300,76 @@ class ChaosMeshEngine:
             },
         )
 
+    def _peers(self, experiment: Experiment, eligible: list[Any]) -> list[str]:
+        """The pods at the other end of a network fault, checked against its limits."""
+        if not isinstance(experiment.fault, NetworkFault):
+            return []
+        peer = experiment.fault.peer
+        pods: list[Any] = []
+        if peer is not None and peer.label_selector is not None:
+            namespace = experiment.blast_radius.namespace
+            pods = self._native.running_pods(namespace, peer.label_selector)
+            if not pods:
+                raise EngineError(
+                    f"no running pods match peer {peer.label_selector!r} in namespace {namespace!r}"
+                )
+            if len(pods) > peer.pod_limit:
+                raise EngineError(
+                    f"{len(pods)} pods match peer {peer.label_selector!r}, more than the "
+                    f"{peer.pod_limit} allowed by peer.maxPods"
+                )
+        names = [p.metadata.name for p in pods]
+        shared = sorted(set(names) & {p.metadata.name for p in eligible})
+        if shared:
+            raise EngineError(
+                f"pod(s) {', '.join(shared)} match both the blast radius and the peer; "
+                "the two selectors must not overlap"
+            )
+        # Chaos Mesh picks the targets, so every pod it could pick has to be safe.
+        for pod in [*eligible, *pods]:
+            if pod.spec.host_network:
+                raise EngineError(
+                    f"pod {pod.metadata.name} uses the host network, so a network fault on it "
+                    "would hit everything on its node"
+                )
+        return names
+
     @staticmethod
     def _object_name(experiment: Experiment) -> str:
         return f"tremor-{experiment.metadata.name[:40]}-{secrets.token_hex(3)}"
 
-    @staticmethod
-    def _body(experiment: Experiment, name: str, labels: dict[str, str]) -> dict[str, Any]:
+    def _body(
+        self, experiment: Experiment, chaos: ChaosKind, name: str, peer_count: int
+    ) -> dict[str, Any]:
         br = experiment.blast_radius
-        spec: dict[str, Any] = {
-            "action": "pod-kill",
-            "mode": "fixed",
-            "value": str(br.max_pods),
-            "selector": {"namespaces": [br.namespace], "labelSelectors": labels},
-        }
+
+        def pods(selector: str, count: int) -> dict[str, Any]:
+            return {
+                "mode": "fixed",
+                "value": str(count),
+                "selector": {
+                    "namespaces": [br.namespace],
+                    "labelSelectors": parse_equality_selector(selector),
+                },
+            }
+
+        spec = pods(br.label_selector, br.max_pods)
         fault = experiment.fault
-        if isinstance(fault, PodDeleteFault) and fault.grace_period_seconds is not None:
-            spec["gracePeriod"] = fault.grace_period_seconds
+        if isinstance(fault, PodDeleteFault):
+            spec["action"] = "pod-kill"
+            if fault.grace_period_seconds is not None:
+                spec["gracePeriod"] = fault.grace_period_seconds
+        elif isinstance(fault, NetworkFault):
+            spec.update(network_spec(fault))
+            seconds = experiment.duration_seconds + int(self._ready_timeout) + _BACKSTOP_SECONDS
+            spec["duration"] = f"{seconds}s"
+            if fault.peer is not None and fault.peer.label_selector is not None:
+                spec["target"] = pods(fault.peer.label_selector, peer_count)
+            elif fault.peer is not None:
+                spec["externalTargets"] = fault.peer.cidrs
         return {
             "apiVersion": f"{GROUP}/{VERSION}",
-            "kind": "PodChaos",
+            "kind": chaos.kind,
             "metadata": {
                 "name": name,
                 "namespace": br.namespace,
@@ -246,18 +381,18 @@ class ChaosMeshEngine:
             "spec": spec,
         }
 
-    def _wait_injected(self, namespace: str, name: str) -> dict[str, Any]:
+    def _wait_injected(self, chaos: ChaosKind, namespace: str, name: str) -> dict[str, Any]:
         start = self._clock()
         while True:
             if self._stop_check is not None:
                 self._stop_check()
             try:
                 obj: dict[str, Any] = self._custom.get_namespaced_custom_object(
-                    GROUP, VERSION, namespace, PLURAL, name, _request_timeout=self._timeout
+                    GROUP, VERSION, namespace, chaos.plural, name, _request_timeout=self._timeout
                 )
             except Exception as exc:
                 if not _is_not_found(exc):
-                    raise EngineError(f"reading PodChaos {name!r} failed: {exc}") from exc
+                    raise EngineError(f"reading {chaos.kind} {name!r} failed: {exc}") from exc
                 obj = {}
             conditions = (obj.get("status") or {}).get("conditions") or []
             if any(
@@ -267,76 +402,98 @@ class ChaosMeshEngine:
             waited = self._clock() - start
             if waited >= self._ready_timeout:
                 raise EngineError(
-                    f"PodChaos {name!r} not injected after {waited:.0f}s; "
-                    "check the Chaos Mesh controller logs"
+                    f"{chaos.kind} {name!r} not injected after {waited:.0f}s; "
+                    + (_last_failure(obj) or "check the Chaos Mesh controller logs")
                 )
             self._sleep(min(_POLL_SECONDS, self._ready_timeout - waited))
 
+    @staticmethod
+    def _recorded(obj: dict[str, Any], selector_key: str) -> list[str]:
+        """Pods the controller says it hit through one of the object's selectors."""
+        return sorted(
+            {
+                _pod_name(str(r["id"]))
+                for r in _records(obj)
+                if r.get("id") and r.get("selectorKey", ".") == selector_key
+            }
+        )
+
     def _targets(
-        self, obj: dict[str, Any], experiment: Experiment, before: TargetSnapshot
+        self,
+        obj: dict[str, Any],
+        chaos: ChaosKind,
+        experiment: Experiment,
+        before: TargetSnapshot,
     ) -> tuple[list[str], str]:
-        records = ((obj.get("status") or {}).get("experiment") or {}).get("containerRecords") or []
-        names = sorted({_pod_name(str(r["id"])) for r in records if r.get("id")})
+        names = self._recorded(obj, ".")
         if names:
             return names, "controller"
+        if chaos != POD_CHAOS:
+            raise EngineError(f"{chaos.kind} was injected but does not say which pods it hit")
         after = self._native.snapshot(experiment)
         return sorted(set(before.ready) - set(after.ready)), "pod-diff"
 
     # --- cleanup ------------------------------------------------------------------
 
-    def _delete(self, namespace: str, name: str) -> bool:
+    def _delete(self, chaos: ChaosKind, namespace: str, name: str) -> bool:
         """Ask for deletion. True if the object existed, False if it was already gone.
 
-        Chaos Mesh removes a PodChaos asynchronously (it holds a finalizer while
+        Chaos Mesh removes an object asynchronously (it holds a finalizer while
         it recovers the fault), so a successful call does not mean the object is
         gone. It stays in ``_active`` until :meth:`_wait_gone` confirms that.
         """
         try:
             self._custom.delete_namespaced_custom_object(
-                GROUP, VERSION, namespace, PLURAL, name, _request_timeout=self._timeout
+                GROUP, VERSION, namespace, chaos.plural, name, _request_timeout=self._timeout
             )
         except Exception as exc:
             if _is_not_found(exc):
-                self._active.discard((namespace, name))
+                self._active.discard((chaos, namespace, name))
                 return False
-            raise EngineError(f"deleting PodChaos {name!r} failed: {exc}") from exc
+            raise EngineError(f"deleting {chaos.kind} {name!r} failed: {exc}") from exc
         return True
 
-    def _wait_gone(self, namespace: str, name: str) -> bool:
+    def _wait_gone(self, chaos: ChaosKind, namespace: str, name: str) -> bool:
         """Poll until the object is gone. False if it is still there after the timeout."""
         start = self._clock()
         while True:
             try:
                 self._custom.get_namespaced_custom_object(
-                    GROUP, VERSION, namespace, PLURAL, name, _request_timeout=self._timeout
+                    GROUP, VERSION, namespace, chaos.plural, name, _request_timeout=self._timeout
                 )
             except Exception as exc:
                 if _is_not_found(exc):
-                    self._active.discard((namespace, name))
+                    self._active.discard((chaos, namespace, name))
                     return True
-                raise EngineError(f"reading PodChaos {name!r} failed: {exc}") from exc
+                raise EngineError(f"reading {chaos.kind} {name!r} failed: {exc}") from exc
             waited = self._clock() - start
             if waited >= self._ready_timeout:
                 return False
             self._sleep(min(_POLL_SECONDS, self._ready_timeout - waited))
 
     def halt(self, injection: Injection) -> str:
+        chaos = POD_CHAOS if injection.fault_type == "pod-delete" else NETWORK_CHAOS
         name = injection.details.get("chaosObject")
         namespace = injection.details.get("namespace")
         if not name or not namespace:
             return "no Chaos Mesh object to delete"
-        if self._delete(str(namespace), str(name)):
-            return f"deleted PodChaos {name}; the controller replaces killed pods"
-        return f"PodChaos {name} already deleted"
+        if self._delete(chaos, str(namespace), str(name)):
+            effect = (
+                "the controller replaces killed pods"
+                if chaos == POD_CHAOS
+                else "Chaos Mesh removes the fault from the pods"
+            )
+            return f"deleted {chaos.kind} {name}; {effect}"
+        return f"{chaos.kind} {name} already deleted"
 
     def restore(self, experiment: Experiment, before: TargetSnapshot | None) -> RestoreResult:
         problems: list[str] = []
-        for namespace, name in sorted(self._active):
+        for chaos, namespace, name in sorted(self._active):
             try:
-                self._delete(namespace, name)
-                if not self._wait_gone(namespace, name):
+                self._delete(chaos, namespace, name)
+                if not self._wait_gone(chaos, namespace, name):
                     problems.append(
-                        f"PodChaos {name!r} still present after {self._ready_timeout:.0f}s"
+                        f"{chaos.kind} {name!r} still present after {self._ready_timeout:.0f}s"
                     )
             except EngineError as exc:
                 problems.append(str(exc))

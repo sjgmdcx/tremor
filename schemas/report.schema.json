@@ -118,6 +118,10 @@
             "mapping": {
               "control-plane-stop": "#/$defs/ControlPlaneStopFault",
               "host-stress": "#/$defs/HostStressFault",
+              "network-bandwidth": "#/$defs/NetworkBandwidthFault",
+              "network-latency": "#/$defs/NetworkLatencyFault",
+              "network-loss": "#/$defs/NetworkLossFault",
+              "network-partition": "#/$defs/NetworkPartitionFault",
               "node-cordon": "#/$defs/NodeCordonFault",
               "node-drain": "#/$defs/NodeDrainFault",
               "node-stop": "#/$defs/NodeStopFault",
@@ -155,6 +159,18 @@
             },
             {
               "$ref": "#/$defs/ControlPlaneStopFault"
+            },
+            {
+              "$ref": "#/$defs/NetworkLatencyFault"
+            },
+            {
+              "$ref": "#/$defs/NetworkLossFault"
+            },
+            {
+              "$ref": "#/$defs/NetworkPartitionFault"
+            },
+            {
+              "$ref": "#/$defs/NetworkBandwidthFault"
             }
           ],
           "title": "Fault"
@@ -441,6 +457,196 @@
         "name"
       ],
       "title": "Metadata",
+      "type": "object"
+    },
+    "NetworkBandwidthFault": {
+      "additionalProperties": false,
+      "description": "Cap throughput.",
+      "properties": {
+        "peer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NetworkPeer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "type": {
+          "const": "network-bandwidth",
+          "title": "Type",
+          "type": "string"
+        },
+        "rate": {
+          "title": "Rate",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "rate"
+      ],
+      "title": "NetworkBandwidthFault",
+      "type": "object"
+    },
+    "NetworkLatencyFault": {
+      "additionalProperties": false,
+      "description": "Delay packets.",
+      "properties": {
+        "peer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NetworkPeer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "type": {
+          "const": "network-latency",
+          "title": "Type",
+          "type": "string"
+        },
+        "latency": {
+          "title": "Latency",
+          "type": "string"
+        },
+        "jitter": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Jitter"
+        }
+      },
+      "required": [
+        "type",
+        "latency"
+      ],
+      "title": "NetworkLatencyFault",
+      "type": "object"
+    },
+    "NetworkLossFault": {
+      "additionalProperties": false,
+      "description": "Drop a share of packets at random.",
+      "properties": {
+        "peer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NetworkPeer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "type": {
+          "const": "network-loss",
+          "title": "Type",
+          "type": "string"
+        },
+        "percent": {
+          "maximum": 100,
+          "minimum": 0.1,
+          "title": "Percent",
+          "type": "number"
+        }
+      },
+      "required": [
+        "type",
+        "percent"
+      ],
+      "title": "NetworkLossFault",
+      "type": "object"
+    },
+    "NetworkPartitionFault": {
+      "additionalProperties": false,
+      "description": "Drop every packet, in both directions.",
+      "properties": {
+        "peer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NetworkPeer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "type": {
+          "const": "network-partition",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "NetworkPartitionFault",
+      "type": "object"
+    },
+    "NetworkPeer": {
+      "additionalProperties": false,
+      "description": "The other end of the traffic a network fault touches.\n\nEither pods in the blast radius's own namespace, or address ranges. Leave the peer\nout to touch all of the target pods' traffic.",
+      "properties": {
+        "labelSelector": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Labelselector"
+        },
+        "maxPods": {
+          "anyOf": [
+            {
+              "maximum": 10,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Maxpods"
+        },
+        "cidrs": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 20,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cidrs",
+          "x-tremor-sensitivity": "internal"
+        }
+      },
+      "title": "NetworkPeer",
       "type": "object"
     },
     "NodeCordonFault": {

@@ -20,8 +20,10 @@ def make_pod(
     ready: bool = True,
     terminating: bool = False,
     labels: dict[str, str] | None = None,
+    host_network: bool | None = None,
 ) -> SimpleNamespace:
     return SimpleNamespace(
+        spec=SimpleNamespace(host_network=host_network),
         metadata=SimpleNamespace(
             name=name,
             labels=labels or {"app": "demo"},
@@ -43,6 +45,8 @@ class FakeCoreV1Api:
     fail_delete: bool = False
     #: If set, each list call pops the next pod list (the last one repeats).
     list_script: list[list[SimpleNamespace]] | None = None
+    #: Honour equality label selectors when listing.
+    match_labels: bool = False
     #: If set, list calls raise this.
     list_error: Exception | None = None
 
@@ -54,7 +58,14 @@ class FakeCoreV1Api:
         if self.list_script:
             items = self.list_script.pop(0) if len(self.list_script) > 1 else self.list_script[0]
             return SimpleNamespace(items=list(items))
-        return SimpleNamespace(items=list(self.pods))
+        wanted = dict(term.split("=", 1) for term in label_selector.split(",") if "=" in term)
+        return SimpleNamespace(
+            items=[
+                p
+                for p in self.pods
+                if not self.match_labels or wanted.items() <= p.metadata.labels.items()
+            ]
+        )
 
     def delete_namespaced_pod(
         self, name: str, namespace: str, grace_period_seconds: int | None = None, **kw: Any
@@ -159,9 +170,10 @@ class FakeApiException(Exception):
 
 @dataclass
 class FakeCustomObjectsApi:
-    """Records PodChaos objects and, like the Chaos Mesh controller, kills pods.
+    """Records Chaos Mesh objects and, like its controller, acts on them.
 
-    ``core`` is the FakeCoreV1Api whose pods the "controller" deletes.
+    ``core`` is the FakeCoreV1Api whose pods the "controller" deletes for a PodChaos. A
+    NetworkChaos leaves pods alone and also reports the pods at the other end.
     """
 
     core: FakeCoreV1Api
@@ -170,6 +182,10 @@ class FakeCustomObjectsApi:
     #: Condition to publish once the kill happened; None means never injected.
     final_condition: str | None = "AllInjected"
     fail_create: Exception | None = None
+    #: Create the object before raising ``fail_create``, like a request that timed out.
+    create_then_fail: bool = False
+    #: Events the controller publishes on each record.
+    record_events: list[dict[str, Any]] = field(default_factory=list)
     #: Like a Chaos Mesh finalizer: a deleted object stays visible for this many
     #: reads (marked with deletionTimestamp) before it disappears. None = forever.
     delete_delay_gets: int | None = 0
@@ -183,35 +199,49 @@ class FakeCustomObjectsApi:
         self, group: str, version: str, namespace: str, plural: str, body: dict[str, Any], **kw: Any
     ) -> dict[str, Any]:
         self.kwargs_seen.append(kw)
-        if self.fail_create is not None:
+        if self.fail_create is not None and not self.create_then_fail:
             raise self.fail_create
-        assert (group, version, plural) == ("chaos-mesh.org", "v1alpha1", "podchaos")
+        assert (group, version) == ("chaos-mesh.org", "v1alpha1")
+        assert plural == body["kind"].lower()
+        assert plural in {"podchaos", "networkchaos"}
         obj = {**body, "status": {}}
         spec = body["spec"]
-        wanted = int(spec["value"])
-        victims = [
-            p.metadata.name
-            for p in self.core.pods
-            if p.status.phase == "Running"
-            and all(
-                p.metadata.labels.get(k) == v for k, v in spec["selector"]["labelSelectors"].items()
-            )
-        ][:wanted]
-        self.core.pods = [p for p in self.core.pods if p.metadata.name not in victims]
+        victims = self._select(spec)
+        if plural == "podchaos":
+            self.core.pods = [p for p in self.core.pods if p.metadata.name not in victims]
+        picked = [(".", name) for name in victims]
+        if "target" in spec:
+            picked += [(".Target", name) for name in self._select(spec["target"])]
         status: dict[str, Any] = {"conditions": []}
         if self.final_condition:
             status["conditions"] = [{"type": self.final_condition, "status": "True"}]
         if self.report_records:
             status["experiment"] = {
                 "containerRecords": [
-                    {"id": f"{namespace}/{name}", "injectedCount": 1, "phase": "Injected"}
-                    for name in victims
+                    {
+                        "id": f"{namespace}/{name}",
+                        "selectorKey": key,
+                        "injectedCount": 1,
+                        "phase": "Injected",
+                        "events": list(self.record_events),
+                    }
+                    for key, name in picked
                 ]
             }
         obj["status"] = status
         self.objects[(namespace, body["metadata"]["name"])] = obj
         self.created.append(body)
+        if self.fail_create is not None:
+            raise self.fail_create
         return obj
+
+    def _select(self, spec: dict[str, Any]) -> list[str]:
+        labels = spec["selector"]["labelSelectors"]
+        return [
+            p.metadata.name
+            for p in self.core.pods
+            if p.status.phase == "Running" and labels.items() <= p.metadata.labels.items()
+        ][: int(spec["value"])]
 
     def get_namespaced_custom_object(
         self, group: str, version: str, namespace: str, plural: str, name: str, **kw: Any

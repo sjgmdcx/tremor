@@ -16,6 +16,7 @@ kind node, which no pod can do, so the chart has no way to enable them.
 {{- include "tremor.checkNamespaces" (list . "podDeleteChaosMesh" $f.podDeleteChaosMesh.namespaces) }}
 {{- include "tremor.checkNamespaces" (list . "scaleDown" $f.scaleDown.namespaces) }}
 {{- include "tremor.checkNamespaces" (list . "rolloutRestart" $f.rolloutRestart.namespaces) }}
+{{- include "tremor.checkNamespaces" (list . "network" $f.network.namespaces) }}
 # pod-delete: find the target pods, delete them, wait for their replacements.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -57,6 +58,36 @@ metadata:
 rules:
   - apiGroups: ["chaos-mesh.org"]
     resources: ["podchaos"]
+    verbs: ["delete"]
+---
+# The network faults (latency, loss, partition, bandwidth) through Chaos Mesh: create a
+# NetworkChaos, watch it inject, delete it. Chaos Mesh changes the pods' network.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-fault-network
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: network
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: ["chaos-mesh.org"]
+    resources: ["networkchaos"]
+    verbs: ["get", "create", "delete"]
+---
+# Recovery by the runner (tremor recover): delete a NetworkChaos that a dead Job left.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-recover-network
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: network
+rules:
+  - apiGroups: ["chaos-mesh.org"]
+    resources: ["networkchaos"]
     verbs: ["delete"]
 ---
 # node-cordon: mark nodes unschedulable and back. Pods are read cluster-wide to check
@@ -273,6 +304,40 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: {{ $full }}-recover-chaos-mesh
+subjects:
+  - kind: ServiceAccount
+    name: {{ $runner }}
+    namespace: {{ $ns }}
+{{- end }}
+{{- range $f.network.namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $full }}-fault-network
+  namespace: {{ . }}
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $full }}-fault-network
+subjects:
+  - kind: ServiceAccount
+    name: {{ $job }}
+    namespace: {{ $ns }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $full }}-recover-network
+  namespace: {{ . }}
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $full }}-recover-network
 subjects:
   - kind: ServiceAccount
     name: {{ $runner }}

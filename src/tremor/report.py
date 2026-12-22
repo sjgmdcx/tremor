@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from tremor.runner import ProbeResult, RunResult, RunStatus
+from tremor.schema import NetworkFault
 
 #: Above this many probe results the Markdown timeline lists failures only.
 TIMELINE_FULL_LIMIT = 50
@@ -73,6 +74,10 @@ _VERBS = {
     "control-plane-stop": ("Stopped", "Would stop"),
     "scale-down": ("Scaled down", "Would scale down"),
     "rollout-restart": ("Restarted", "Would restart"),
+    "network-latency": ("Delayed traffic of", "Would delay traffic of"),
+    "network-loss": ("Dropped packets of", "Would drop packets of"),
+    "network-partition": ("Cut off", "Would cut off"),
+    "network-bandwidth": ("Limited the bandwidth of", "Would limit the bandwidth of"),
 }
 
 
@@ -119,6 +124,11 @@ def render_markdown(result: RunResult) -> str:
         f"| Engine | {result.engine} |",
         f"| Cluster UID | {f'`{result.cluster_uid}`' if result.cluster_uid else 'not recorded'} |",
         f"| Fault | {exp.fault.type} |",
+        *(
+            [f"| Effect | {_cell(exp.fault.summary())} |"]
+            if isinstance(exp.fault, NetworkFault)
+            else []
+        ),
         f"| Blast radius | namespace `{br.namespace}`, selector `{_cell(br.label_selector)}`, "
         f"max {br.max_pods} pod(s) |",
         *([f"| Nodes | {_code_list(exp.nodes.names)} |"] if exp.nodes is not None else []),
@@ -142,6 +152,8 @@ def render_markdown(result: RunResult) -> str:
         done, planned = _VERBS.get(exp.fault.type, ("Deleted", "Would delete"))
         verb = planned if result.injection.dry_run else done
         lines.append(f"{verb}: {_code_list(result.injection.targets)}.")
+        if peers := result.injection.details.get("peers"):
+            lines += ["", f"Peer pods, also touched: {_code_list(peers)}."]
     if result.halt_note:
         lines += ["", f"Halt: {result.halt_note}."]
 

@@ -95,9 +95,11 @@ from tremor.schema import (
     ControlPlaneStopFault,
     Experiment,
     ExperimentLoadError,
+    NetworkFault,
     RolloutRestartFault,
     ScaleDownFault,
     is_control_plane_fault,
+    is_network_fault,
     is_node_fault,
     is_workload_fault,
     load_experiment,
@@ -327,6 +329,26 @@ def _node_preflight(
     return config, context
 
 
+def _network_preflight(exp: Experiment, engine: str) -> bool:
+    """Whether ``engine`` can run a network fault exactly as written. Prints why not."""
+    from tremor.engines.chaos_mesh import ChaosMeshEngine, check_supported
+
+    if engine != ChaosMeshEngine.name:
+        print(
+            f"refused: {exp.fault.type} needs Chaos Mesh (--engine {ChaosMeshEngine.name}, or "
+            f"runner.engine in the tool config), and the {engine!r} engine does not imitate "
+            "it; nothing was run",
+            file=sys.stderr,
+        )
+        return False
+    try:
+        check_supported(exp)
+    except EngineError as exc:
+        print(f"refused: {exc}; nothing was run", file=sys.stderr)
+        return False
+    return True
+
+
 def build_prober() -> ProbeEvaluator:
     return Prober()
 
@@ -395,8 +417,9 @@ def _target_text(exp: Experiment) -> str:
             f"{exp.fault.type} on node(s) {', '.join(exp.nodes.names)}, watching pods matching "
             f"{br.label_selector!r} in namespace {br.namespace!r}"
         )
+    effect = f" ({exp.fault.summary()})" if isinstance(exp.fault, NetworkFault) else ""
     return (
-        f"{exp.fault.type} on up to {br.max_pods} pod(s) "
+        f"{exp.fault.type}{effect} on up to {br.max_pods} pod(s) "
         f"matching {br.label_selector!r} in namespace {br.namespace!r}"
     )
 
@@ -835,6 +858,8 @@ def execute_run(
         if preflight is None:
             return EXIT_USAGE, None
         node_config, context = preflight
+    elif is_network_fault(exp) and not _network_preflight(exp, args.engine):
+        return EXIT_USAGE, None
     if is_workload_fault(exp) and args.engine != "kubernetes":
         print(
             f"workload faults run on the kubernetes engine only, not {args.engine!r}; "
@@ -1006,6 +1031,16 @@ def build_plan(
         **(
             {"controlPlane": {"component": exp.fault.component, "node": exp.fault.node}}
             if isinstance(exp.fault, ControlPlaneStopFault)
+            else {}
+        ),
+        **(
+            {
+                "network": {
+                    "summary": exp.fault.summary(),
+                    **exp.fault.model_dump(by_alias=True, exclude={"type"}, exclude_none=True),
+                }
+            }
+            if isinstance(exp.fault, NetworkFault)
             else {}
         ),
         "durationSeconds": exp.duration_seconds,
