@@ -36,7 +36,13 @@ from tremor.platforms import (
 )
 from tremor.project import OWNER_ENV, OwnerError, ResolvedOwner, resolve_owner
 from tremor.sink import SINK_SECRET_ENV
-from tremor.toolconfig import CONFIG_ENV, ToolConfig, default_config_path, writable_by_others
+from tremor.toolconfig import (
+    CONFIG_ENV,
+    ToolConfig,
+    default_config_path,
+    describe_allowed,
+    writable_by_others,
+)
 from tremor.tracker import TRACKER_TOKEN_ENV
 
 #: Credential variables per config section. A section that is present needs them.
@@ -122,7 +128,10 @@ def _section_of(key: str) -> str | None:
 def _validation_problems(exc: ValidationError) -> list[Problem]:
     problems: list[Problem] = []
     for err in exc.errors():
-        key = ".".join(str(part) for part in err["loc"])
+        loc = err["loc"]
+        if loc[:1] == ("allowedContexts",):
+            loc = loc[:2] + loc[3:]  # drop the kind of entry, which is not in the file
+        key = ".".join(str(part) for part in loc)
         last = str(err["loc"][-1]) if err["loc"] else ""
         if err["type"] == "extra_forbidden":
             if _looks_like_credential(last):
@@ -342,7 +351,8 @@ def summary(
         lines.append(f"owner: {owner.owner} ({where[owner.source]})")
     if api_group is not None:
         lines.append(f"API group: {api_group.group} ({_GROUP_SOURCES[api_group.source]})")
-    lines.append(f"allowed contexts: {', '.join(config.allowed_contexts) or 'none'}")
+    allowed = [describe_allowed(entry) for entry in config.allowed_contexts]
+    lines.append(f"allowed contexts: {', '.join(allowed) or 'none'}")
     sinks = [
         s.removeprefix("sinks.") for s in _configured_sections(config) if s.startswith("sinks")
     ]

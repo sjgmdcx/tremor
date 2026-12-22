@@ -21,7 +21,7 @@ from tremor.github_runs import (
     GitHubRuns,
     ProjectConfig,
 )
-from tremor.toolconfig import ToolConfig, ToolConfigError, load_tool_config
+from tremor.toolconfig import ToolConfig, ToolConfigError, allowed_names, load_tool_config
 
 ALLOWED_CONTEXTS_ENV = "TREMOR_ALLOWED_CONTEXTS"
 APPROVERS_ENV = "TREMOR_APPROVERS"
@@ -125,7 +125,7 @@ def _allowed(args: argparse.Namespace) -> list[str]:
         return list(args.allow_context)
     raw = os.environ.get(ALLOWED_CONTEXTS_ENV, "")
     names = [name.strip() for name in raw.split(",") if name.strip()]
-    return names or list(_tool_config().allowed_contexts)
+    return names or allowed_names(_tool_config().allowed_contexts)
 
 
 def _cmd_start(args: argparse.Namespace) -> int:

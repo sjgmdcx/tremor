@@ -12,6 +12,7 @@ from tests.unit.fake_github_runs import REPO, WORKFLOW, FakeGitHubRuns
 from tremor.approval import file_hash, write_approval
 from tremor.github_runs import GitHubRunConfig, GitHubRuns
 from tremor.mcp_server import GITHUB_TOOLS, MCPServer
+from tremor.toolconfig import AllowedCluster
 
 CONTEXT = "kind-tremor"
 
@@ -190,3 +191,27 @@ def test_a_read_only_server_hides_and_refuses_the_request_tool(
     out = _call(server, "request_github_run", {"file": str(experiment_file), "context": CONTEXT})
     assert out["_isError"] is True
     assert gh.requests == []
+
+
+@pytest.mark.parametrize(("name", "asked"), [(CONTEXT, True), (None, False)])
+def test_a_request_matches_pinned_entries_by_name_only(
+    tmp_path: Path, gh: FakeGitHubRuns, experiment_file: Path, name: str | None, asked: bool
+) -> None:
+    """The agent's machine need not reach the cluster. The workflow's run checks the pin."""
+    write_approval(experiment_file, tmp_path / "tremor-approvals", approved_by="Simon")
+    entry = AllowedCluster(name=name, cluster_uid="3f1c2a34-9b1d-4a53-8a70-0f6f3d1f6f10")
+    server = MCPServer(
+        report_dir=tmp_path / "reports",
+        findings_dir=tmp_path / "tremor-findings",
+        approvals_dir=tmp_path / "tremor-approvals",
+        experiments_dir=tmp_path,
+        allowed_contexts=[entry],
+        read_cluster_uid=lambda context: pytest.fail("the cluster was contacted"),
+        github_runs=GitHubRuns(
+            GitHubRunConfig(repo=REPO, workflow=WORKFLOW), "token", transport=gh
+        ),
+    )
+
+    out = _call(server, "request_github_run", {"file": str(experiment_file), "context": CONTEXT})
+
+    assert out["_isError"] is not asked
