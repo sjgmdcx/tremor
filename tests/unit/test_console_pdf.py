@@ -97,3 +97,8 @@ def test_long_words_are_broken_to_fit() -> None:
     lines = wrap("x" * 200, "Helvetica", 10, 100)
     assert "".join(lines) == "x" * 200
     assert all(Document.width(line, "Helvetica", 10) <= 100 for line in lines)
+
+
+def test_the_cluster_uid_is_in_the_report() -> None:
+    uid = "1b2c3d4e-0000-4000-8000-123456789abc"
+    assert uid in "\n".join(pages(_render(cluster_uid=uid)))

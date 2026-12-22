@@ -71,6 +71,7 @@ export function detail(changes: Partial<RunDetail> = {}): RunDetail {
     sha256: "ab".repeat(32),
     report: {
       tremorVersion: "0.0.1",
+      clusterUid: "1b2c3d4e-uid",
       experiment: {
         hypothesis: "<b>One pod</b> can go",
         duration: 20,

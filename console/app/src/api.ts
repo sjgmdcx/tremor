@@ -85,6 +85,8 @@ export interface Snapshot {
 export interface Report {
   tremorVersion: string;
   runId?: string | null;
+  /** Records from before Tremor kept it have none. */
+  clusterUid?: string | null;
   fileHash?: string | null;
   blastRadiusEnforced?: boolean;
   experiment: {
