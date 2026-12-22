@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from tremor.engines.base import EngineError, Injection, RestoreResult, TargetSnapshot
-from tremor.schema import Experiment, PodDeleteFault
+from tremor.schema import Experiment, PodDeleteFault, is_network_fault
 
 #: Default per-request timeout for Kubernetes API calls, in seconds.
 DEFAULT_REQUEST_TIMEOUT = 10.0
@@ -74,21 +74,35 @@ class KubernetesEngine:
         load_config(context)
         return cls(core_v1=client.CoreV1Api())
 
-    def _list(self, experiment: Experiment) -> list[Any]:
-        br = experiment.blast_radius
+    def _list(self, namespace: str, label_selector: str) -> list[Any]:
         try:
             resp = self._api.list_namespaced_pod(
-                br.namespace, label_selector=br.label_selector, _request_timeout=self._timeout
+                namespace, label_selector=label_selector, _request_timeout=self._timeout
             )
         except Exception as exc:
-            raise EngineError(f"listing pods in {br.namespace!r} failed: {_describe(exc)}") from exc
+            raise EngineError(f"listing pods in {namespace!r} failed: {_describe(exc)}") from exc
         return sorted(resp.items, key=lambda p: p.metadata.name)
 
+    def running_pods(self, namespace: str, label_selector: str) -> list[Any]:
+        """Pods a fault can hit: running and not already being deleted."""
+        return [p for p in self._list(namespace, label_selector) if _is_eligible(p)]
+
+    def choose(self, experiment: Experiment, eligible: list[Any]) -> list[str]:
+        """Names of up to ``maxPods`` of the eligible pods, at random."""
+        br = experiment.blast_radius
+        if not eligible:
+            raise EngineError(
+                f"no running pods match {br.label_selector!r} in namespace {br.namespace!r}"
+            )
+        names = [p.metadata.name for p in eligible]
+        return sorted(self._rng.sample(names, k=min(br.max_pods, len(names))))
+
     def snapshot(self, experiment: Experiment) -> TargetSnapshot:
-        pods = self._list(experiment)
+        br = experiment.blast_radius
+        pods = self._list(br.namespace, br.label_selector)
         return TargetSnapshot(
-            namespace=experiment.blast_radius.namespace,
-            label_selector=experiment.blast_radius.label_selector,
+            namespace=br.namespace,
+            label_selector=br.label_selector,
             pods=[p.metadata.name for p in pods],
             ready=[p.metadata.name for p in pods if _is_ready(p) and _is_eligible(p)],
             taken_at=datetime.now(timezone.utc),
@@ -97,14 +111,11 @@ class KubernetesEngine:
     def inject(self, experiment: Experiment, *, dry_run: bool = False) -> Injection:
         fault = experiment.fault
         if not isinstance(fault, PodDeleteFault):
-            raise EngineError(f"the {self.name} pod engine cannot run fault {fault.type!r}")
+            hint = "; it needs --engine chaos-mesh" if is_network_fault(experiment) else ""
+            raise EngineError(f"the {self.name} pod engine cannot run fault {fault.type!r}{hint}")
         br = experiment.blast_radius
-        eligible = [p.metadata.name for p in self._list(experiment) if _is_eligible(p)]
-        if not eligible:
-            raise EngineError(
-                f"no running pods match {br.label_selector!r} in namespace {br.namespace!r}"
-            )
-        targets = sorted(self._rng.sample(eligible, k=min(br.max_pods, len(eligible))))
+        eligible = self.running_pods(br.namespace, br.label_selector)
+        targets = self.choose(experiment, eligible)
         started = datetime.now(timezone.utc)
         grace = fault.grace_period_seconds
         if not dry_run:
