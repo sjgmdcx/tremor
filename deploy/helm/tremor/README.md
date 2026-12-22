@@ -11,7 +11,7 @@ Installs Tremor's in-cluster runner into one namespace, with:
 
 Everything passes Pod Security `restricted`: non-root, no capabilities, no privilege escalation, `RuntimeDefault` seccomp and a read-only root filesystem. It needs Kubernetes 1.30 or later and is tested on kind with 1.35 and 1.37. It does not need SSH, host access or a privileged pod, so it suits Talos and other API-only clusters as well as EKS, GKE and AKS.
 
-The optional console pod is not part of this chart yet.
+`console.enabled` adds a pod that serves stored runs, findings and PDF reports, read-only. It has no sign-in, so it has no Service either: reach it with `kubectl port-forward`. See [The console](../../../docs/console.md).
 
 ## Install from a fork
 
@@ -51,6 +51,7 @@ Run `TREMOR_CONFIG=config/tremor.yaml uv run tremor manifests` as well, so `depl
 | --- | --- | --- | --- |
 | `tremor-runner` | Release namespace | Read Experiments and approvals, patch their status, create Jobs, read pods (Job results), Leases, ledger ConfigMaps | Delete or create pods, read Secrets, touch any other namespace |
 | `tremor-job` | Release namespace | Read Experiments and approvals, Leases, ledger ConfigMaps | Change Experiments or approvals, read Secrets |
+| `tremor-console`, if enabled | Nowhere | Read the report volume or bucket. It gets no token | Anything in the cluster |
 | `tremor-job` | Namespaces you list | What the fault type's ClusterRole allows | Anything in a namespace you did not list |
 
 Check it on a live cluster:
@@ -119,7 +120,7 @@ A run Job's report goes with its pod unless `reports` in the tool config names a
 
 ## Network policy
 
-Neither pod accepts any ingress. Both may reach DNS on port 53 and the Kubernetes API on ports 443 and 6443 (`networkPolicy.apiServer`). Run Jobs need more: the hosts their probes call, sinks, trackers, a reports bucket and chaosd. Add one rule per destination in `networkPolicy.job.extraEgress`. Nothing else is allowed by default, so a probe that times out after install usually means a missing rule.
+No pod accepts any ingress. The console may reach nothing, or DNS and port 443 if it reads a bucket. The runner and run Jobs may reach DNS on port 53 and the Kubernetes API on ports 443 and 6443 (`networkPolicy.apiServer`). Run Jobs need more: the hosts their probes call, sinks, trackers, a reports bucket and chaosd. Add one rule per destination in `networkPolicy.job.extraEgress`. Nothing else is allowed by default, so a probe that times out after install usually means a missing rule.
 
 Policies only work where the CNI enforces them. kind's default CNI, Calico, Cilium and the managed CNIs on EKS (with network policy enabled), GKE Dataplane V2 and AKS do.
 
