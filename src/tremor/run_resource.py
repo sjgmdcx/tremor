@@ -4,8 +4,9 @@ The runner creates one Job per approval and records its name on the approval
 before creating it. The Job checks everything again itself, because the runner
 is only a scheduler: the approval must still exist, name this experiment, name
 this Job, and match the Experiment's current spec hash. It must also be on the
-approvers list, the kill switch must be off, its blast radius must be free, and
-every configured report store must accept a write. Only then does it inject.
+approvers list, a change window must allow it now, the kill switch must be off, its
+blast radius must be free, and every configured report store must accept a write. Only
+then does it inject.
 
 The pod's disk goes with the pod, so after the run the full report is handed to the
 stores under ``reports`` in the tool config (see :mod:`tremor.handoff`).
@@ -23,6 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from tremor.changewindow import refuse_now
 from tremor.controller import JOB_DEADLINE_MARGIN_SECONDS, ClusterApi
 from tremor.handoff import (
     VOLUME_DIR,
@@ -36,6 +38,7 @@ from tremor.killswitch import ConfigMapSwitch, HaltFlag, KillSwitchError
 from tremor.kube import IN_CLUSTER
 from tremor.lease import LeaseApi, blast_radius_key, lease_name, release, try_acquire
 from tremor.resources import ExperimentApproval, ResourceError, spec_hash
+from tremor.runner import RunStatus
 from tremor.schema import Experiment, ExperimentLoadError, experiment_from_document
 from tremor.toolconfig import ToolConfig, ToolConfigError, load_tool_config
 
@@ -52,6 +55,17 @@ _ESSENTIAL_KEYS = frozenset({"verdict", "status", "runId", "reports"})
 
 class Refused(Exception):
     """The run must not start. The message says why."""
+
+    def __init__(self, message: str, refusal: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        #: Set when a change window refused the run; see tremor.changewindow.Refusal.
+        self.refusal = refusal
+
+    def outcome(self) -> dict[str, Any]:
+        body: dict[str, Any] = {"refused": str(self)}
+        if self.refusal is not None:
+            body["refusal"] = self.refusal
+        return body
 
 
 def build_cluster_api() -> tuple[ClusterApi, LeaseApi]:
@@ -207,6 +221,9 @@ def _load_checked(
         raise Refused(
             f"{approval.spec.approved_by!r} is not in approvals.approvers in the tool config"
         )
+    window = refuse_now(config.change_windows, exp)
+    if window is not None:
+        raise Refused(window.message, window.to_status())
     return exp_obj, exp, approval
 
 
@@ -229,7 +246,7 @@ def run(args: argparse.Namespace) -> int:
     try:
         _, exp, approval = _load_checked(cluster, args, config)
     except Refused as exc:
-        _write_termination(termination, {"refused": str(exc)})
+        _write_termination(termination, exc.outcome())
         return EXIT_REFUSED
 
     stores = build_stores(config, volume_dir=VOLUME_DIR)
@@ -282,6 +299,12 @@ def run(args: argparse.Namespace) -> int:
 
     if summary is None:
         _write_termination(termination, {"refused": "tremor refused to start the run"})
+        return EXIT_REFUSED
+    if summary["status"] == RunStatus.REFUSED.value:
+        # The window closed between the check above and this one.
+        _write_termination(
+            termination, {"refused": summary["error"], "refusal": summary["refusal"]}
+        )
         return EXIT_REFUSED
     # Before the hand-off, so the outcome stands even if the pod is killed during it.
     _write_termination(termination, summary)

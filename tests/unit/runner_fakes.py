@@ -10,6 +10,19 @@ from tremor.killswitch import HaltFlag, KillSwitchError
 from tremor.lease import LeaseConflictError
 
 
+def merge_patch(target: Any, patch: Any) -> Any:
+    """RFC 7386, as the API server applies it: None removes a key, objects merge."""
+    if not isinstance(patch, dict):
+        return copy.deepcopy(patch)
+    merged = copy.deepcopy(target) if isinstance(target, dict) else {}
+    for key, value in patch.items():
+        if value is None:
+            merged.pop(key, None)
+        else:
+            merged[key] = merge_patch(merged.get(key), value)
+    return merged
+
+
 class FakeLeases:
     def __init__(self, *, conflict_next: bool = False) -> None:
         self.objects: dict[str, dict[str, Any]] = {}
@@ -131,8 +144,10 @@ class FakeCluster:
 
     def patch_experiment_status(self, namespace: str, name: str, status: dict[str, Any]) -> None:
         self.status_writes.append(("experiment", name))
-        self.experiments[name]["status"] = copy.deepcopy(status)
+        obj = self.experiments[name]
+        obj["status"] = merge_patch(obj.get("status"), status)
 
     def patch_approval_status(self, namespace: str, name: str, status: dict[str, Any]) -> None:
         self.status_writes.append(("approval", name))
-        self.approvals[name]["status"] = copy.deepcopy(status)
+        obj = self.approvals[name]
+        obj["status"] = merge_patch(obj.get("status"), status)

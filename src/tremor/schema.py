@@ -29,6 +29,7 @@ from pydantic import (
 from pydantic.alias_generators import to_camel
 
 from tremor.resources import ResourceError, document_format, other_group_message, to_flat
+from tremor.schedule import Schedule
 from tremor.sensitivity import INTERNAL, level
 
 API_VERSION = "tremor/v1alpha1"
@@ -623,6 +624,8 @@ class Experiment(_Model):
     abort_conditions: list[AbortCondition] = Field(default_factory=list)
     restore: Restore = Field(default_factory=Restore)
     duration_seconds: int = Field(alias="duration")
+    #: Start it again on a cron schedule. Only the in-cluster runner acts on this.
+    schedule: Schedule | None = None
 
     @field_validator("duration_seconds", mode="before")
     @classmethod

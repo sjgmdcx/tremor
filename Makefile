@@ -79,9 +79,10 @@ nodes-demo-up:
 e2e-nodes: nodes-demo-up
 	TREMOR_KIND_NODES=1 uv run pytest -m kind_nodes -v
 
-# Runtime outage against a real containerd, through chaosd on a worker of the same
-# cluster. chaosd is built from the tag below, statically so it runs on the node.
-# Needs Docker, Go and openssl.
+# Runtime outage and host stress through a real chaosd on a worker of the same cluster.
+# chaosd is built from the tag below, statically so it runs on the node. The stressors
+# are the versions that tag bundles (hack/dependency-versions.sh there).
+# Needs curl, Docker, Go and openssl.
 CHAOSD_VERSION ?= v1.7.0
 CHAOSD_BIN ?= $(CURDIR)/.chaosd/chaosd
 
@@ -91,7 +92,23 @@ $(CHAOSD_BIN):
 	cd $(dir $(CHAOSD_BIN))src && CGO_ENABLED=1 GOTOOLCHAIN=auto go build -tags netgo,osusergo \
 		-ldflags '-s -w -linkmode external -extldflags -static' -o $(CHAOSD_BIN) ./cmd
 
-e2e-runtime: nodes-demo-up $(CHAOSD_BIN)
+STRESS_NG_VERSION ?= v0.14.02
+MEMSTRESS_VERSION ?= v0.4.0
+STRESS_NG_BIN := $(dir $(CHAOSD_BIN))stress-ng
+MEMSTRESS_BIN := $(dir $(CHAOSD_BIN))memStress
+
+$(STRESS_NG_BIN):
+	mkdir -p $(dir $@)
+	curl -fsSL --retry 3 -o $@ https://github.com/chaos-mesh/stress-ng/releases/download/$(STRESS_NG_VERSION)/stress-ng-$(shell uname -m)
+	chmod 755 $@
+
+$(MEMSTRESS_BIN):
+	mkdir -p $(dir $@)
+	curl -fsSL --retry 3 -o $@.tar.gz https://github.com/chaos-mesh/memStress/releases/download/$(MEMSTRESS_VERSION)/memStress_$(MEMSTRESS_VERSION)-$(shell uname -m)-linux-gnu.tar.gz
+	tar -xzf $@.tar.gz -C $(dir $@) memStress
+	chmod 755 $@
+
+e2e-runtime: nodes-demo-up $(CHAOSD_BIN) $(STRESS_NG_BIN) $(MEMSTRESS_BIN)
 	TREMOR_KIND_RUNTIME=1 TREMOR_CHAOSD_BIN=$(CHAOSD_BIN) uv run pytest -m kind_runtime -v
 
 kind-nodes-down:
