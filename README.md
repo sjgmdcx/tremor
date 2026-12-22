@@ -184,6 +184,8 @@ A Job's disk goes with its pod, so set `reports` in the [tool config](#tool-conf
 
 See the [runner guide](docs/runner.md) for the flow and its limits, and the [chart README](deploy/helm/tremor/README.md) for installing it and what each account can do.
 
+The runner can serve Prometheus metrics, and every run can write Kubernetes Events on its targets and send OpenTelemetry traces and logs. See [Telemetry](docs/telemetry.md).
+
 ## Fault ledger and recovery
 
 Restore on abort, Ctrl-C and SIGTERM happens inside the Tremor process. If that process dies outright, nothing inside it can undo the fault. In a cluster that is routine: a pod is evicted, killed for memory or lost with its node. The fault ledger keeps a record outside the process so another process can finish the job.
@@ -226,6 +228,7 @@ What it does not do yet:
 - `context`: the kubeconfig context passed with `--context`, or null for the current context. Node and control-plane faults record the current context's name. A run started by the in-cluster runner records `in-cluster`.
 - `expect`: the `--expect` value (`held` or `aborted`) the run was judged against.
 - `startedBy`: who or what started the run, from `--started-by` or `$TREMOR_STARTED_BY`. Null when neither is set. Tremor never fills it in from the operating system.
+- `abortCause`: what stopped a run early: `probe`, `kill-switch` or `interrupted`. Null if it was not stopped.
 - `runId`: names the run in the fault ledger and in markers Tremor leaves on what it changes, such as the `tremor/run-id` annotation on a cordoned node.
 - `ledger`: the fault ledger entry and its state. `closed` after a full restore, `open` if `tremor recover` has work left, `not-written` if the entry could not be written and so nothing was injected.
 
@@ -745,6 +748,10 @@ ledger:
 reports:                               # where in-cluster run Jobs hand the full report; one or both
   volume: {claim: tremor-reports, retentionDays: 90}
   bucket: {name: acme-chaos, region: eu-west-1}
+telemetry:                             # see docs/telemetry.md
+  metrics: {port: 9464}                # the runner's /metrics; off unless set
+  events: true                         # Kubernetes Events on targets; the default
+  otlp: {endpoint: "http://otel-collector.monitoring:4318"}   # off unless set
 ```
 
 Unknown keys and wildcards are rejected. Credentials never go in this file: each sink, tracker and reports bucket reads its credential from environment variables, so a `token:` key is an error. Tremor refuses a config file that other users can write to, because anyone who can edit it can widen the allowlist, unless it sits on a read-only mount such as a ConfigMap volume. Keep it outside any path an agent can write to.
