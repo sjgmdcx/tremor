@@ -10,6 +10,7 @@ import pytest
 
 from tremor import cli
 from tremor.findings import derive_findings, load_records
+from tremor.schema import load_experiment
 
 from .fakes import FakeClock, FakeEngine, FakeProber
 from .freezes import frozen_today, use_config
@@ -84,7 +85,7 @@ def test_refused_run_is_neither_a_finding_nor_an_execution(
     report = _report(out)
     assert report["approvedBy"] == "alice"
     assert report["lifecycleState"] == "review"
-    exp = cli.load_experiment(experiment_file)
+    exp = load_experiment(experiment_file)
     state = cli.lifecycle_of(str(experiment_file), exp, str(approvals), str(out))
     assert state.value == "review"
     records, _ = load_records(out)

@@ -32,6 +32,7 @@ from tremor.approval import (
     require_approval,
     write_approval,
 )
+from tremor.changewindow import Refusal, refuse_now
 from tremor.drafting import CommandDrafter, DraftError
 from tremor.engines.base import Engine, EngineError
 from tremor.findings import (
@@ -89,7 +90,14 @@ from tremor.readback import (
 )
 from tremor.report import write_report
 from tremor.resources import LEGACY_API_VERSION, api_version
-from tremor.runner import RunResult, RunStatus, Verdict, handle_sigterm, run_experiment
+from tremor.runner import (
+    RunResult,
+    RunStatus,
+    Verdict,
+    handle_sigterm,
+    refused_run,
+    run_experiment,
+)
 from tremor.schema import (
     ControlPlaneStopFault,
     Experiment,
@@ -764,6 +772,56 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return code
 
 
+def _started_by(args: argparse.Namespace) -> str | None:
+    return args.started_by or os.environ.get("TREMOR_STARTED_BY") or None
+
+
+def _record_refusal(
+    args: argparse.Namespace,
+    exp: Experiment,
+    refusal: Refusal,
+    *,
+    file_hash_value: str,
+    approved_by: str | None,
+    lifecycle: LifecycleState,
+) -> dict[str, object]:
+    """Write the report of a run the change windows refused, and say so.
+
+    Nothing is sent to sinks: no run took place.
+    """
+    result = refused_run(
+        exp,
+        refusal.message,
+        engine=args.engine,
+        context=args.context,
+        expect=args.expect,
+        started_by=_started_by(args),
+        file_hash=file_hash_value,
+        approved_by=approved_by,
+    )
+    result.lifecycle_state = lifecycle
+    json_path, md_path = write_report(result, args.report_dir)
+    summary: dict[str, object] = {
+        "experiment": exp.metadata.name,
+        "status": result.status.value,
+        "verdict": result.verdict.value,
+        "restoreOk": None,
+        "lifecycleState": lifecycle.value,
+        "runId": result.run_id,
+        "ledgerState": None,
+        "abortReason": None,
+        "error": result.error,
+        "refusal": refusal.to_status(),
+        "reportJson": str(json_path),
+        "reportMd": str(md_path),
+        "exitCode": EXIT_USAGE,
+    }
+    if args.json:
+        print(json.dumps(summary))
+    print(f"refused: {refusal.message}; nothing was run\n  report: {md_path}", file=sys.stderr)
+    return summary
+
+
 def execute_run(
     args: argparse.Namespace,
     exp: Experiment,
@@ -775,8 +833,19 @@ def execute_run(
 ) -> tuple[int, dict[str, object] | None]:
     """Run an experiment already loaded and approved; return the exit code and summary.
 
-    The summary is None when the run was refused before it started.
+    The summary is None when the run was refused before it started, except by a change
+    window: that refusal is written to a report, and its summary has status ``refused``.
     """
+    refusal = None if args.dry_run else refuse_now(tool_config.change_windows, exp)
+    if refusal is not None:
+        return EXIT_USAGE, _record_refusal(
+            args,
+            exp,
+            refusal,
+            file_hash_value=file_hash_value,
+            approved_by=approved_by,
+            lifecycle=lifecycle_before,
+        )
     secret = os.environ.get(SINK_SECRET_ENV)
     context: str | None = args.context
     node_config: ToolConfig | None = None
@@ -838,7 +907,7 @@ def execute_run(
             dry_run=args.dry_run,
             context=context,
             expect=args.expect,
-            started_by=args.started_by or os.environ.get("TREMOR_STARTED_BY") or None,
+            started_by=_started_by(args),
             file_hash=file_hash_value,
             approved_by=approved_by,
             checkpoint=checkpoint if control_plane else None,

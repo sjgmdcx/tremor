@@ -69,6 +69,8 @@ class RunStatus(str, Enum):
     ABORTED = "aborted"
     FAILED = "failed"
     NOT_STEADY = "not-steady"
+    #: Refused by the tool config's change windows before the cluster was touched.
+    REFUSED = "refused"
 
 
 class Verdict(str, Enum):
@@ -370,6 +372,39 @@ def _settle(
         return note.model_copy(
             update={"state": "open", "detail": f"could not update the ledger entry: {exc}"}
         )
+
+
+def refused_run(
+    experiment: Experiment,
+    reason: str,
+    *,
+    engine: str,
+    context: str | None = None,
+    expect: str = "held",
+    started_by: str | None = None,
+    file_hash: str | None = None,
+    approved_by: str | None = None,
+) -> RunResult:
+    """The record of a run that was asked for but not allowed to start."""
+    now = datetime.now(timezone.utc)
+    return RunResult(
+        tremor_version=__version__,
+        run_id=uuid.uuid4().hex[:12],
+        experiment=experiment,
+        engine=engine,
+        context=context,
+        expect=expect,
+        started_by=started_by,
+        file_hash=file_hash,
+        approved_by=approved_by,
+        status=RunStatus.REFUSED,
+        verdict=Verdict.INCONCLUSIVE,
+        dry_run=False,
+        started_at=now,
+        finished_at=now,
+        probe_results=[],
+        error=reason,
+    )
 
 
 def run_experiment(

@@ -12,8 +12,10 @@ each approval one step on:
 ``Completed`` / ``Failed`` / ``Refused``
     Final. An approval is spent once its Job has run, so a new run needs a new
     approval. ``Completed`` means the run finished and has a verdict, whatever the
-    verdict. ``Failed`` means the Job ended without a result, which usually means
-    its pod was killed; the runner then sweeps the fault ledger.
+    verdict. ``Refused`` includes an approval picked up outside the tool config's change
+    windows: it does not wait for the next one. ``Failed`` means the Job ended without a
+    result, which usually means its pod was killed; the runner then sweeps the fault
+    ledger.
 
 The runner is the only writer of status on both resources. It never injects a
 fault itself: each run happens in its own Job under a separate service account,
@@ -33,6 +35,7 @@ from typing import Any, Protocol
 from pydantic import ValidationError
 
 from tremor.apigroup import API_GROUP_ENV
+from tremor.changewindow import refuse_now
 from tremor.handoff import VOLUME_DIR
 from tremor.killswitch import HaltFlag
 from tremor.lease import LeaseApi, blast_radius_key, holder_of, lease_name
@@ -165,6 +168,17 @@ def _job_active(job: dict[str, Any]) -> bool:
 
 def _clean(status: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in status.items() if v is not None}
+
+
+def merge_patch(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
+    """The merge patch that turns ``old`` into ``new``: a key that went away becomes null."""
+    patch: dict[str, Any] = {k: None for k in old if k not in new}
+    for key, value in new.items():
+        before = old.get(key)
+        if isinstance(value, dict) and isinstance(before, dict):
+            value = merge_patch(before, value)
+        patch[key] = value
+    return patch
 
 
 def _created(obj: dict[str, Any]) -> str:
@@ -307,7 +321,12 @@ def _outcome(message: str | None) -> dict[str, Any]:
     except json.JSONDecodeError:
         body = None
     if isinstance(body, dict) and body.get("refused"):
-        return {"phase": "Refused", "message": str(body["refused"])[:1000]}
+        refusal = body.get("refusal")
+        return {
+            "phase": "Refused",
+            "message": str(body["refused"])[:1000],
+            "refusal": refusal if isinstance(refusal, dict) else None,
+        }
     if isinstance(body, dict) and body.get("verdict"):
         detail = body.get("error") or body.get("abortReason")
         reports, note = _reports(body)
@@ -476,6 +495,16 @@ class _Reconciler:
         parsed = self.experiments[exp_name]
         if parsed.experiment is None:
             return
+        refusal = refuse_now(self.ctx.config.change_windows, parsed.experiment, self.now)
+        if refusal is not None:
+            for apr in waiting:
+                self.desired[apr["metadata"]["name"]] = {
+                    "phase": "Refused",
+                    "finishedAt": _ts(self.now),
+                    "message": refusal.message[:1000],
+                    "refusal": refusal.to_status(),
+                }
+            return
         first, rest = waiting[0], waiting[1:]
         for apr in rest:
             self.desired[apr["metadata"]["name"]] = {
@@ -554,6 +583,17 @@ class _Reconciler:
                     "finishedAt": s.get("finishedAt"),
                 }
             )
+        refusals = [
+            {
+                "approval": a["metadata"]["name"],
+                "at": s.get("finishedAt"),
+                "message": s.get("message"),
+            }
+            for a, s in mine
+            if s.get("refusal")
+        ]
+        if refusals:
+            base["lastRefusal"] = max(refusals, key=lambda r: str(r["at"] or ""))
         if parsed.experiment is None:
             return {**base, "phase": "Invalid", "message": (parsed.error or "")[:2000]}
         phases = {s.get("phase") for _, s in mine}
@@ -573,7 +613,8 @@ class _Reconciler:
         status = _clean(status)
         if status == (apr.get("status") or {}):
             return
-        self.api.patch_approval_status(self.ctx.namespace, apr["metadata"]["name"], status)
+        patch = merge_patch(apr.get("status") or {}, status)
+        self.api.patch_approval_status(self.ctx.namespace, apr["metadata"]["name"], patch)
         apr["status"] = status
 
     def write_all(self) -> None:
@@ -586,10 +627,13 @@ class _Reconciler:
                     log.warning("cannot update status of approval %s: %s", name, exc)
         for exp_name, parsed in self.experiments.items():
             status = _clean(self._experiment_status(exp_name, parsed))
-            if status == (parsed.obj.get("status") or {}):
+            old = parsed.obj.get("status") or {}
+            if status == old:
                 continue
             try:
-                self.api.patch_experiment_status(self.ctx.namespace, exp_name, status)
+                self.api.patch_experiment_status(
+                    self.ctx.namespace, exp_name, merge_patch(old, status)
+                )
             except Exception as exc:
                 log.warning("cannot update status of experiment %s: %s", exp_name, exc)
 

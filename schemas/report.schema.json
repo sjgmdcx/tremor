@@ -812,7 +812,8 @@
         "completed",
         "aborted",
         "failed",
-        "not-steady"
+        "not-steady",
+        "refused"
       ],
       "title": "RunStatus",
       "type": "string"
