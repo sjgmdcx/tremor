@@ -9,6 +9,7 @@
 
 {{- define "tremor.runnerName" -}}{{ include "tremor.fullname" . }}-runner{{- end -}}
 {{- define "tremor.jobName" -}}{{ include "tremor.fullname" . }}-job{{- end -}}
+{{- define "tremor.consoleName" -}}{{ include "tremor.fullname" . }}-console{{- end -}}
 {{- define "tremor.configName" -}}{{ include "tremor.fullname" . }}-config{{- end -}}
 
 {{- define "tremor.labels" -}}
@@ -29,6 +30,11 @@ app.kubernetes.io/component: runner
 {{- define "tremor.jobSelector" -}}
 app.kubernetes.io/name: tremor
 app.kubernetes.io/component: run
+{{- end -}}
+
+{{- define "tremor.consoleSelector" -}}
+app.kubernetes.io/name: tremor
+app.kubernetes.io/component: console
 {{- end -}}
 
 {{/* The fork's tool config as a mapping, unvalidated (empty when none is given). */}}
@@ -173,4 +179,20 @@ that sets one of them to something else is refused rather than silently changed.
 {{- define "tremor.reportsClaim" -}}
 {{- $reports := default dict (include "tremor.toolConfig" . | fromYaml).reports -}}
 {{- default "" (default dict $reports.volume).claim -}}
+{{- end -}}
+
+{{/* Where the console reads reports: "volume" or "bucket", whichever the tool config has. */}}
+{{- define "tremor.consoleReadsFrom" -}}
+{{- $reports := default dict (include "tremor.toolConfig" . | fromYaml).reports -}}
+{{- $from := .Values.console.readFrom -}}
+{{- if not (or $reports.volume $reports.bucket) -}}
+{{- fail "console.enabled needs reports.volume or reports.bucket in config.toolConfig: without a store there is nothing to show" -}}
+{{- end -}}
+{{- if not $from -}}
+{{- $from = ternary "volume" "bucket" (not (empty $reports.volume)) -}}
+{{- end -}}
+{{- if empty (get $reports $from) -}}
+{{- fail (printf "console.readFrom is %s but config.toolConfig has no reports.%s" $from $from) -}}
+{{- end -}}
+{{- $from -}}
 {{- end -}}

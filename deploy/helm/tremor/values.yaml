@@ -36,6 +36,10 @@ serviceAccounts:
   # azure.workload.identity/client-id.
   job:
     annotations: {}
+  # The console uses this account to read the bucket, and for nothing else. Its cloud
+  # role needs to list the bucket and get objects, not to write.
+  console:
+    annotations: {}
 
 runner:
   replicas: 2
@@ -66,6 +70,31 @@ credentials:
   # environment: sink and tracker credentials. The runner does not get it, as it
   # sends nothing. See docs/fork-guide.md.
   existingSecret: ""
+
+# An optional pod that serves stored runs, findings and PDF reports, read-only. It needs
+# reports.volume or reports.bucket in the tool config. It has no sign-in yet, so it
+# listens on the pod's localhost only and has no Service. Open it with
+#   kubectl -n tremor-system port-forward deploy/tremor-console 8765
+# and browse http://localhost:8765. Whoever may port-forward to it may read every report.
+console:
+  enabled: false
+  # volume or bucket. Only needed when the tool config has both; then empty is volume.
+  readFrom: ""
+  credentials:
+    # A Secret you create with AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY that can read
+    # the bucket. Not needed with workload identity or a volume.
+    existingSecret: ""
+  resources:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
 
 # Each fault type is a separate ClusterRole, always rendered so a cluster owner can
 # read what it allows (kubectl describe clusterrole tremor-fault-<type>). None is
@@ -127,6 +156,10 @@ networkPolicy:
   # Run Jobs call the probe hosts, sinks, trackers and chaosd. Add one rule per
   # destination. The default allows none of them.
   job:
+    extraEgress: []
+  # DNS and HTTPS when the console reads a bucket, else nothing. Add a rule for a store
+  # on another port.
+  console:
     extraEgress: []
 
 podDisruptionBudget:
