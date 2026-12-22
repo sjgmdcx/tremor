@@ -714,9 +714,10 @@ def test_events_may_be_created_only_where_faults_are(tmp_path: Path) -> None:
     faults = {
         "podDelete": {"namespaces": ["shop"]},
         "podDeleteChaosMesh": {"namespaces": ["cart"]},
+        "network": {"namespaces": ["pay"]},
     }
     rbac = Rbac(render(tmp_path, {"faults": faults}))
-    for ns in ("shop", "cart"):
+    for ns in ("shop", "cart", "pay"):
         assert rbac.can(JOB, "create", "events", namespace=ns)
         assert not rbac.can(JOB, "patch", "events", namespace=ns)
         assert not rbac.can(RUNNER, "create", "events", namespace=ns)
