@@ -10,11 +10,11 @@ from typing import Any
 import pytest
 import yaml
 from pydantic import ValidationError
-from tremor.otlp import HEADERS_ENV
 
 from tremor import runner_loop
 from tremor.configcheck import check_config, render_text
 from tremor.metrics import RunnerMetrics
+from tremor.otlp import HEADERS_ENV
 from tremor.toolconfig import ToolConfig
 
 

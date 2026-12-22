@@ -79,12 +79,12 @@ ledger: {}
 # What Tremor tells the systems that watch the cluster. See docs/telemetry.md.
 telemetry:
   events: true                    # Kubernetes Events on the pods and nodes a run targets
-#   metrics:                      # the runner's Prometheus endpoint, /metrics
-#     port: 9464                  # who may scrape it is metrics.scrapeFrom in the Helm values
-#   otlp:                         # spans and logs for each run; OTLP over HTTP with JSON
-#     endpoint: http://otel-collector.monitoring:4318
-#     resourceAttributes:         # an API key goes in OTEL_EXPORTER_OTLP_HEADERS
-#       k8s.cluster.name: staging
+#  metrics:                      # the runner's Prometheus endpoint, /metrics
+#    port: 9464                  # who may scrape it is metrics.scrapeFrom in the Helm values
+#  otlp:                         # spans and logs for each run; OTLP over HTTP with JSON
+#    endpoint: http://otel-collector.monitoring:4318
+#    resourceAttributes:         # an API key goes in OTEL_EXPORTER_OTLP_HEADERS
+#      k8s.cluster.name: staging
 
 # Where the in-cluster runner's Jobs hand the full report, which otherwise goes with
 # the Job's pod. Set either or both. The report is not redacted, so keep both private.
