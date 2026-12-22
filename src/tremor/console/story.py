@@ -147,7 +147,7 @@ def _steady(record: dict[str, Any], phase: str, when: str) -> dict[str, Any] | N
     if not checks:
         return None
     passed = sum(c["ok"] for c in checks)
-    text = f"{passed} of {_plural(len(checks), 'probe')} passed {when}"
+    text = f"{passed} of {_plural(len(checks), 'check')} passed {when}"
     failed = [f"{c['name']}: {c['detail']}" for c in checks if not c["ok"]]
     return {
         "seconds": checks[0]["elapsedSeconds"],
@@ -205,7 +205,7 @@ def events(record: dict[str, Any]) -> list[dict[str, Any]]:
         )
     restore = record.get("restore")
     if restore:
-        word = "Restored" if restore["ok"] else "NOT restored"
+        word = "Restored" if restore["ok"] else "Not restored"
         found.append(
             {
                 "seconds": restored,
