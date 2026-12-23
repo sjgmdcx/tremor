@@ -102,11 +102,11 @@ Every fault ClusterRole is rendered whether or not it is used, so a cluster owne
 
 | Values key | ClusterRole | Bound by | Allows |
 | --- | --- | --- | --- |
-| `faults.podDelete.namespaces` | `tremor-fault-pod-delete` | RoleBinding per namespace | get, list, delete pods |
-| `faults.podDeleteChaosMesh.namespaces` | `tremor-fault-pod-delete-chaos-mesh` | RoleBinding per namespace | get, list pods; get, create, delete PodChaos |
-| `faults.scaleDown.namespaces` | `tremor-fault-scale-down` | RoleBinding per namespace | get, list pods; get Deployments and StatefulSets; get, patch their scale; list HorizontalPodAutoscalers |
-| `faults.rolloutRestart.namespaces` | `tremor-fault-rollout-restart` | RoleBinding per namespace | get, list pods; get, patch Deployments and StatefulSets. The restart guard limits the patch to the restart annotation, so keep `guardRails.enabled` on |
-| `faults.network.namespaces` | `tremor-fault-network` | RoleBinding per namespace | get, list pods; get, create, delete NetworkChaos. Covers latency, loss, partition and bandwidth |
+| `faults.podDelete.namespaces` | `tremor-fault-pod-delete` | RoleBinding per namespace | get, list, delete pods; create events |
+| `faults.podDeleteChaosMesh.namespaces` | `tremor-fault-pod-delete-chaos-mesh` | RoleBinding per namespace | get, list pods; get, create, delete PodChaos; create events |
+| `faults.scaleDown.namespaces` | `tremor-fault-scale-down` | RoleBinding per namespace | get, list pods; get Deployments and StatefulSets; get, patch their scale; list HorizontalPodAutoscalers; create events |
+| `faults.rolloutRestart.namespaces` | `tremor-fault-rollout-restart` | RoleBinding per namespace | get, list pods; get, patch Deployments and StatefulSets; create events. The restart guard limits the patch to the restart annotation, so keep `guardRails.enabled` on |
+| `faults.network.namespaces` | `tremor-fault-network` | RoleBinding per namespace | get, list pods; get, create, delete NetworkChaos; create events. Covers latency, loss, partition and bandwidth |
 | `faults.nodeCordon.enabled` | `tremor-fault-node-cordon` | ClusterRoleBinding | get, list, patch nodes; get, list pods |
 | `faults.nodeDrain.enabled` | `tremor-fault-node-drain` | ClusterRoleBinding | node-cordon plus create pod evictions |
 | `faults.nodeStop.enabled` | `tremor-fault-node-stop` | ClusterRoleBinding | get, list nodes and pods. The stop itself uses cloud credentials |
@@ -117,15 +117,21 @@ Every fault ClusterRole is rendered whether or not it is used, so a cluster owne
 
 `tremor recover` runs inside the runner, so some faults give the runner an undo right as well: `tremor-recover-chaos-mesh` (delete PodChaos, in the Chaos Mesh namespaces), `tremor-recover-network` (delete NetworkChaos, in the network fault namespaces), `tremor-recover-scale-down` (get and patch scale) and `tremor-recover-rollout-restart` (get and patch workloads), each in that fault's namespaces, and `tremor-recover-nodes` (get and patch nodes, to uncordon, when node-cordon or node-drain is on).
 
+Any node fault also gives the Job account `create` on events in the `default` namespace, through the Role `tremor-node-events`: that is where Events on nodes go. `telemetry.events: false` in the tool config removes every right to create events.
+
 Node faults also need `allowedContexts: [in-cluster]` in the tool config, or an entry with the cluster's UID (see [Naming a cluster by its UID](../../../README.md#naming-a-cluster-by-its-uid)). For `node-stop`, give the Job account workload identity through `serviceAccounts.job.annotations` (EKS IRSA or Pod Identity, GKE Workload Identity, AKS Workload Identity). Recovering a stopped VM runs in the runner, so it needs the same identity on `serviceAccounts.runner.annotations`. `host-stress` and `runtime-outage` need chaosd on the nodes, which Talos does not allow.
 
 ## Reports
 
 A run Job's report goes with its pod unless `reports` in the tool config names a volume, a bucket or both. The chart passes that section through and does not create the PersistentVolumeClaim. See [Reports](../../../docs/runner.md#reports) for the claim, the bucket permissions and retention.
 
+## Metrics
+
+`telemetry.metrics` in the tool config makes the runner serve Prometheus metrics. `metrics.scrapeFrom` names the NetworkPolicy peers that may reach them, nobody by default, and `metrics.podMonitor.enabled` adds a PodMonitor for the Prometheus Operator. See [Telemetry](../../../docs/telemetry.md).
+
 ## Network policy
 
-Neither pod accepts any ingress. Both may reach DNS on port 53 and the Kubernetes API on ports 443 and 6443 (`networkPolicy.apiServer`). Run Jobs need more: the hosts their probes call, sinks, trackers, a reports bucket and chaosd. Add one rule per destination in `networkPolicy.job.extraEgress`. Nothing else is allowed by default, so a probe that times out after install usually means a missing rule.
+Neither pod accepts any ingress, except the runner's metrics port from the peers in `metrics.scrapeFrom`. Both may reach DNS on port 53 and the Kubernetes API on ports 443 and 6443 (`networkPolicy.apiServer`). Run Jobs need more: the hosts their probes call, sinks, trackers, a reports bucket, an OpenTelemetry collector and chaosd. Add one rule per destination in `networkPolicy.job.extraEgress`. Nothing else is allowed by default, so a probe that times out after install usually means a missing rule.
 
 Policies only work where the CNI enforces them. kind's default CNI, Calico, Cilium and the managed CNIs on EKS (with network policy enabled), GKE Dataplane V2 and AKS do.
 

@@ -13,7 +13,7 @@ import yaml
 from tremor import crds
 from tremor.project import DEFAULT_OWNER
 from tremor.resources import api_group
-from tremor.toolconfig import ToolConfig
+from tremor.toolconfig import MetricsSettings, ToolConfig
 
 from .helm_chart import (
     CHART,
@@ -711,6 +711,99 @@ def test_bad_owner_or_group_is_refused(tmp_path: Path) -> None:
         {"apiGroup": "tremor.kubernetes.io"},
     ):
         assert render_raw({**base_values(), **values}, tmp_path).returncode != 0, values
+
+
+# Telemetry
+
+
+def _telemetry(**sections: Any) -> dict[str, Any]:
+    return {"config": {"toolConfig": yaml.safe_dump({"telemetry": sections})}}
+
+
+def _runner_container(docs: list[dict[str, Any]]) -> dict[str, Any]:
+    deployment = named(docs, "Deployment", "tremor-runner")
+    (container,) = deployment["spec"]["template"]["spec"]["containers"]
+    return dict(container)
+
+
+def test_metrics_are_off_by_default(tmp_path: Path) -> None:
+    docs = render(tmp_path)
+    assert "ports" not in _runner_container(docs)
+    assert named(docs, "NetworkPolicy", "tremor-runner")["spec"].get("ingress", []) == []
+    assert of_kind(docs, "PodMonitor") == []
+
+
+def test_metrics_open_only_their_port_to_named_scrapers(tmp_path: Path) -> None:
+    peer = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "monitoring"}}}
+    values = {**_telemetry(metrics={"port": 9500}), "metrics": {"scrapeFrom": [peer]}}
+    docs = render(tmp_path, values)
+    assert _runner_container(docs)["ports"] == [
+        {"name": "metrics", "containerPort": 9500, "protocol": "TCP"}
+    ]
+    policy = named(docs, "NetworkPolicy", "tremor-runner")
+    assert policy["spec"]["ingress"] == [
+        {"from": [peer], "ports": [{"port": 9500, "protocol": "TCP"}]}
+    ]
+    assert named(docs, "NetworkPolicy", "tremor-job")["spec"].get("ingress", []) == []
+
+
+def test_metrics_without_a_scraper_stay_closed(tmp_path: Path) -> None:
+    docs = render(tmp_path, _telemetry(metrics={}))
+    assert _runner_container(docs)["ports"][0]["containerPort"] == MetricsSettings().port
+    assert named(docs, "NetworkPolicy", "tremor-runner")["spec"].get("ingress", []) == []
+
+
+def test_a_pod_monitor_scrapes_every_replica(tmp_path: Path) -> None:
+    monitor = {"enabled": True, "labels": {"release": "prometheus"}, "interval": "30s"}
+    values = {**_telemetry(metrics={}), "metrics": {"podMonitor": monitor}}
+    (found,) = of_kind(render(tmp_path, values), "PodMonitor")
+    assert found["metadata"]["labels"]["release"] == "prometheus"
+    assert found["spec"]["selector"]["matchLabels"]["app.kubernetes.io/component"] == "runner"
+    assert found["spec"]["podMetricsEndpoints"] == [
+        {"port": "metrics", "path": "/metrics", "interval": "30s"}
+    ]
+
+
+def test_a_pod_monitor_needs_metrics_in_the_tool_config(tmp_path: Path) -> None:
+    values = {**base_values(), "metrics": {"podMonitor": {"enabled": True}}}
+    result = render_raw(values, tmp_path)
+    assert result.returncode != 0
+    assert "telemetry.metrics" in result.stderr
+
+
+def test_events_may_be_created_only_where_faults_are(tmp_path: Path) -> None:
+    faults = {
+        "podDelete": {"namespaces": ["shop"]},
+        "podDeleteChaosMesh": {"namespaces": ["cart"]},
+        "network": {"namespaces": ["pay"]},
+        "scaleDown": {"namespaces": ["api"]},
+        "rolloutRestart": {"namespaces": ["web"]},
+    }
+    # A new namespaced fault belongs in this test.
+    defaults = yaml.safe_load((CHART / "values.yaml").read_text(encoding="utf-8"))["faults"]
+    assert set(faults) == {name for name, fault in defaults.items() if "namespaces" in fault}
+    rbac = Rbac(render(tmp_path, {"faults": faults}))
+    for ns in ("shop", "cart", "pay", "api", "web"):
+        assert rbac.can(JOB, "create", "events", namespace=ns)
+        assert not rbac.can(JOB, "patch", "events", namespace=ns)
+        assert not rbac.can(RUNNER, "create", "events", namespace=ns)
+    assert not rbac.can(JOB, "create", "events", namespace="default")
+
+
+@pytest.mark.parametrize(
+    "fault", ["nodeCordon", "nodeDrain", "nodeStop", "hostStress", "runtimeOutage"]
+)
+def test_node_events_are_granted_in_the_default_namespace_alone(tmp_path: Path, fault: str) -> None:
+    rbac = Rbac(render(tmp_path, {"faults": {fault: {"enabled": True}}}))
+    assert rbac.can(JOB, "create", "events", namespace="default")
+    assert not rbac.can(JOB, "create", "events", namespace="shop")
+
+
+def test_events_turned_off_are_not_granted(tmp_path: Path) -> None:
+    faults = {"podDelete": {"namespaces": ["shop"]}, "nodeDrain": {"enabled": True}}
+    rbac = Rbac(render(tmp_path, {**_telemetry(events=False), "faults": faults}))
+    assert not rbac.can(JOB, "create", "events", namespace="shop")
+    assert not rbac.can(JOB, "create", "events", namespace="default")
 
 
 def test_change_windows_survive_the_chart(tmp_path: Path) -> None:
