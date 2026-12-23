@@ -127,6 +127,9 @@ def test_a_finished_job_is_believed_before_the_runner_records_it() -> None:
     store = _store(_running())
     store.live[NAME] = _live("held", ago=40)
     assert _verdict(store) == (200, "held")
+    # Not for ever, if no runner comes to record it.
+    store.live[NAME] = _live("held", ago=3601)
+    assert _verdict(store) == (503, "none")
 
 
 def test_an_earlier_runs_record_does_not_count_for_this_one() -> None:

@@ -15,7 +15,6 @@ image to what it needs.
 
 from __future__ import annotations
 
-import socket
 import threading
 from collections.abc import Iterable
 from datetime import datetime
@@ -30,6 +29,7 @@ from tremor.ledger import (
     StoredEntry,
     is_orphaned,
 )
+from tremor.listen import serve_background
 from tremor.runner import AbortCause, Verdict
 
 CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
@@ -207,20 +207,6 @@ class RunnerMetrics:
         return "\n".join(lines) + "\n"
 
 
-class _Server(ThreadingHTTPServer):
-    daemon_threads = True
-
-
-class _DualStackServer(_Server):
-    """Listens on IPv4 and IPv6, so it is reachable whichever the cluster uses."""
-
-    address_family = socket.AF_INET6
-
-    def server_bind(self) -> None:
-        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
-        super().server_bind()
-
-
 def serve_metrics(metrics: RunnerMetrics, port: int, *, bind: str = "") -> ThreadingHTTPServer:
     """Serve ``GET /metrics`` on a background thread, on every address unless ``bind``."""
 
@@ -244,7 +230,4 @@ def serve_metrics(metrics: RunnerMetrics, port: int, *, bind: str = "") -> Threa
         def log_message(self, format: str, *args: object) -> None:
             """A scrape every few seconds would drown the runner's own log."""
 
-    dual = not bind and socket.has_dualstack_ipv6()
-    server = (_DualStackServer if dual else _Server)((bind, port), Handler)
-    threading.Thread(target=server.serve_forever, name="tremor-metrics", daemon=True).start()
-    return server
+    return serve_background(Handler, port, name="tremor-metrics", bind=bind)
