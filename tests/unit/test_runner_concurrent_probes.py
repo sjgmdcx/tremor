@@ -13,13 +13,16 @@ import yaml
 from tremor.killswitch import HaltFlag
 from tremor.probes import ProbeOutcome
 from tremor.runner import (
+    CONTROLLER_LAG_SECONDS,
     MAX_CONCURRENT_PROBES,
     ProbeResult,
     RunResult,
     RunStatus,
+    Verdict,
     run_experiment,
 )
 from tremor.schema import Experiment, Probe, parse_experiment
+from tremor.symptoms import Symptom
 
 from .fakes import FakeClock, FakeEngine
 
@@ -200,3 +203,61 @@ def test_a_process_out_of_threads_still_probes(
     result = _run(_experiment(valid_yaml, ["a", "b"]), ScriptedProber(FakeEngine()))
     assert result.status is RunStatus.COMPLETED
     assert [r.name for r in result.probe_results] == ["a", "b"] * 3
+
+
+def _replica_probe(valid_yaml: str, check: str = "available-replicas") -> Experiment:
+    data = yaml.safe_load(valid_yaml)
+    what = (
+        {"workload": {"kind": "Deployment", "name": "demo"}, "comparator": ">=", "threshold": 3}
+        if check == "available-replicas"
+        else {"comparator": "<=", "threshold": 0}
+    )
+    data["steadyState"] = {
+        "probes": [{"name": "k", "type": "kubernetes", "check": check, **what}],
+    }
+    data["abortConditions"] = []
+    return parse_experiment(yaml.safe_dump(data))
+
+
+@dataclass
+class LateController:
+    """Fails with a threshold breach for the first ``late`` checks after the restore."""
+
+    engine: FakeEngine
+    late: int
+    checks: int = 0
+
+    def evaluate(self, probe: Probe) -> ProbeOutcome:
+        if "restore" not in self.engine.calls:
+            return PASS
+        self.checks += 1
+        if self.checks > self.late:
+            return PASS
+        return ProbeOutcome(ok=False, detail="late", symptom=Symptom.KUBERNETES_THRESHOLD)
+
+
+@pytest.mark.parametrize(("late", "held"), [(3, True), (10_000, False)])
+def test_the_final_check_gives_controllers_a_moment(valid_yaml: str, late: int, held: bool) -> None:
+    """The pods are ready before the Deployment's status says so."""
+    prober = LateController(FakeEngine(), late)
+    clock = FakeClock()
+    result = run_experiment(
+        _replica_probe(valid_yaml), prober.engine, prober=prober, sleep=clock.sleep, clock=clock
+    )
+    assert (result.verdict is Verdict.HELD) is held
+    assert [r.phase for r in result.probe_results].count("after") == 1
+    assert clock.now <= 30 + CONTROLLER_LAG_SECONDS + 1
+
+
+def test_a_restart_count_cannot_recover_so_it_is_not_checked_again(valid_yaml: str) -> None:
+    prober = LateController(FakeEngine(), late=1)
+    clock = FakeClock()
+    result = run_experiment(
+        _replica_probe(valid_yaml, "restart-count"),
+        prober.engine,
+        prober=prober,
+        sleep=clock.sleep,
+        clock=clock,
+    )
+    assert result.verdict is Verdict.REFUTED
+    assert prober.checks == 1
