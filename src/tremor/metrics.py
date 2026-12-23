@@ -35,7 +35,7 @@ from tremor.runner import AbortCause, Verdict
 CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 #: Seconds. The top bucket is the longest restore timeout a run usually has.
 RESTORE_BUCKETS = (1, 2, 5, 10, 20, 30, 60, 120, 300, 600)
-_RESULTS = ("completed", "failed", "refused")
+_RESULTS = ("completed", "failed", "refused", "missed")
 _VERDICTS = tuple(v.value for v in Verdict)
 _CAUSES: tuple[str, ...] = get_args(AbortCause)
 
@@ -45,7 +45,8 @@ _Labels = tuple[tuple[str, str], ...]
 _FAMILIES: dict[str, tuple[Literal["counter", "gauge", "histogram"], str]] = {
     "tremor_runs_total": (
         "counter",
-        "Approved runs that ended: completed with a verdict, failed without one, or refused.",
+        "Approved runs that ended: completed with a verdict, failed without one, "
+        "refused, or missed their scheduled time.",
     ),
     "tremor_verdicts_total": ("counter", "Completed runs by verdict."),
     "tremor_aborts_total": ("counter", "Runs stopped early, by what stopped them."),

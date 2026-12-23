@@ -148,7 +148,7 @@ class FinishedRun:
 
     #: Empty when the approval names no valid Experiment here.
     experiment: str
-    #: Completed, Failed or Refused.
+    #: Completed, Failed or Refused, or Missed for a scheduled time that passed.
     phase: str
     fault: str = ""
     verdict: str | None = None
@@ -227,6 +227,23 @@ def _after_scheduled_run(status: dict[str, Any]) -> dict[str, Any]:
             "runs": runs,
         }
     return {**_carried(status), "runs": runs}
+
+
+def _newly_ended(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, Any]]:
+    """The runs a change of an approval's status says are over, oldest first.
+
+    A standing approval lists each of its runs, and its own phase is not one. Any other
+    approval is one run.
+    """
+    known = old.get("runs") or []
+    runs = [r for r in new.get("runs") or [] if r not in known]
+    if runs:
+        return runs[::-1]
+    phase = new.get("phase")
+    if phase not in TERMINAL_PHASES or old.get("phase") in TERMINAL_PHASES:
+        return []
+    # Completed without a Job is a schedule that reached its last day.
+    return [] if phase == "Completed" and not new.get("job") else [new]
 
 
 def job_name_for(experiment: str, approval_uid: str) -> str:
@@ -853,9 +870,8 @@ class _Reconciler:
             return
         patch = merge_patch(apr.get("status") or {}, status)
         self.api.patch_approval_status(self.ctx.namespace, apr["metadata"]["name"], patch)
-        ended = status.get("phase") in TERMINAL_PHASES
-        if ended and (apr.get("status") or {}).get("phase") not in TERMINAL_PHASES:
-            self.result.finished.append(self._finished(apr, status))
+        for run in _newly_ended(apr.get("status") or {}, status):
+            self.result.finished.append(self._finished(apr, run))
         apr["status"] = status
 
     def _finished(self, apr: dict[str, Any], status: dict[str, Any]) -> FinishedRun:

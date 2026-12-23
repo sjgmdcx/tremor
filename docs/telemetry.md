@@ -21,7 +21,7 @@ A run Job is gone before Prometheus would scrape it, so the runner counts for it
 
 | Metric | Type | Labels | Counts |
 | --- | --- | --- | --- |
-| `tremor_runs_total` | counter | `experiment`, `result` | Approved runs that ended: `completed` with a verdict, `failed` without one, or `refused` |
+| `tremor_runs_total` | counter | `experiment`, `result` | Approved runs that ended: `completed` with a verdict, `failed` without one, `refused`, or `missed` their [scheduled](runner.md#schedules) time |
 | `tremor_verdicts_total` | counter | `experiment`, `verdict` | Completed runs: `held`, `refuted`, `inconclusive` |
 | `tremor_aborts_total` | counter | `experiment`, `cause` | Runs stopped early by a `probe`, the `kill-switch`, or `interrupted` by SIGTERM |
 | `tremor_restore_duration_seconds` | histogram | `fault` | How long successful restores took |
