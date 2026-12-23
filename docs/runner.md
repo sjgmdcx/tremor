@@ -148,4 +148,4 @@ ExperimentApproval: `phase` (Pending, Stale, Scheduled, Waiting, Starting, Runni
 - The cluster is reached through the service account. Whether node faults on managed node groups are allowed is still an open decision.
 - Schedules and change windows are tested against a fake API server with a moved clock. No CI job waits for a scheduled time on a real cluster.
 - CI hands a report to a volume on kind. The bucket path is tested against a fake, with Amazon's published signing example, and has not been run against Amazon S3.
-- CI runs the real image in kind for pod-delete only. Chaos Mesh and node faults from the runner are covered by the chart's rendering tests, not by a kind run.
+- CI runs the real image in kind for pod-delete, scale-down and rollout-restart only. Chaos Mesh and node faults from the runner are covered by the chart's rendering tests, not by a kind run.
