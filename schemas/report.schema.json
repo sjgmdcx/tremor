@@ -1174,6 +1174,17 @@
           "title": "Threshold",
           "type": "number"
         },
+        "range": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PrometheusRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "timeoutSeconds": {
           "default": 5.0,
           "exclusiveMinimum": 0,
@@ -1198,6 +1209,35 @@
         "threshold"
       ],
       "title": "PrometheusProbe",
+      "type": "object"
+    },
+    "PrometheusRange": {
+      "additionalProperties": false,
+      "description": "Judge a query over the last ``window`` instead of at one moment.",
+      "properties": {
+        "window": {
+          "title": "Window",
+          "type": "integer"
+        },
+        "step": {
+          "default": 15,
+          "title": "Step",
+          "type": "integer"
+        },
+        "reduce": {
+          "default": "worst",
+          "enum": [
+            "worst",
+            "average"
+          ],
+          "title": "Reduce",
+          "type": "string"
+        }
+      },
+      "required": [
+        "window"
+      ],
+      "title": "PrometheusRange",
       "type": "object"
     },
     "Proof": {

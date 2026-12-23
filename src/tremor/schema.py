@@ -100,6 +100,38 @@ class HttpProbe(_Model):
     tolerated_failures: int = Field(default=0, ge=0, le=1000)
 
 
+#: Most samples one range query may ask for.
+MAX_RANGE_SAMPLES = 1000
+
+
+class PrometheusRange(_Model):
+    """Judge a query over the last ``window`` instead of at one moment."""
+
+    window_seconds: int = Field(alias="window")
+    #: Time between samples.
+    step_seconds: int = Field(alias="step", default=15)
+    #: ``worst`` passes only if every sample does. ``average`` compares their mean.
+    reduce: Literal["worst", "average"] = "worst"
+
+    @field_validator("window_seconds", "step_seconds", mode="before")
+    @classmethod
+    def _parse(cls, value: object) -> int:
+        return parse_duration(value)
+
+    @model_validator(mode="after")
+    def _sane_step(self) -> PrometheusRange:
+        if self.step_seconds > self.window_seconds:
+            raise ValueError("range step must not be longer than window")
+        if self.samples > MAX_RANGE_SAMPLES:
+            raise ValueError(f"range may ask for at most {MAX_RANGE_SAMPLES} samples; raise step")
+        return self
+
+    @property
+    def samples(self) -> int:
+        """How many samples a window without gaps holds. Both ends count."""
+        return self.window_seconds // self.step_seconds + 1
+
+
 class PrometheusProbe(_Model):
     type: Literal["prometheus"]
     name: DnsLabel
@@ -107,6 +139,8 @@ class PrometheusProbe(_Model):
     query: NonBlank = level(INTERNAL)
     comparator: Comparator
     threshold: float
+    #: Unset means an instant query.
+    range: PrometheusRange | None = None
     timeout_seconds: float = Field(default=5.0, gt=0, le=60)
     #: Failures allowed while the fault is active before the run is refuted.
     tolerated_failures: int = Field(default=0, ge=0, le=1000)
