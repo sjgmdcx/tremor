@@ -5,13 +5,23 @@ import Dialog from "@mui/material/Dialog";
 import DialogActions from "@mui/material/DialogActions";
 import DialogContent from "@mui/material/DialogContent";
 import DialogTitle from "@mui/material/DialogTitle";
-import Paper from "@mui/material/Paper";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
 import { useState } from "react";
 import { type ApprovalItem, type ApprovalList, approve } from "./api";
-import { Empty, Page, Problem, RefreshButton } from "./parts";
-import { MONO } from "./theme";
+import {
+  Chip,
+  Chips,
+  Code,
+  Empty,
+  Page,
+  Problem,
+  RefreshButton,
+  Section,
+  Small,
+  type Tone,
+  Verbatim,
+} from "./parts";
 import { useLoad } from "./useLoad";
 import { useMe } from "./useMe";
 
@@ -38,7 +48,7 @@ export function Approvals() {
         <Empty title="No experiments">There are no Experiments in {list.namespace}.</Empty>
       )}
       {list?.experiments.map((item) => (
-        <Card key={item.name} item={item} review={() => setOpen(item)} />
+        <Item key={item.name} item={item} review={() => setOpen(item)} />
       ))}
       {open && (
         <Review
@@ -54,64 +64,41 @@ export function Approvals() {
   );
 }
 
-function describe(item: ApprovalItem): { text: string; tone: string } {
-  const signed = `Signed by ${item.signedBy.join(" and ")}.`;
-  switch (item.state) {
-    case "approved":
-      return { text: `${signed} ${item.phase ?? "Waiting for the runner"}`, tone: "held" };
-    case "needs-second":
-      return { text: `${signed} Needs a second approver`, tone: "fault" };
-    case "invalid":
-      return { text: "Not a valid experiment", tone: "refuted" };
-    default:
-      return { text: "Not approved", tone: "neutral" };
-  }
-}
+const STATES: Record<ApprovalItem["state"], { text: string; tone: Tone }> = {
+  approved: { text: "Approved", tone: "held" },
+  "needs-second": { text: "Needs a second approver", tone: "fault" },
+  unapproved: { text: "Not approved", tone: "neutral" },
+  invalid: { text: "Not a valid experiment", tone: "refuted" },
+};
 
-function Card({ item, review }: { item: ApprovalItem; review: () => void }) {
-  const { text, tone } = describe(item);
+function Item({ item, review }: { item: ApprovalItem; review: () => void }) {
+  const { text, tone } = STATES[item.state];
+  const why = item.problem ?? item.message;
   return (
-    <Paper
-      component="section"
-      sx={{ p: { xs: 2, md: 3 }, display: "flex", flexWrap: "wrap", gap: 2, alignItems: "center" }}
-    >
-      <Box sx={{ flex: "1 1 320px", minWidth: 0 }}>
-        <Typography variant="h2">{item.name}</Typography>
-        <Typography sx={{ mt: 0.5 }}>{item.hypothesis}</Typography>
-        <Typography variant="body2" color="textSecondary" sx={{ mt: 0.5 }}>
-          {item.faultType} in {item.target}
+    <Section title={item.name}>
+      <Chips>
+        <Chip tone={tone}>{text}</Chip>
+        {item.state === "approved" && <Chip>{item.phase ?? "Waiting for the runner"}</Chip>}
+        {item.signedBy.length > 0 && <Small>Signed by {item.signedBy.join(" and ")}</Small>}
+      </Chips>
+      {item.hypothesis && <Typography>{item.hypothesis}</Typography>}
+      {item.faultType && (
+        <Small>
+          {item.faultType} in <Code>{item.target}</Code>
           {item.schedule && `, on the schedule ${item.schedule}`}
-        </Typography>
-        <Box
-          component="span"
-          sx={{
-            display: "inline-block",
-            mt: 1.25,
-            px: 1.25,
-            py: 0.25,
-            borderRadius: 1,
-            fontSize: 13,
-            fontWeight: 600,
-            bgcolor: `var(--${tone}-bg)`,
-            color: `var(--${tone})`,
-          }}
+        </Small>
+      )}
+      {why && <Small>{why}</Small>}
+      <Box>
+        <Button
+          variant={item.canApprove ? "contained" : "outlined"}
+          onClick={review}
+          aria-label={`Review ${item.name}`}
         >
-          {text}
-        </Box>
-        {(item.problem ?? item.message) && (
-          <Typography variant="body2" color="textSecondary" sx={{ mt: 1 }}>
-            {item.problem ?? item.message}
-          </Typography>
-        )}
+          Review
+        </Button>
       </Box>
-      <Button
-        variant={item.canApprove ? "contained" : "outlined"}
-        onClick={review}
-        aria-label={`Review ${item.name}`}
-      >
-        Review
-      </Button>
-    </Paper>
+    </Section>
   );
 }
 
@@ -139,38 +126,25 @@ function Review({ item, close, done }: {
 
   return (
     <Dialog open onClose={busy ? undefined : close} fullWidth maxWidth="md" aria-labelledby="review">
-      <DialogTitle id="review">{item.name}</DialogTitle>
+      <DialogTitle id="review" variant="h2" sx={{ pt: 3 }}>{item.name}</DialogTitle>
       <DialogContent>
         {item.canApprove && item.schedule && (
           <Alert severity="warning" sx={{ mb: 2 }}>
             One approval covers every run on the schedule {item.schedule}.
           </Alert>
         )}
-        <Box
-          component="pre"
-          tabIndex={0}
-          aria-label="The experiment"
-          sx={{
-            m: 0,
-            p: 2,
-            maxHeight: "50vh",
-            overflow: "auto",
-            borderRadius: 1,
-            bgcolor: "background.default",
-            fontFamily: MONO,
-            fontSize: 13,
-            whiteSpace: "pre-wrap",
-          }}
-        >
-          {item.yaml}
+        {/* Wrapped and in full, so nothing being approved is out of sight. */}
+        <Box sx={{ "& pre": { whiteSpace: "pre-wrap" } }}>
+          <Verbatim label="The experiment" whole>
+            {item.yaml}
+          </Verbatim>
         </Box>
         {item.specHash && (
-          <Typography variant="body2" color="textSecondary" sx={{ mt: 1.5 }}>
-            Version{" "}
-            <Box component="code" sx={{ fontFamily: MONO }}>
-              {item.specHash}
-            </Box>
-          </Typography>
+          <Box sx={{ mt: 1.5 }}>
+            <Small>
+              Version <Code>{item.specHash}</Code>
+            </Small>
+          </Box>
         )}
         {item.canApprove && first && (
           <TextField
@@ -188,7 +162,7 @@ function Review({ item, close, done }: {
           </Alert>
         )}
       </DialogContent>
-      <DialogActions sx={{ p: 2 }}>
+      <DialogActions sx={{ px: 3, pb: 3 }}>
         <Button onClick={close} disabled={busy}>
           Close
         </Button>

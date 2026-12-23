@@ -62,7 +62,7 @@ it("goes back to the page someone signed in from", async () => {
   serve({ me: alice, runs: runList([]) });
   open("");
   expect(await screen.findByRole("heading", { level: 1, name: "Settings" })).toBeTruthy();
-  expect(screen.getByText(/alice@example.com/)).toBeTruthy();
+  expect(screen.getByText("You approve experiments as alice.")).toBeTruthy();
   expect(window.sessionStorage.getItem("tremor-return")).toBeNull();
 });
 
@@ -108,10 +108,18 @@ it("tells the first of two approvers that it waits for someone else", async () =
   const waiting = approvals({ state: "needs-second", signedBy: ["alice"], canApprove: false });
   serve({ me: alice, approvals: waiting });
   open("#/approvals");
-  expect(await screen.findByText(/Signed by alice. Needs a second approver/)).toBeTruthy();
+  expect(await screen.findByText("Needs a second approver")).toBeTruthy();
+  expect(screen.getByText("Signed by alice")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Review checkout" }));
   await screen.findByRole("dialog");
   expect(screen.queryByRole("button", { name: /Approve as/ })).toBeNull();
+});
+
+it("says on every page who is signed in", async () => {
+  serve({ me: alice, runs: runList([run()]) });
+  open("#/runs");
+  const who = await screen.findByRole("link", { name: "Signed in as alice@example.com" });
+  expect(who.getAttribute("href")).toBe("#/settings");
 });
 
 it("signs out", async () => {
