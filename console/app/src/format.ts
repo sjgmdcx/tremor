@@ -45,6 +45,7 @@ const SYMPTOMS: Record<string, string> = {
   probe_connection_error: "Connection failed",
   probe_invalid_result: "Unreadable result",
   prometheus_threshold: "Threshold breached",
+  kubernetes_threshold: "Kubernetes threshold breached",
   abort_tripped: "Abort tripped",
   restore_slow: "Slow restore",
   restore_failed: "Restore failed",

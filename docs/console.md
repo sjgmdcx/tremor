@@ -124,7 +124,7 @@ A few things to know when you read it:
 - If the store stops answering, the pages keep what they last read, with a warning.
 - Every cluster's runner calls its context `in-cluster`. If the store holds runs from more than one cluster, the pages tell them apart by cluster UID, and never add two clusters into one finding. Runs from before Tremor recorded the UID are counted with the only cluster known by that context name, if there is just one.
 - An abort that was expected (`--expect aborted`) is not a finding here. `tremor findings` still lists it.
-- On the chart, a Prometheus probe with an upper limit is drawn to scale against that limit. Any other check is short if it passed and tall if it failed.
+- On the chart, a Prometheus or Kubernetes probe with an upper limit is drawn to scale against that limit. Any other check is short if it passed and tall if it failed.
 - The record holds when the fault started. When it ended and when the blast radius was back are worked out from the checks, so those edges on the chart are right to about one probe interval.
 
 ### The rules behind Insights

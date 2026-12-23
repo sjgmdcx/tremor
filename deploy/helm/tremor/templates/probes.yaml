@@ -1,0 +1,38 @@
+# Probes of type kubernetes: read a workload's status, a PodDisruptionBudget's status and
+# pods' restart counts. Always rendered so a cluster owner can read it, and bound only in
+# the namespaces listed in probes.kubernetes.namespaces.
+{{- $full := include "tremor.fullname" . }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-probe-kubernetes
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+{{- range .Values.probes.kubernetes.namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $full }}-probe-kubernetes
+  namespace: {{ . }}
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $full }}-probe-kubernetes
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "tremor.jobName" $ }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}

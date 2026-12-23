@@ -226,7 +226,8 @@ def test_no_wildcards_and_no_secrets_anywhere(tmp_path: Path) -> None:
             "nodeStop": {"enabled": True},
             "hostStress": {"enabled": True},
             "runtimeOutage": {"enabled": True},
-        }
+        },
+        "probes": {"kubernetes": {"namespaces": ["g"]}},
     }
     docs = render(tmp_path, every)
     for doc in [*of_kind(docs, "Role"), *of_kind(docs, "ClusterRole")]:
@@ -346,6 +347,25 @@ def test_rollout_restart_is_granted_only_in_listed_namespaces(tmp_path: Path) ->
     # Bound per namespace, never cluster-wide.
     for who in (JOB, RUNNER):
         assert not rbac.can(who, "patch", "deployments", group="apps")
+
+
+def test_kubernetes_probes_may_only_read_and_only_where_listed(tmp_path: Path) -> None:
+    docs = render(tmp_path, {"probes": {"kubernetes": {"namespaces": ["shop", "kube-system"]}}})
+    role = named(docs, "ClusterRole", "tremor-probe-kubernetes")
+    assert {verb for rule in role["rules"] for verb in rule["verbs"]} == {"get", "list"}
+    rbac = Rbac(docs)
+    for ns in ("shop", "kube-system"):  # reading is not injecting, so any namespace will do
+        assert rbac.can(JOB, "get", "deployments", group="apps", namespace=ns)
+        assert rbac.can(JOB, "get", "statefulsets", group="apps", namespace=ns)
+        assert rbac.can(JOB, "get", "poddisruptionbudgets", group="policy", namespace=ns)
+        assert rbac.can(JOB, "list", "pods", namespace=ns)
+        assert not rbac.can(RUNNER, "list", "pods", namespace=ns)
+    assert not rbac.can(JOB, "get", "deployments", group="apps", namespace="default")
+
+
+def test_no_probe_right_is_granted_by_default(tmp_path: Path) -> None:
+    rbac = Rbac(render(tmp_path))
+    assert not rbac.can(JOB, "list", "pods", namespace="shop")
 
 
 def test_network_faults_and_their_recovery(tmp_path: Path) -> None:

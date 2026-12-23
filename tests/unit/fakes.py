@@ -9,7 +9,7 @@ from typing import Any
 
 from tremor.engines.base import EngineError, Injection, RestoreResult, TargetSnapshot
 from tremor.probes import ProbeOutcome
-from tremor.schema import Experiment, HttpProbe, PrometheusProbe
+from tremor.schema import Experiment, Probe
 from tremor.symptoms import Symptom
 
 
@@ -160,7 +160,7 @@ class FakeProber:
     calls: list[str] = field(default_factory=list)
     raise_for: set[str] = field(default_factory=set)
 
-    def evaluate(self, probe: HttpProbe | PrometheusProbe) -> ProbeOutcome:
+    def evaluate(self, probe: Probe) -> ProbeOutcome:
         self.calls.append(probe.name)
         if probe.name in self.raise_for:
             raise RuntimeError("prober bug")

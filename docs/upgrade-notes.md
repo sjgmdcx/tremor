@@ -14,6 +14,19 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 - An Experiment with `fault.type: external` makes the in-cluster runner watch while another tool injects. See [Watch-only runs](runner.md#watch-only-runs).
 - The verdict endpoint takes `require=running`. See [Gremlin Health Checks](gremlin.md).
 
+## Kubernetes probes
+
+**New**
+
+- Probes of type `kubernetes` check available replicas, PodDisruptionBudgets and container restarts. In the cluster, list the namespaces they may read in `probes.kubernetes.namespaces`. See [Probes](../README.md#probes).
+- `range` on a Prometheus probe judges a window instead of one moment, for SLO burn rates.
+- `report.json` has a new symptom, `kubernetes_threshold`. Consumers that know the fixed list need to add it.
+
+**Changed behaviour**
+
+- The probes of a round run at the same time instead of one after another. Targets see the requests together, and `elapsedSeconds` within a round can be out of order.
+- A run stops for an abort condition or the kill switch without waiting for probes that have not answered. The report leaves those checks out.
+
 ## Verdict endpoint
 
 **New**

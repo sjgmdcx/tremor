@@ -64,6 +64,11 @@ faults:
   runtimeOutage:
     enabled: false
 
+# Namespaces whose replicas, disruption budgets and restarts kubernetes probes may read.
+probes:
+  kubernetes:
+    namespaces: []                # e.g. [shop, payments]
+
 # Who may scrape the runner's metrics, if telemetry.metrics is set in config/tremor.yaml.
 metrics:
   scrapeFrom: []

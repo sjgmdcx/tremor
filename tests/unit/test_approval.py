@@ -23,7 +23,7 @@ def _fake_time(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli, "_sleep", clock.sleep)
     monkeypatch.setattr(cli, "_clock", clock)
     monkeypatch.setattr(cli, "build_engine", lambda context, name="kubernetes": FakeEngine())
-    monkeypatch.setattr(cli, "build_prober", lambda: FakeProber())
+    monkeypatch.setattr(cli, "build_prober", lambda *_: FakeProber())
 
 
 def test_file_hash_is_sha256_of_the_bytes(tmp_path: Path) -> None:

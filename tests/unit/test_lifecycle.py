@@ -185,7 +185,7 @@ def _fake_time(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli, "_sleep", clock.sleep)
     monkeypatch.setattr(cli, "_clock", clock)
     monkeypatch.setattr(cli, "build_engine", lambda context, name="kubernetes": FakeEngine())
-    monkeypatch.setattr(cli, "build_prober", lambda: FakeProber())
+    monkeypatch.setattr(cli, "build_prober", lambda *_: FakeProber())
 
 
 def _plan_state(file: Path, ap: Path, reports: Path, capsys: pytest.CaptureFixture[str]) -> str:

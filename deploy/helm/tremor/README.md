@@ -126,6 +126,12 @@ Any node fault also gives the Job account `create` on events in the `default` na
 
 Node faults also need `allowedContexts: [in-cluster]` in the tool config, or an entry with the cluster's UID (see [Naming a cluster by its UID](../../../README.md#naming-a-cluster-by-its-uid)). For `node-stop`, give the Job account workload identity through `serviceAccounts.job.annotations` (EKS IRSA or Pod Identity, GKE Workload Identity, AKS Workload Identity). Recovering a stopped VM runs in the runner, so it needs the same identity on `serviceAccounts.runner.annotations`. `host-stress` and `runtime-outage` need chaosd on the nodes, which Talos does not allow.
 
+## Probes
+
+Probes of type `kubernetes` read a workload, a PodDisruptionBudget or pods. `probes.kubernetes.namespaces` lists where run Jobs may do that, and nowhere by default. A fault's own rights are not enough, so list the blast radius's namespace too if an experiment there uses one.
+
+Each listed namespace gets a RoleBinding to the ClusterRole `tremor-probe-kubernetes`: get Deployments, StatefulSets and PodDisruptionBudgets, and list pods. It only reads, so it needs no chaos label and no namespace is refused. Listing pods shows their whole spec, environment variables included, so list only what you need.
+
 ## Reports
 
 A run Job's report goes with its pod unless `reports` in the tool config names a volume, a bucket or both. The chart passes that section through and does not create the PersistentVolumeClaim. See [Reports](../../../docs/runner.md#reports) for the claim, the bucket permissions and retention.

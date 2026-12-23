@@ -220,3 +220,45 @@ def test_a_container_kill_does_not_call_the_pod_a_container() -> None:
     data["injection"]["faultType"] = "container-kill"
     (fault,) = [e for e in tell(data, "held")["events"] if e["kind"] == "fault"]
     assert fault["text"].startswith("Killed one container in ")
+
+
+def test_lanes_for_kubernetes_probes_and_range_queries() -> None:
+    radius = {"comparator": ">=", "threshold": 2}
+    demo = {"workload": {"kind": "Deployment", "name": "demo"}}
+    steady = {
+        "allowedHosts": ["prom"],
+        "probes": [
+            {"name": "up", "type": "kubernetes", "check": "available-replicas", **demo, **radius},
+            {
+                "name": "restarts",
+                "type": "kubernetes",
+                "check": "restart-count",
+                "comparator": "<=",
+                "threshold": 3,
+            },
+            {
+                "name": "burn",
+                "type": "prometheus",
+                "url": "http://prom/",
+                "query": "burn",
+                "comparator": "<",
+                "threshold": 14.4,
+                "range": {"window": "5m"},
+            },
+        ],
+    }
+    first = result().probe_results[0]
+    checks = [
+        ("up", "value 1 not >= 2 (3 replicas wanted)"),
+        ("restarts", "value 1 <= 3 (web-a/web)"),
+        ("burn", "value 20 not < 14.4 (worst of 21 samples over 300s)"),
+    ]
+    story = _tell(
+        experiment=experiment(steadyState=steady, abortConditions=[]),
+        probe_results=[first.model_copy(update={"name": n, "detail": d}) for n, d in checks],
+    )
+    assert [(lane["expects"], lane["limit"], lane["values"]) for lane in story["lanes"]] == [
+        ("Kubernetes, available replicas >= 2", None, [None]),
+        ("Kubernetes, restarts <= 3", 3, [1.0]),
+        ("Prometheus, worst over 300s < 14.4", 14.4, [20.0]),
+    ]

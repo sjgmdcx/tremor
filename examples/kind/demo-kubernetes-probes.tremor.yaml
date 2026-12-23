@@ -1,0 +1,45 @@
+apiVersion: tremor.sjgmdcx.github.io/v1alpha1
+kind: Experiment
+metadata:
+  name: demo-keeps-its-replicas
+spec:
+  description: Delete one of three demo pods and judge the result by what Kubernetes reports.
+  hypothesis: >-
+    Losing one demo pod leaves two available, no container restarts, and the
+    disruption budget has room again once the pod is replaced.
+  steadyState:
+    intervalSeconds: 2
+    probes:
+      - name: enough-replicas
+        type: kubernetes
+        check: available-replicas
+        workload:
+          kind: Deployment
+          name: demo
+        comparator: ">="
+        threshold: 2
+      - name: budget-recovers
+        type: kubernetes
+        check: disruptions-allowed
+        podDisruptionBudget: demo
+        comparator: ">="
+        threshold: 1
+        toleratedFailures: 15  # the missing pod uses up the budget; it must be back at the end
+      - name: no-restarts
+        type: kubernetes
+        check: restart-count  # of the blast radius's pods, since the run began
+        comparator: "<="
+        threshold: 0
+  fault:
+    type: pod-delete
+    gracePeriodSeconds: 0
+  blastRadius:
+    namespace: tremor-demo
+    labelSelector: app=demo
+    maxPods: 1
+  abortConditions:
+    - probe: enough-replicas
+      consecutiveFailures: 2
+  duration: 30s
+  restore:
+    timeoutSeconds: 90

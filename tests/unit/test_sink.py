@@ -168,7 +168,7 @@ def test_cli_records_delivery_in_report(
 ) -> None:
     monkeypatch.setenv(SINK_SECRET_ENV, SECRET)
     monkeypatch.setattr(cli, "build_engine", lambda context, name="kubernetes": FakeEngine())
-    monkeypatch.setattr(cli, "build_prober", lambda: FakeProber())
+    monkeypatch.setattr(cli, "build_prober", lambda *_: FakeProber())
     monkeypatch.setattr(sink, "_default_post", Replies(200))
     out = tmp_path / "reports"
 
