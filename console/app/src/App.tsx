@@ -163,7 +163,7 @@ function Nav({ page }: { page: Route["page"] }) {
               fontSize: 12,
               fontWeight: here ? 600 : 500,
               textDecoration: "none",
-              color: here ? "var(--restore)" : "text.secondary",
+              color: here ? "var(--here)" : "text.secondary",
               // Settings sits apart, at the foot of the rail.
               mt: link.label === "Settings" ? { md: "auto" } : 0,
             }}
@@ -177,7 +177,7 @@ function Nav({ page }: { page: Route["page"] }) {
                 width: { xs: 48, md: 56 },
                 height: 32,
                 borderRadius: "16px",
-                ...(here && { bgcolor: "var(--restore-bg)", color: "var(--restore)" }),
+                ...(here && { bgcolor: "var(--here-bg)", color: "var(--here)" }),
               }}
             >
               <Icon path={link.icon} />
