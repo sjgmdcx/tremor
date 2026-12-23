@@ -186,6 +186,21 @@
             }
           }
         },
+        "approvals": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          }
+        },
+        "allowFrom": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
         "resources": {
           "type": "object"
         },

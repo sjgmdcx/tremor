@@ -27,10 +27,16 @@ image:
 credentials:
   existingSecret: ""
 
-# The optional web console: stored runs, findings and PDF reports, read-only. Needs
-# reports in config/tremor.yaml. Reach it with kubectl port-forward deploy/tremor-console 8765.
+# The optional web console: stored runs, findings and PDF reports. Needs reports in
+# config/tremor.yaml. Reach it with kubectl port-forward deploy/tremor-console 8765, or
+# set console.signIn in config/tremor.yaml to publish it. See docs/console.md.
 console:
   enabled: false
+  approvals:
+    enabled: false                # approve experiments in the console; needs signIn
+  credentials:
+    existingSecret: ""            # its client secret and signing key
+  allowFrom: []                   # your ingress controller or gateway, as NetworkPolicy peers
 
 # Grant faults only where you run experiments. Nothing is granted by default. Each
 # namespace also needs the label <API group>/chaos=allowed, or the API server refuses.
