@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -11,6 +12,27 @@ from tremor.engines.base import EngineError, Injection, RestoreResult, TargetSna
 from tremor.probes import ProbeOutcome
 from tremor.schema import Experiment, Probe
 from tremor.symptoms import Symptom
+
+
+def matches_selector(selector: str, labels: dict[str, str]) -> bool:
+    """Whether the API server would return an object with ``labels`` for ``selector``."""
+    for term in re.split(r",(?![^(]*\))", selector):
+        if not term:
+            continue
+        if found := re.fullmatch(r"(\S+) (in|notin) \((.*)\)", term):
+            key, operator, values = found.groups()
+            ok = (labels.get(key) in values.split(",")) == (operator == "in")
+        elif "!=" in term:
+            key, value = term.split("!=", 1)
+            ok = labels.get(key) != value
+        elif "=" in term:
+            key, value = term.split("=", 1)
+            ok = labels.get(key) == value.lstrip("=")
+        else:
+            ok = (term.lstrip("!") in labels) != term.startswith("!")
+        if not ok:
+            return False
+    return True
 
 
 def make_pod(
@@ -23,8 +45,10 @@ def make_pod(
     host_network: bool | None = None,
     containers: dict[str, str | None] | None = None,
     restart_policy: str = "Always",
+    owner: tuple[str, str] | None = None,
 ) -> SimpleNamespace:
-    """``containers`` maps each container's name to its memory limit."""
+    """``containers`` maps each container's name to its memory limit. ``owner`` is the kind and
+    name of the pod's controller."""
     named = {"web": "64Mi"} if containers is None else containers
     return SimpleNamespace(
         spec=SimpleNamespace(
@@ -40,6 +64,9 @@ def make_pod(
         metadata=SimpleNamespace(
             name=name,
             labels=labels or {"app": "demo"},
+            owner_references=[SimpleNamespace(kind=owner[0], name=owner[1], controller=True)]
+            if owner
+            else None,
             deletion_timestamp=datetime.now(timezone.utc) if terminating else None,
         ),
         status=SimpleNamespace(
@@ -59,7 +86,7 @@ class FakeCoreV1Api:
     fail_delete: bool = False
     #: If set, each list call pops the next pod list (the last one repeats).
     list_script: list[list[SimpleNamespace]] | None = None
-    #: Honour equality label selectors when listing.
+    #: Honour label selectors when listing.
     match_labels: bool = False
     #: If set, list calls raise this.
     list_error: Exception | None = None
@@ -72,12 +99,11 @@ class FakeCoreV1Api:
         if self.list_script:
             items = self.list_script.pop(0) if len(self.list_script) > 1 else self.list_script[0]
             return SimpleNamespace(items=list(items))
-        wanted = dict(term.split("=", 1) for term in label_selector.split(",") if "=" in term)
         return SimpleNamespace(
             items=[
                 p
                 for p in self.pods
-                if not self.match_labels or wanted.items() <= p.metadata.labels.items()
+                if not self.match_labels or matches_selector(label_selector, p.metadata.labels)
             ]
         )
 
@@ -90,6 +116,51 @@ class FakeCoreV1Api:
         self.deleted.append((namespace, name, grace_period_seconds))
         self.pods = [p for p in self.pods if p.metadata.name != name]
         return SimpleNamespace(status="Success")
+
+
+def make_budget(
+    name: str = "demo",
+    allowed: int = 1,
+    *,
+    labels: dict[str, str] | None = None,
+    expressions: list[tuple[str, str, list[str] | None]] | None = None,
+    current: bool = True,
+) -> SimpleNamespace:
+    """A PodDisruptionBudget. Not ``current`` means its status is for an older spec."""
+    return SimpleNamespace(
+        metadata=SimpleNamespace(name=name, generation=2),
+        spec=SimpleNamespace(
+            selector=SimpleNamespace(
+                match_labels={"app": "demo"} if labels is None else labels,
+                match_expressions=[
+                    SimpleNamespace(key=k, operator=o, values=v) for k, o, v in expressions or []
+                ],
+            )
+        ),
+        status=SimpleNamespace(
+            disruptions_allowed=allowed, observed_generation=2 if current else 1
+        ),
+    )
+
+
+@dataclass
+class FakePolicyApi:
+    budgets: list[SimpleNamespace] = field(default_factory=list)
+    error: Exception | None = None
+    #: If set, each call pops the next list of budgets (the last one repeats).
+    script: list[list[SimpleNamespace]] = field(default_factory=list)
+    calls: list[str] = field(default_factory=list)
+    kwargs_seen: list[dict[str, Any]] = field(default_factory=list)
+
+    def list_namespaced_pod_disruption_budget(self, namespace: str, **kw: Any) -> Any:
+        self.calls.append(namespace)
+        self.kwargs_seen.append(kw)
+        if self.error is not None:
+            raise self.error
+        if self.script:
+            now = self.script.pop(0) if len(self.script) > 1 else self.script[0]
+            return SimpleNamespace(items=list(now))
+        return SimpleNamespace(items=list(self.budgets))
 
 
 @dataclass
@@ -122,7 +193,7 @@ class FakeEngine:
         self.calls.append("snapshot")
         return TargetSnapshot(
             namespace=experiment.blast_radius.namespace,
-            label_selector=experiment.blast_radius.label_selector,
+            label_selector=experiment.blast_radius.label_selector or "app=demo",
             pods=["demo-a", "demo-b"],
             ready=["demo-a", "demo-b"][: self.ready_before],
         )
@@ -259,11 +330,22 @@ class FakeCustomObjectsApi:
         return obj
 
     def _select(self, spec: dict[str, Any]) -> list[str]:
-        labels = spec["selector"]["labelSelectors"]
+        selector = spec["selector"]
+        terms = [f"{k}={v}" for k, v in selector.get("labelSelectors", {}).items()]
+        for e in selector.get("expressionSelectors", []):
+            values = f"({','.join(e.get('values', []))})"
+            terms.append(
+                {
+                    "In": f"{e['key']} in {values}",
+                    "NotIn": f"{e['key']} notin {values}",
+                    "Exists": e["key"],
+                    "DoesNotExist": f"!{e['key']}",
+                }[e["operator"]]
+            )
         return [
             p.metadata.name
             for p in self.core.pods
-            if p.status.phase == "Running" and labels.items() <= p.metadata.labels.items()
+            if p.status.phase == "Running" and matches_selector(",".join(terms), p.metadata.labels)
         ][: int(spec["value"])]
 
     def get_namespaced_custom_object(

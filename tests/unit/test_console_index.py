@@ -7,11 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from tremor.console.index import RunIndex
+from tremor.console.index import RunIndex, summarise
 from tremor.console.sources import DirectorySource, SourceError
 from tremor.runner import RunStatus, Verdict
 
-from .console_records import result, store
+from .console_records import experiment, record, result, store
 
 
 class Clock:
@@ -209,3 +209,14 @@ def test_an_abort_that_was_expected_is_not_a_finding(tmp_path: Path) -> None:
     for minutes in (0, 5):
         store(tmp_path, result(refuted=True, expect="aborted", minutes=minutes))
     assert _index(tmp_path).snapshot().findings == []
+
+
+def test_a_run_by_share_of_a_workload() -> None:
+    radius = {
+        "namespace": "shop",
+        "workloadRef": {"kind": "Deployment", "name": "web"},
+        "percent": 50,
+    }
+    found = summarise("demo/1", record(result(experiment=experiment(blastRadius=radius))))
+    assert (found["selector"], found["percent"]) == ("deployment/web", 50)
+    assert summarise("demo/2", record(result()))["percent"] is None

@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from tremor.runner import ProbeResult, RunResult, RunStatus
-from tremor.schema import ContainerKillFault, ExternalFault, InPodFault
+from tremor.schema import BlastRadius, ContainerKillFault, ExternalFault, InPodFault
 
 #: Above this many probe results the Markdown timeline lists failures only.
 TIMELINE_FULL_LIMIT = 50
@@ -99,6 +99,24 @@ def describe_approval(result: RunResult) -> str:
     )
 
 
+def _blast_radius(br: BlastRadius, enforced: bool) -> str:
+    parts = [f"namespace `{br.namespace}`"]
+    if br.workload_ref is not None:
+        parts.append(f"`{br.workload_ref.ref}`")
+    else:
+        parts.append(f"selector `{_cell(br.label_selector or '')}`")
+    if br.exclude_labels:
+        parts.append(f"not labelled {_code_list(br.exclude_labels)}")
+    if not enforced:
+        return ", ".join([*parts, "not enforced"])
+    if br.percent is not None:
+        parts.append(f"{br.percent}% of the pods")
+    parts.append(f"max {br.max_pods} pod(s)")
+    if br.pod_disruption_budgets == "ignore":
+        parts.append("PodDisruptionBudgets ignored")
+    return ", ".join(parts)
+
+
 def render_markdown(result: RunResult) -> str:
     exp = result.experiment
     br = exp.blast_radius
@@ -147,8 +165,7 @@ def render_markdown(result: RunResult) -> str:
             if isinstance(exp.fault, InPodFault | ExternalFault)
             else []
         ),
-        f"| Blast radius | namespace `{br.namespace}`, selector `{_cell(br.label_selector)}`, "
-        + (f"max {br.max_pods} pod(s) |" if result.blast_radius_enforced else "not enforced |"),
+        f"| Blast radius | {_blast_radius(br, result.blast_radius_enforced)} |",
         *([f"| Nodes | {_code_list(exp.nodes.names)} |"] if exp.nodes is not None else []),
         f"| Duration | {exp.duration_seconds}s planned, {elapsed:.1f}s elapsed |",
         f"| Probe interval | {exp.steady_state.interval_seconds}s |",

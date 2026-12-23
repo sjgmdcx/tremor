@@ -25,6 +25,7 @@ export function run(changes: Partial<Run> = {}): Run {
     hypothesis: "One pod can go",
     selector: "app=web",
     maxPods: 1,
+    percent: null,
     limit: "at most 1 pod",
     effect: null,
     schedule: null,

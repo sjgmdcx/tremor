@@ -42,9 +42,10 @@ from tremor.engines.base import (
     TargetSnapshot,
     UndoAction,
     UndoRecorder,
+    describe_error,
     record_undo,
 )
-from tremor.engines.kubernetes import DEFAULT_REQUEST_TIMEOUT, KubernetesEngine, _describe
+from tremor.engines.kubernetes import DEFAULT_REQUEST_TIMEOUT, KubernetesEngine
 from tremor.engines.nodes import (
     CONTROL_PLANE_LABELS,
     RunnerIdentity,
@@ -209,6 +210,7 @@ class ControlPlaneEngine:
         tool_config: ToolConfig,
         context: str | None,
         runner: RunnerIdentity,
+        apps_v1: Any = None,
         request_timeout: float = DEFAULT_REQUEST_TIMEOUT,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
@@ -224,7 +226,7 @@ class ControlPlaneEngine:
         self._clock = clock
         self._run_id = run_id or uuid.uuid4().hex[:12]
         self._pods = KubernetesEngine(
-            core_v1, request_timeout=request_timeout, sleep=sleep, clock=clock
+            core_v1, apps_v1=apps_v1, request_timeout=request_timeout, sleep=sleep, clock=clock
         )
         #: Set once the manifest may have moved, so restore knows what to undo.
         self._parked: _Target | None = None
@@ -248,6 +250,7 @@ class ControlPlaneEngine:
         api = client.CoreV1Api()
         return cls(
             api,
+            apps_v1=client.AppsV1Api(),
             shell=shell or DockerNodeShell(),
             tool_config=tool_config,
             context=context,
@@ -272,7 +275,7 @@ class ControlPlaneEngine:
             if getattr(exc, "status", None) == 404:
                 return "absent"
             raise EngineError(
-                f"reading kube-system/{target.mirror_pod} failed: {_describe(exc)}"
+                f"reading kube-system/{target.mirror_pod} failed: {describe_error(exc)}"
             ) from exc
         return "ready" if _ready(pod) else "not-ready"
 
@@ -294,7 +297,7 @@ class ControlPlaneEngine:
         try:
             nodes = self._api.list_node(_request_timeout=self._timeout).items
         except Exception as exc:
-            raise EngineError(f"listing nodes failed: {_describe(exc)}") from exc
+            raise EngineError(f"listing nodes failed: {describe_error(exc)}") from exc
         control_planes = [n for n in nodes if _is_control_plane(n)]
         if not control_planes:
             raise ControlPlaneGuardError(

@@ -46,6 +46,7 @@ from tremor.engines.base import (
     TargetSnapshot,
     UndoAction,
     UndoRecorder,
+    describe_error,
     record_undo,
 )
 from tremor.engines.chaosd import (
@@ -54,7 +55,7 @@ from tremor.engines.chaosd import (
     ChaosdNotFoundError,
 )
 from tremor.engines.cloud import VmAdapter, VmRef
-from tremor.engines.kubernetes import DEFAULT_REQUEST_TIMEOUT, KubernetesEngine, _describe
+from tremor.engines.kubernetes import DEFAULT_REQUEST_TIMEOUT, KubernetesEngine
 from tremor.schema import (
     Experiment,
     HostStressFault,
@@ -198,6 +199,7 @@ class NodeEngine:
         runner: RunnerIdentity,
         vm_adapter: VmAdapter | None = None,
         chaosd: ChaosdClient | None = None,
+        apps_v1: Any = None,
         request_timeout: float = DEFAULT_REQUEST_TIMEOUT,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
@@ -212,7 +214,7 @@ class NodeEngine:
         self._sleep = sleep
         self._clock = clock
         self._pods = KubernetesEngine(
-            core_v1, request_timeout=request_timeout, sleep=sleep, clock=clock
+            core_v1, apps_v1=apps_v1, request_timeout=request_timeout, sleep=sleep, clock=clock
         )
         self._undo: list[_Undo] = []
         self._cordoned: set[str] = set()
@@ -250,6 +252,7 @@ class NodeEngine:
         api = client.CoreV1Api()
         return cls(
             api,
+            apps_v1=client.AppsV1Api(),
             tool_config=tool_config,
             context=context,
             runner=detect_runner(api),
@@ -263,7 +266,7 @@ class NodeEngine:
         try:
             resp = self._api.list_node(_request_timeout=self._timeout)
         except Exception as exc:
-            raise EngineError(f"listing nodes failed: {_describe(exc)}") from exc
+            raise EngineError(f"listing nodes failed: {describe_error(exc)}") from exc
         return {n.metadata.name: n for n in resp.items}
 
     def snapshot(self, experiment: Experiment) -> TargetSnapshot:
@@ -418,7 +421,7 @@ class NodeEngine:
         try:
             self._patch_cordon(name, stamp)
         except Exception as exc:
-            raise EngineError(f"cordoning node {name!r} failed: {_describe(exc)}") from exc
+            raise EngineError(f"cordoning node {name!r} failed: {describe_error(exc)}") from exc
 
     def _manual_uncordon(self, name: str) -> str:
         return f"kubectl --context {self._context or '<context>'} uncordon {name}"
@@ -443,7 +446,7 @@ class NodeEngine:
                 )
             except Exception as exc:
                 raise EngineError(
-                    f"listing pods on node {name!r} failed: {_describe(exc)}"
+                    f"listing pods on node {name!r} failed: {describe_error(exc)}"
                 ) from exc
             for pod in sorted(resp.items, key=_key):
                 owners = getattr(pod.metadata, "owner_references", None) or []
@@ -513,9 +516,10 @@ class NodeEngine:
                 return int(status)
             if status == 403 and dry_run:
                 raise NodeGuardError(
-                    f"evicting {_key(pod)} is not allowed, so nothing was changed: {_describe(exc)}"
+                    f"evicting {_key(pod)} is not allowed, so nothing was changed: "
+                    f"{describe_error(exc)}"
                 ) from exc
-            raise EngineError(f"evicting {_key(pod)} failed: {_describe(exc)}") from exc
+            raise EngineError(f"evicting {_key(pod)} failed: {describe_error(exc)}") from exc
         return None
 
     def _evict(self, plan: _DrainPlan, fault: NodeDrainFault) -> None:
@@ -776,7 +780,7 @@ class NodeEngine:
                 try:
                     undo.run()
                 except Exception as exc:
-                    undo.last_error = _describe(exc)
+                    undo.last_error = describe_error(exc)
                     failed.append(undo)
             pending = failed
             if not pending or self._clock() >= deadline:
@@ -861,7 +865,7 @@ def uncordon_undoer(core_v1: Any, *, request_timeout: float = DEFAULT_REQUEST_TI
         except Exception as exc:
             if getattr(exc, "status", None) == 404:
                 return "left-alone", f"node {name} not found; nothing to uncordon"
-            raise EngineError(f"reading node {name} failed: {_describe(exc)}") from exc
+            raise EngineError(f"reading node {name} failed: {describe_error(exc)}") from exc
         annotations = getattr(node.metadata, "annotations", None) or {}
         marker = annotations.get(RUN_ID_ANNOTATION)
         if run_id and marker == run_id:
@@ -872,7 +876,7 @@ def uncordon_undoer(core_v1: Any, *, request_timeout: float = DEFAULT_REQUEST_TI
             try:
                 core_v1.patch_node(name, body, _request_timeout=request_timeout)
             except Exception as exc:
-                raise EngineError(f"uncordoning {name} failed: {_describe(exc)}") from exc
+                raise EngineError(f"uncordoning {name} failed: {describe_error(exc)}") from exc
             return "undone", f"uncordoned {name}"
         if not getattr(node.spec, "unschedulable", False):
             return "already-undone", f"node {name} is schedulable"

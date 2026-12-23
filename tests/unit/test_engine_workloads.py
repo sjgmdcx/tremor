@@ -18,7 +18,7 @@ from tremor.engines.workloads import (
 )
 from tremor.schema import Experiment, parse_experiment
 
-from .fakes import FakeApiException, FakeClock, make_pod
+from .fakes import FakeApiException, FakeClock, FakePolicyApi, make_budget, make_pod
 from .workload_fakes import FakeAppsApi, FakeAutoscalingApi, SelectingCoreApi, make_workload
 
 KINDS = [
@@ -33,6 +33,7 @@ class World:
     core: SelectingCoreApi
     apps: FakeAppsApi
     hpas: FakeAutoscalingApi
+    budgets: FakePolicyApi
     clock: FakeClock
     recorded: list[UndoAction]
 
@@ -44,11 +45,11 @@ def _world(kind: str = "deployment", **spec: Any) -> World:
     core = SelectingCoreApi(pods=[])
     apps = FakeAppsApi(core=core)
     apps.add(kind, make_workload(**spec))
-    hpas, clock = FakeAutoscalingApi(), FakeClock()
-    engine = WorkloadEngine(core, apps, hpas, sleep=clock.sleep, clock=clock)
+    hpas, budgets, clock = FakeAutoscalingApi(), FakePolicyApi(), FakeClock()
+    engine = WorkloadEngine(core, apps, hpas, budgets, sleep=clock.sleep, clock=clock)
     recorded: list[UndoAction] = []
     engine.set_undo_recorder(recorded.append, "run0001")
-    return World(engine, core, apps, hpas, clock, recorded)
+    return World(engine, core, apps, hpas, budgets, clock, recorded)
 
 
 def _exp(
@@ -519,3 +520,72 @@ def test_restart_undoer_outcomes(valid_yaml: str) -> None:
     finished.engine.inject(_restart(valid_yaml))
     assert restart_undoer(finished.apps)(finished.recorded[0])[0] == "already-undone"
     assert _stamp(finished) is not None
+
+
+# --- blast radius and budgets ------------------------------------------------------------
+
+
+def _with_radius(exp: Experiment, **radius: Any) -> Experiment:
+    data = exp.model_dump(by_alias=True, mode="json")
+    data["blastRadius"].update(radius)
+    return Experiment.model_validate(data)
+
+
+def test_a_workload_ref_covers_the_faults_own_workload(valid_yaml: str) -> None:
+    w = _world()
+    own = {"labelSelector": None, "workloadRef": {"kind": "Deployment", "name": "demo"}}
+    w.engine.inject(_with_radius(_scale(valid_yaml), **own))
+    assert w.replicas() == 0
+
+
+def test_a_workload_with_an_excluded_pod_is_left_alone(valid_yaml: str) -> None:
+    w = _world()
+    with pytest.raises(EngineError, match="outside the blast radius"):
+        w.engine.inject(_with_radius(_scale(valid_yaml), excludeLabels=["app=demo"]))
+    assert w.replicas() == 3
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_a_scale_down_past_the_budget_is_refused(valid_yaml: str, dry_run: bool) -> None:
+    w = _world()
+    w.budgets.budgets = [make_budget(allowed=1)]
+    with pytest.raises(EngineError, match=r"could take down 2 pods.*allows 1"):
+        w.engine.inject(_scale(valid_yaml, 1), dry_run=dry_run)
+    assert (w.replicas(), w.recorded) == (3, [])
+    w.engine.inject(_with_radius(_scale(valid_yaml, 1), podDisruptionBudgets="ignore"))
+    assert w.replicas() == 1
+
+
+def test_a_scale_down_within_the_budget_records_it(valid_yaml: str) -> None:
+    w = _world()
+    w.budgets.budgets = [make_budget(allowed=1)]
+    assert w.engine.inject(_scale(valid_yaml, 2)).details["disruptionsAllowed"] == {"demo": 1}
+
+
+@pytest.mark.parametrize(
+    ("kind", "spec", "down"),
+    [
+        # Kubernetes' default for a Deployment is 25%, rounded down: 0 of 3, 2 of 8.
+        ("deployment", {}, 0),
+        ("deployment", {"replicas": 8}, 2),
+        ("deployment", {"strategy": {"type": "Recreate"}}, 3),
+        ("deployment", {"strategy": {"rollingUpdate": {"maxUnavailable": 2}}}, 2),
+        ("deployment", {"strategy": {"rollingUpdate": {"maxUnavailable": "67%"}}}, 2),
+        # With neither room to add nor to remove, the controller removes one.
+        ("deployment", {"strategy": {"rollingUpdate": {"maxUnavailable": 0, "maxSurge": 0}}}, 1),
+        ("stateful_set", {}, 1),
+        ("stateful_set", {"updateStrategy": {"rollingUpdate": {"maxUnavailable": "34%"}}}, 2),
+    ],
+)
+def test_a_restart_is_judged_by_how_many_pods_its_strategy_takes_down(
+    valid_yaml: str, kind: str, spec: dict[str, Any], down: int
+) -> None:
+    name = "Deployment" if kind == "deployment" else "StatefulSet"
+    exp = _restart(valid_yaml, name, max_pods=8)
+    w = _world(kind, **spec)
+    w.budgets.budgets = [make_budget(allowed=down)]
+    w.engine.inject(exp, dry_run=True)
+    if down:
+        w.budgets.budgets = [make_budget(allowed=down - 1)]
+        with pytest.raises(EngineError, match=f"could take down {down} pod"):
+            w.engine.inject(exp, dry_run=True)

@@ -8,6 +8,7 @@ Before the change, and on a dry run, :class:`WorkloadEngine` refuses the run if:
 - the workload does not exist, or is not settled with every replica ready;
 - any of its pods is outside the blast radius's label selector;
 - it would lose more pods than ``blastRadius.maxPods``;
+- it would take down more pods than a PodDisruptionBudget allows;
 - for a scale-down, a HorizontalPodAutoscaler targets it and would undo the fault, or it
   is a StatefulSet that deletes its volume claims when scaled down;
 - for a restart, its settings mean the restart would not reach every pod.
@@ -21,7 +22,9 @@ that does not finish is rolled back to the previous pod template, which keeps th
 pods that are still running. A run whose restart had to be rolled back at the end of
 restore is reported as not restored, because the workload could not complete a rollout.
 
-PodDisruptionBudgets do not apply: Kubernetes checks them for evictions only.
+Kubernetes checks PodDisruptionBudgets for evictions only, so nothing in the cluster would
+stop either fault from breaking one. Tremor refuses the run instead, unless the blast radius
+says to ignore them. A restart is judged by the most pods its update strategy takes down.
 """
 
 from __future__ import annotations
@@ -38,16 +41,16 @@ from tremor.engines.base import (
     TargetSnapshot,
     UndoAction,
     UndoRecorder,
+    describe_error,
     record_undo,
 )
 from tremor.engines.kubernetes import (
     DEFAULT_REQUEST_TIMEOUT,
     RESTORE_POLL_SECONDS,
     KubernetesEngine,
-    _describe,
-    _is_eligible,
 )
 from tremor.schema import Experiment, RolloutRestartFault, ScaleDownFault, Workload
+from tremor.targeting import Selection, selector_terms
 
 #: The annotation ``kubectl rollout restart`` sets on the pod template.
 RESTART_ANNOTATION = "kubectl.kubernetes.io/restartedAt"
@@ -79,7 +82,7 @@ class _Apps:
             if _status_code(exc) == 404:
                 return None
             raise EngineError(
-                f"reading {kind.lower()}/{name} in {namespace!r} failed: {_describe(exc)}"
+                f"reading {kind.lower()}/{name} in {namespace!r} failed: {describe_error(exc)}"
             ) from exc
 
     def patch(
@@ -93,27 +96,43 @@ class _Apps:
             if _status_code(exc) == 409:
                 return False
             raise EngineError(
-                f"changing {kind.lower()}/{name} in {namespace!r} failed: {_describe(exc)}"
+                f"changing {kind.lower()}/{name} in {namespace!r} failed: {describe_error(exc)}"
             ) from exc
         return True
 
 
-def _selector(workload: Any) -> str:
-    """The workload's pod selector in the form list calls take."""
-    selector = workload.spec.selector
-    labels = getattr(selector, "match_labels", None) or {}
-    terms = [f"{key}={value}" for key, value in sorted(labels.items())]
-    for expr in getattr(selector, "match_expressions", None) or []:
-        values = ",".join(expr.values or [])
-        terms.append(
-            {
-                "In": f"{expr.key} in ({values})",
-                "NotIn": f"{expr.key} notin ({values})",
-                "Exists": expr.key,
-                "DoesNotExist": f"!{expr.key}",
-            }[expr.operator]
+def _of(value: int | str, replicas: int, *, up: bool) -> int:
+    """A number of pods, or a percentage of ``replicas`` rounded ``up`` or down."""
+    if isinstance(value, int):
+        return value
+    share = replicas * int(value.rstrip("%"))
+    return -(-share // 100) if up else share // 100
+
+
+def _down_during_restart(kind: str, spec: Any, replicas: int) -> int:
+    """The most replicas the update strategy lets a restart take down at once.
+
+    The defaults and the rounding are Kubernetes' own.
+    """
+    if kind == "StatefulSet":
+        rolling = getattr(getattr(spec, "update_strategy", None), "rolling_update", None)
+        most = getattr(rolling, "max_unavailable", None)
+        return min(replicas, max(1, _of(1 if most is None else most, replicas, up=True)))
+    strategy = getattr(spec, "strategy", None)
+    if getattr(strategy, "type", None) == "Recreate":
+        return replicas
+    rolling = getattr(strategy, "rolling_update", None)
+    down, extra = (
+        "25%" if value is None else value
+        for value in (
+            getattr(rolling, "max_unavailable", None),
+            getattr(rolling, "max_surge", None),
         )
-    return ",".join(terms)
+    )
+    most_down = _of(down, replicas, up=False)
+    if most_down == 0 and _of(extra, replicas, up=True) == 0:
+        return 1  # otherwise the rollout could never move
+    return min(replicas, most_down)
 
 
 def _all_ready(workload: Any) -> bool:
@@ -157,19 +176,24 @@ class WorkloadEngine:
         core_v1: Any,
         apps_v1: Any,
         autoscaling_v2: Any,
+        policy_v1: Any,
         *,
         request_timeout: float = DEFAULT_REQUEST_TIMEOUT,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self._core = core_v1
         self._apps = _Apps(apps_v1, request_timeout)
         self._autoscaling = autoscaling_v2
         self._timeout = request_timeout
         self._sleep = sleep
         self._clock = clock
         self._pods = KubernetesEngine(
-            core_v1, request_timeout=request_timeout, sleep=sleep, clock=clock
+            core_v1,
+            apps_v1=apps_v1,
+            policy_v1=policy_v1,
+            request_timeout=request_timeout,
+            sleep=sleep,
+            clock=clock,
         )
         self._undoers: dict[str, Undo] = {
             "restore-replicas": replicas_undoer(apps_v1, request_timeout=request_timeout),
@@ -191,7 +215,9 @@ class WorkloadEngine:
         from tremor.kube import load_config
 
         load_config(context)
-        return cls(client.CoreV1Api(), client.AppsV1Api(), client.AutoscalingV2Api())
+        return cls(
+            client.CoreV1Api(), client.AppsV1Api(), client.AutoscalingV2Api(), client.PolicyV1Api()
+        )
 
     def snapshot(self, experiment: Experiment) -> TargetSnapshot:
         return self._pods.snapshot(experiment)
@@ -209,23 +235,28 @@ class WorkloadEngine:
                 f"{target.ref} is not settled: every replica must be ready, with no change in "
                 "progress, before the fault"
             )
-        inside = set(self._running(br.namespace, br.label_selector))
-        outside = [p for p in self._running(br.namespace, _selector(found)) if p not in inside]
+        inside = {
+            p.metadata.name
+            for p in self._pods.running_pods(br.namespace, str(self._pods.selection(experiment)))
+        }
+        pods = self._own_pods(br.namespace, found)
+        outside = [p.metadata.name for p in pods if p.metadata.name not in inside]
         if outside:
             raise EngineError(
-                f"{target.ref} has pods outside the blast radius {br.label_selector!r}: "
+                f"{target.ref} has pods outside the blast radius (pods {br.pods_text()}): "
                 f"{', '.join(outside)}"
             )
         return found
 
-    def _running(self, namespace: str, selector: str) -> list[str]:
-        try:
-            resp = self._core.list_namespaced_pod(
-                namespace, label_selector=selector, _request_timeout=self._timeout
-            )
-        except Exception as exc:
-            raise EngineError(f"listing pods in {namespace!r} failed: {_describe(exc)}") from exc
-        return sorted(p.metadata.name for p in resp.items if _is_eligible(p))
+    def _own_pods(self, namespace: str, workload: Any) -> list[Any]:
+        selector = Selection(None, selector_terms(workload.spec.selector))
+        return self._pods.running_pods(namespace, str(selector))
+
+    def _within_budgets(self, experiment: Experiment, found: Any, down: int) -> dict[str, Any]:
+        """For the injection record. Refuses to take ``down`` pods if a budget forbids it."""
+        br = experiment.blast_radius
+        allowed = self._pods.check_budgets(br, self._own_pods(br.namespace, found), down)
+        return {"disruptionsAllowed": allowed} if allowed else {}
 
     def _refuse_autoscaled(self, namespace: str, target: Workload) -> None:
         try:
@@ -234,7 +265,7 @@ class WorkloadEngine:
             )
         except Exception as exc:
             raise EngineError(
-                f"listing HorizontalPodAutoscalers in {namespace!r} failed: {_describe(exc)}"
+                f"listing HorizontalPodAutoscalers in {namespace!r} failed: {describe_error(exc)}"
             ) from exc
         for hpa in resp.items:
             ref = hpa.spec.scale_target_ref
@@ -287,6 +318,7 @@ class WorkloadEngine:
                 "(persistentVolumeClaimRetentionPolicy.whenScaled), so its data would be lost"
             )
         self._refuse_autoscaled(br.namespace, target)
+        budgets = self._within_budgets(experiment, found, losing)
         if not dry_run:
             self._change(
                 UndoAction(
@@ -306,7 +338,7 @@ class WorkloadEngine:
                 found,
                 scale=True,
             )
-        return {"replicasBefore": now, "replicasDuring": fault.replicas}
+        return {"replicasBefore": now, "replicasDuring": fault.replicas, **budgets}
 
     def _restart(
         self,
@@ -350,6 +382,9 @@ class WorkloadEngine:
             raise EngineError(f"{target.ref} was restarted within the last second")
         if previous is not None:
             params["previous"] = previous
+        budgets = self._within_budgets(
+            experiment, found, _down_during_restart(target.kind, found.spec, replicas)
+        )
         if not dry_run:
             self._change(
                 UndoAction(
@@ -362,7 +397,7 @@ class WorkloadEngine:
                 found,
             )
             self._undo_wanted = False
-        return {"replicas": replicas, "restartedAt": stamp}
+        return {"replicas": replicas, "restartedAt": stamp, **budgets}
 
     def _change(
         self, action: UndoAction, body: dict[str, Any], found: Any, *, scale: bool = False

@@ -2,6 +2,22 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## Targeting
+
+**Do this before you upgrade a cluster**
+
+- Upgrade the chart together with the image. Run Jobs now list PodDisruptionBudgets before a fault that takes pods down, and refuse to run if they may not. If you manage the RBAC yourself, add `list` on `poddisruptionbudgets` in the `policy` group.
+- Look for experiments that take down more pods than a budget allows. They used to run and are now refused. If breaking the budget is the point, add `podDisruptionBudgets: ignore` to `blastRadius` and approve the file again. `tremor run FILE --dry-run` shows which ones are affected.
+
+**New**
+
+- `blastRadius` takes `percent`, `workloadRef` (instead of `labelSelector`), `excludeLabels` and `podDisruptionBudgets`. See [Targeting](../README.md#targeting).
+- `report.json` and `tremor plan --json` have the new fields under `blastRadius`. `labelSelector` there is null when the experiment names a workload. The selector that was used is in `before.labelSelector`.
+
+**Unchanged**
+
+- Experiments with `labelSelector` and `maxPods` pick pods as before.
+
 ## Watch-only runs and Gremlin Health Checks
 
 **Check this**

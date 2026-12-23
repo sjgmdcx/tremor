@@ -61,7 +61,7 @@ spec:
 
 - **Approval.** A watch needs the same signed approval as any run, because its verdict tells another tool to carry on. The approval covers the exact spec, so it can never start a fault: changing `fault` makes it `Stale`.
 - **What else still applies.** Change windows, the kill switch, schedules, reports and sinks. The watch also holds its namespace's blast-radius Lease, so none of Tremor's own faults start there meanwhile.
-- **What does not.** No engine is used, no fault ledger entry is written, and the namespace needs no chaos label or fault permissions. `restore` is refused, because Tremor could not do it. `blastRadius` records what the other tool aims at and is not enforced.
+- **What does not.** No engine is used, no fault ledger entry is written, and the namespace needs no chaos label or fault permissions. `restore` is refused, because Tremor could not do it. `blastRadius` records what the other tool aims at and is not enforced, so `percent`, `excludeLabels` and `podDisruptionBudgets: ignore` are refused.
 - **Verdict.** A probe that fails more than its `toleratedFailures` or a tripped abort condition refutes the hypothesis at once. Tremor watches to the end of `duration` all the same, so the report shows whether the service came back. `held` does not prove that the other tool injected anything.
 
 Outside the cluster, `tremor observe` watches the same file. `tremor run` refuses it. For the other tool's side, see [Gremlin Health Checks](gremlin.md) and the [verdict endpoint](verdict-endpoint.md#polling-from-each-platform).

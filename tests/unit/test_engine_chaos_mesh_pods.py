@@ -14,7 +14,7 @@ from tremor.engines.chaos_mesh import ChaosMeshEngine
 from tremor.engines.kubernetes import KubernetesEngine
 from tremor.schema import Experiment, parse_experiment
 
-from .fakes import FakeClock, FakeCoreV1Api, FakeCustomObjectsApi, make_pod
+from .fakes import FakeClock, FakeCoreV1Api, FakeCustomObjectsApi, FakePolicyApi, make_pod
 
 CPU = {"type": "pod-stress", "stressor": "cpu", "workers": 2, "load": 80}
 MEMORY = {"type": "pod-stress", "stressor": "memory", "workers": 2, "size": "64MiB"}
@@ -40,6 +40,7 @@ def _engine(custom: FakeCustomObjectsApi) -> ChaosMeshEngine:
     return ChaosMeshEngine(
         core_v1=custom.core,
         custom_objects=custom,
+        policy_v1=FakePolicyApi(),
         rng=random.Random(3),
         sleep=clock.sleep,
         clock=clock,

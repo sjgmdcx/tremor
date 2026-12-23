@@ -1,0 +1,38 @@
+apiVersion: tremor.sjgmdcx.github.io/v1alpha1
+kind: Experiment
+metadata:
+  name: demo-survives-losing-a-third
+spec:
+  description: Delete a third of the demo Deployment's pods, but never one labelled chaos=never.
+  hypothesis: >-
+    Losing a third of the demo pods does not interrupt the service, and the Deployment
+    is back at three ready pods within 90 seconds.
+  steadyState:
+    allowedHosts:
+      - 127.0.0.1
+    intervalSeconds: 2
+    probes:
+      - name: demo-responds
+        type: http
+        url: http://127.0.0.1:30080/
+        expectStatus: 200
+        timeoutSeconds: 2
+        toleratedFailures: 2  # a brief blip while endpoints update is not a refutation
+  fault:
+    type: pod-delete
+    gracePeriodSeconds: 0
+  blastRadius:
+    namespace: tremor-demo
+    workloadRef:  # instead of labelSelector
+      kind: Deployment
+      name: demo
+    excludeLabels:
+      - chaos=never
+    percent: 34  # of three pods is one, rounded down
+    maxPods: 2   # refuse if the Deployment has grown and 34% is more than this
+  abortConditions:
+    - probe: demo-responds
+      consecutiveFailures: 3
+  duration: 30s
+  restore:
+    timeoutSeconds: 90

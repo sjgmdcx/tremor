@@ -15,14 +15,16 @@ from tremor.engines.chaos_mesh import ChaosMeshEngine
 from tremor.engines.kubernetes import KubernetesEngine
 from tremor.schema import Experiment, parse_experiment
 
-from .fakes import FakeClock, FakeCoreV1Api, FakeCustomObjectsApi, make_pod
+from .fakes import FakeClock, FakeCoreV1Api, FakeCustomObjectsApi, FakePolicyApi, make_pod
 
 Factory = Callable[[FakeCoreV1Api], Engine]
 
 
 def _native(api: FakeCoreV1Api) -> Engine:
     clock = FakeClock()
-    return KubernetesEngine(core_v1=api, rng=random.Random(1), sleep=clock.sleep, clock=clock)
+    return KubernetesEngine(
+        core_v1=api, rng=random.Random(1), policy_v1=FakePolicyApi(), sleep=clock.sleep, clock=clock
+    )
 
 
 def _chaos_mesh(api: FakeCoreV1Api) -> Engine:
@@ -30,6 +32,7 @@ def _chaos_mesh(api: FakeCoreV1Api) -> Engine:
     return ChaosMeshEngine(
         core_v1=api,
         custom_objects=FakeCustomObjectsApi(core=api),
+        policy_v1=FakePolicyApi(),
         rng=random.Random(1),
         sleep=clock.sleep,
         clock=clock,

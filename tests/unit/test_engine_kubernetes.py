@@ -8,7 +8,7 @@ from tremor.engines.base import Engine, EngineError
 from tremor.engines.kubernetes import KubernetesEngine
 from tremor.schema import Experiment, parse_experiment
 
-from .fakes import FakeCoreV1Api, make_pod
+from .fakes import FakeCoreV1Api, FakePolicyApi, make_pod
 
 
 @pytest.fixture
@@ -17,7 +17,7 @@ def experiment(valid_yaml: str) -> Experiment:
 
 
 def _engine(api: FakeCoreV1Api, seed: int = 7) -> KubernetesEngine:
-    return KubernetesEngine(core_v1=api, rng=random.Random(seed))
+    return KubernetesEngine(core_v1=api, rng=random.Random(seed), policy_v1=FakePolicyApi())
 
 
 def test_satisfies_engine_protocol() -> None:
@@ -130,6 +130,7 @@ def _timed_engine(api: FakeCoreV1Api, clock: _Clock) -> KubernetesEngine:
     return KubernetesEngine(
         core_v1=api,
         rng=random.Random(1),
+        policy_v1=FakePolicyApi(),
         request_timeout=7.5,
         sleep=clock.sleep,
         clock=clock,

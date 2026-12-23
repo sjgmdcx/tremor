@@ -35,7 +35,7 @@ from tremor.engines.base import (
 )
 from tremor.engines.chaos_mesh_network import network_spec
 from tremor.engines.chaos_mesh_pods import choose_container, restart_counts, stressors
-from tremor.engines.kubernetes import DEFAULT_REQUEST_TIMEOUT, KubernetesEngine
+from tremor.engines.kubernetes import DEFAULT_REQUEST_TIMEOUT, KubernetesEngine, pods_to_hit
 from tremor.schema import (
     ContainerKillFault,
     Experiment,
@@ -44,6 +44,7 @@ from tremor.schema import (
     PodDeleteFault,
     PodStressFault,
 )
+from tremor.targeting import Selection, exclusion_terms
 
 GROUP = "chaos-mesh.org"
 VERSION = "v1alpha1"
@@ -111,7 +112,8 @@ def check_supported(experiment: Experiment) -> ChaosKind:
             f"the {ChaosMeshEngine.name} engine supports only pod-delete, container-kill, "
             f"pod-stress and network faults, not {experiment.fault.type!r}"
         )
-    parse_equality_selector(experiment.blast_radius.label_selector)
+    if experiment.blast_radius.label_selector is not None:
+        parse_equality_selector(experiment.blast_radius.label_selector)
     peer = _peer(experiment)
     if peer is not None and peer.label_selector is not None:
         parse_equality_selector(peer.label_selector)
@@ -120,6 +122,16 @@ def check_supported(experiment: Experiment) -> ChaosKind:
 
 def _peer(experiment: Experiment) -> NetworkPeer | None:
     return experiment.fault.peer if isinstance(experiment.fault, NetworkFault) else None
+
+
+def _pods(namespace: str, selection: Selection, count: int) -> dict[str, Any]:
+    """The part of a Chaos Mesh spec that picks ``count`` of the selected pods."""
+    selector: dict[str, Any] = {"namespaces": [namespace]}
+    if selection.written is not None:
+        selector["labelSelectors"] = parse_equality_selector(selection.written)
+    if selection.terms:
+        selector["expressionSelectors"] = [term.as_expression() for term in selection.terms]
+    return {"mode": "fixed", "value": str(count), "selector": selector}
 
 
 def _is_not_found(exc: Exception) -> bool:
@@ -206,6 +218,8 @@ class ChaosMeshEngine:
         custom_objects: Any,
         rng: random.Random | None = None,
         *,
+        apps_v1: Any = None,
+        policy_v1: Any = None,
         request_timeout: float = DEFAULT_REQUEST_TIMEOUT,
         ready_timeout: float = DEFAULT_READY_TIMEOUT,
         sleep: Callable[[float], None] = time.sleep,
@@ -217,7 +231,13 @@ class ChaosMeshEngine:
         self._sleep = sleep
         self._clock = clock
         self._native = KubernetesEngine(
-            core_v1, rng, request_timeout=request_timeout, sleep=sleep, clock=clock
+            core_v1,
+            rng,
+            apps_v1=apps_v1,
+            policy_v1=policy_v1,
+            request_timeout=request_timeout,
+            sleep=sleep,
+            clock=clock,
         )
         self._active: set[tuple[ChaosKind, str, str]] = set()
         #: Restart count of the container in each pod where it was killed, before the kill.
@@ -240,7 +260,12 @@ class ChaosMeshEngine:
         from tremor.kube import load_config
 
         load_config(context)
-        return cls(core_v1=client.CoreV1Api(), custom_objects=client.CustomObjectsApi())
+        return cls(
+            core_v1=client.CoreV1Api(),
+            custom_objects=client.CustomObjectsApi(),
+            apps_v1=client.AppsV1Api(),
+            policy_v1=client.PolicyV1Api(),
+        )
 
     # --- observation stays native -------------------------------------------------
 
@@ -253,11 +278,11 @@ class ChaosMeshEngine:
         chaos = check_supported(experiment)
         br = experiment.blast_radius
         started = datetime.now(timezone.utc)
-        eligible = self._native.running_pods(br.namespace, br.label_selector)
+        eligible = self._native.eligible(experiment)
         planned = self._native.choose(experiment, eligible)
         peers = self._peers(experiment, eligible)
         container = choose_container(experiment.fault, eligible)
-        details: dict[str, Any] = {"eligible": len(eligible)}
+        details = self._native.targeting_details(experiment, eligible)
         if container is not None:
             details["container"] = container
         if isinstance(experiment.fault, PodDeleteFault):
@@ -277,7 +302,20 @@ class ChaosMeshEngine:
         before = self._native.snapshot(experiment)
         restarts = restart_counts(eligible, container) if container is not None else {}
         obj_name = self._object_name(experiment)
-        body = self._body(experiment, chaos, obj_name, len(peers), container)
+        body = self._body(
+            experiment,
+            chaos,
+            obj_name,
+            targets=_pods(
+                br.namespace,
+                self._native.selection(experiment),
+                pods_to_hit(br, len(eligible)),
+            ),
+            peers=_pods(br.namespace, self._peer_selection(experiment), len(peers))
+            if peers
+            else None,
+            container=container,
+        )
         if self._run_id is not None:
             body["metadata"]["labels"][RUN_ID_LABEL] = self._run_id
         key = (chaos, br.namespace, obj_name)
@@ -323,6 +361,15 @@ class ChaosMeshEngine:
             },
         )
 
+    @staticmethod
+    def _peer_selection(experiment: Experiment) -> Selection:
+        """The other end's selector. Excluded pods are spared there too."""
+        peer = _peer(experiment)
+        return Selection(
+            peer.label_selector if peer is not None else None,
+            exclusion_terms(experiment.blast_radius),
+        )
+
     def _peers(self, experiment: Experiment, eligible: list[Any]) -> list[str]:
         """The pods at the other end of a network fault, checked against its limits."""
         if not isinstance(experiment.fault, NetworkFault):
@@ -331,7 +378,7 @@ class ChaosMeshEngine:
         pods: list[Any] = []
         if peer is not None and peer.label_selector is not None:
             namespace = experiment.blast_radius.namespace
-            pods = self._native.running_pods(namespace, peer.label_selector)
+            pods = self._native.running_pods(namespace, str(self._peer_selection(experiment)))
             if not pods:
                 raise EngineError(
                     f"no running pods match peer {peer.label_selector!r} in namespace {namespace!r}"
@@ -366,22 +413,12 @@ class ChaosMeshEngine:
         experiment: Experiment,
         chaos: ChaosKind,
         name: str,
-        peer_count: int,
+        *,
+        targets: dict[str, Any],
+        peers: dict[str, Any] | None,
         container: str | None,
     ) -> dict[str, Any]:
-        br = experiment.blast_radius
-
-        def pods(selector: str, count: int) -> dict[str, Any]:
-            return {
-                "mode": "fixed",
-                "value": str(count),
-                "selector": {
-                    "namespaces": [br.namespace],
-                    "labelSelectors": parse_equality_selector(selector),
-                },
-            }
-
-        spec = pods(br.label_selector, br.max_pods)
+        spec = dict(targets)
         fault = experiment.fault
         # For a fault that lasts, in case Tremor dies.
         backstop = experiment.duration_seconds + int(self._ready_timeout) + _BACKSTOP_SECONDS
@@ -399,8 +436,8 @@ class ChaosMeshEngine:
         elif isinstance(fault, NetworkFault):
             spec.update(network_spec(fault))
             spec["duration"] = f"{backstop}s"
-            if fault.peer is not None and fault.peer.label_selector is not None:
-                spec["target"] = pods(fault.peer.label_selector, peer_count)
+            if peers is not None:
+                spec["target"] = peers
             elif fault.peer is not None:
                 spec["externalTargets"] = fault.peer.cidrs
         return {
@@ -408,7 +445,7 @@ class ChaosMeshEngine:
             "kind": chaos.kind,
             "metadata": {
                 "name": name,
-                "namespace": br.namespace,
+                "namespace": experiment.blast_radius.namespace,
                 "labels": {
                     "app.kubernetes.io/managed-by": "tremor",
                     "tremor.dev/experiment": experiment.metadata.name,
@@ -552,7 +589,7 @@ class ChaosMeshEngine:
         if not isinstance(fault, ContainerKillFault) or not self._killed:
             return None
         br = experiment.blast_radius
-        pods = self._native.running_pods(br.namespace, br.label_selector)
+        pods = self._native.running_pods(br.namespace, str(self._native.selection(experiment)))
         now = restart_counts(pods, fault.container)
         waiting = [n for n, count in sorted(self._killed.items()) if n in now and now[n] <= count]
         if not waiting:

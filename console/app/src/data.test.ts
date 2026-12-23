@@ -88,6 +88,16 @@ describe("suggestions", () => {
     expect(first?.why).toContain("p95");
   });
 
+  it("do not count pods when the size is a share of them", () => {
+    const half = { percent: 50, maxPods: 10, limit: "50% of the pods, at most 10 pods" };
+    const held = Array.from({ length: 5 }, () => ({}));
+    const broke = { ...half, outcome: "refuted" as const };
+    expect(suggest(daily(...held, broke, broke), NOW)[0]?.title).toBe(
+      "checkout was refuted in its last 2 runs",
+    );
+    expect(rules(daily(...held.map(() => ({ ...half, maxPods: 1 }))))).toEqual([]);
+  });
+
   it("raise the bar only while replicas are left to lose", () => {
     const held = Array.from({ length: 5 }, () => ({}));
     expect(rules(daily(...held))).toEqual(["raise-the-bar"]);

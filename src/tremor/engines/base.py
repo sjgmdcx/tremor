@@ -22,6 +22,14 @@ class EngineError(Exception):
     """The engine could not inject, observe or halt a fault."""
 
 
+def describe_error(exc: Exception) -> str:
+    """An API client's exception in words, saying so if it was a timeout."""
+    text = str(exc) or type(exc).__name__
+    if isinstance(exc, TimeoutError) or "timed out" in text.lower() or "timeout" in text.lower():
+        return f"timed out: {text}"
+    return text
+
+
 class TargetSnapshot(BaseModel):
     """What the blast radius looked like at one moment."""
 

@@ -30,10 +30,12 @@ class FakeEventApi:
         self.forbid = forbid
         self.forbid_reads = forbid_reads
         self.events: list[tuple[str, dict[str, Any]]] = []
+        self.selectors: list[str] = []
 
     def list_namespaced_pod(self, namespace: str, label_selector: str = "", **_: Any) -> Any:
         if self.forbid_reads:
             raise ForbiddenError
+        self.selectors.append(label_selector)
         pods = [
             SimpleNamespace(metadata=SimpleNamespace(name=n, uid=f"uid-{n}"))
             for n in ("demo-a", "demo-b")
@@ -46,7 +48,11 @@ class FakeEventApi:
     def read_namespaced_deployment(self, name: str, namespace: str, **_: Any) -> Any:
         if self.forbid_reads:
             raise ForbiddenError
-        return SimpleNamespace(metadata=SimpleNamespace(name=name, uid=f"uid-{name}"))
+        selector = SimpleNamespace(match_labels={"app": name}, match_expressions=None)
+        return SimpleNamespace(
+            metadata=SimpleNamespace(name=name, uid=f"uid-{name}"),
+            spec=SimpleNamespace(selector=selector),
+        )
 
     read_namespaced_stateful_set = read_namespaced_deployment
 
@@ -236,3 +242,15 @@ def test_a_workload_fault_is_reported_on_the_workload(
         "namespace": "tremor-demo",
         "uid": "uid-demo",
     }
+
+
+def test_the_pods_of_a_workload_are_found_for_their_uids(valid_yaml: str) -> None:
+    data = yaml.safe_load(valid_yaml)
+    del data["blastRadius"]["labelSelector"]
+    data["blastRadius"]["workloadRef"] = {"kind": "Deployment", "name": "demo"}
+    data["blastRadius"]["excludeLabels"] = ["keep"]
+    api = FakeEventApi()
+    result, problem = _run(parse_experiment(yaml.safe_dump(data)), api)
+    assert (result.verdict.value, problem) == ("held", None)
+    assert api.selectors == ["app=demo,!keep"]
+    assert api.events[0][1]["involvedObject"]["uid"] == "uid-demo-a"

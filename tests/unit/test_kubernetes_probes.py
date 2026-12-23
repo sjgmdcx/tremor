@@ -11,10 +11,12 @@ from urllib3.exceptions import NewConnectionError, ReadTimeoutError
 from tremor.engines.base import EngineError
 from tremor.kubeprobes import Apis, KubernetesReader
 from tremor.probes import ProbeOutcome, Prober
-from tremor.schema import KubernetesProbe
+from tremor.schema import BlastRadius, KubernetesProbe
 from tremor.symptoms import Symptom
 
 from .fakes import FakeApiException
+
+RADIUS = BlastRadius(namespace="shop", label_selector="app=demo")
 
 
 class FakeApi:
@@ -67,9 +69,7 @@ def replicas(comparator: str = ">=", threshold: int = 2, **fields: Any) -> Kuber
 
 
 def reader(api: FakeApi) -> KubernetesReader:
-    return KubernetesReader(
-        namespace="shop", label_selector="app=demo", connect=lambda: Apis(api, api, api)
-    )
+    return KubernetesReader(RADIUS, connect=lambda: Apis(api, api, api))
 
 
 def workload(available: int | None, wanted: int = 3) -> NS:
@@ -228,9 +228,7 @@ def test_a_cluster_that_cannot_be_reached_is_a_failed_check() -> None:
     def connect() -> Apis:
         raise EngineError("cannot load the kubeconfig")
 
-    outcome = KubernetesReader(
-        namespace="shop", label_selector="app=demo", connect=connect
-    ).evaluate(replicas())
+    outcome = KubernetesReader(RADIUS, connect=connect).evaluate(replicas())
     assert not outcome.ok
     assert outcome.symptom is Symptom.PROBE_CONNECTION_ERROR
     assert "kubeconfig" in outcome.detail
@@ -260,3 +258,37 @@ def test_a_failed_read_is_not_retried_behind_the_timeout(monkeypatch: pytest.Mon
     assert isinstance(apis.core, client.CoreV1Api)
     pool = apis.core.api_client.rest_client.pool_manager
     assert pool.connection_pool_kw["retries"].total is False
+
+
+# --- the blast radius's pods ------------------------------------------------------------
+
+
+def test_restarts_are_counted_in_the_blast_radius_as_it_is_written() -> None:
+    radius = BlastRadius.model_validate(
+        {
+            "namespace": "shop",
+            "workloadRef": {"kind": "StatefulSet", "name": "db"},
+            "excludeLabels": ["tier=canary"],
+        }
+    )
+    selector = NS(match_labels={"app": "db"}, match_expressions=None)
+    apps = FakeApi(NS(spec=NS(selector=selector)))
+    core = FakeApi(NS(items=[pod("db-0", {"db": 0})]))
+    watch = KubernetesReader(radius, connect=lambda: Apis(core, apps, core))
+    for _ in range(2):
+        assert watch.evaluate(probe("restart-count", "<=", 0)).ok
+    assert core.calls == [("list_namespaced_pod", "shop", "app=db,tier!=canary")] * 2
+    # The selector of a workload cannot change, so it is read once.
+    assert apps.calls == [("read_namespaced_stateful_set", "db", "shop")]
+
+
+def test_a_workload_that_is_not_there_is_a_failed_check() -> None:
+    radius = BlastRadius.model_validate(
+        {"namespace": "shop", "workloadRef": {"kind": "Deployment", "name": "gone"}}
+    )
+    api = FakeApi(FakeApiException(404, "Not Found"))
+    outcome = KubernetesReader(radius, connect=lambda: Apis(api, api, api)).evaluate(
+        probe("restart-count", "<=", 0)
+    )
+    assert not outcome.ok
+    assert "deployment/gone not found" in outcome.detail

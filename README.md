@@ -132,9 +132,56 @@ restore:
   timeoutSeconds: 90
 ```
 
+[Targeting](#targeting) shows the other ways to say which pods, and how many.
+
 This is the short form, for `tremor run`. The in-cluster runner needs the same content as a Kubernetes resource, with everything after `metadata` under `spec` and an `apiVersion` in your own [API group](docs/fork-guide.md#choosing-the-api-group). `tremor run` accepts both, the files in `examples/` use the resource form, and `tremor convert FILE` rewrites the short form as a resource.
 
 The fault here is `pod-delete`. [Workload faults](#workload-faults), [Node faults](#node-faults) and [Control-plane faults](#control-plane-faults) show the fields those add.
+
+## Targeting
+
+`blastRadius` says which pods an experiment is about and how many of them the fault may hit.
+
+```yaml
+blastRadius:
+  namespace: shop
+  workloadRef: {kind: Deployment, name: checkout}   # or labelSelector, not both
+  excludeLabels: [tier=canary, example.com/no-chaos]
+  percent: 50
+  maxPods: 5
+  podDisruptionBudgets: respect                     # the default
+```
+
+| Field | Meaning |
+| --- | --- |
+| `labelSelector` | The pods with these labels |
+| `workloadRef` | The pods of one Deployment or StatefulSet, found through its own selector |
+| `excludeLabels` | Pods with any of these labels, each `key` or `key=value`, are never touched, watched or counted. The same goes for the peers of a network fault |
+| `percent` | Hit this share of the running pods, a whole number from 1 to 100. Only for faults that pick pods, not for workload, node, control-plane or `external` faults |
+| `maxPods` | The most pods to hit, up to 10. Defaults to 1, or to 10 with `percent` |
+| `podDisruptionBudgets` | `respect` or `ignore`, see below |
+
+**A share is hit exactly or not at all.** It is rounded down, so 50% of five pods is two. A run is refused if the share comes to less than one pod, or to more than `maxPods`. Hitting a different number would let a hypothesis about half the pods hold without testing it.
+
+**PodDisruptionBudgets.** Kubernetes enforces them for evictions only, so deleting pods or scaling down goes straight past them. Tremor reads them first and refuses a run, or a dry run, that could take down more pods than a budget allows at that moment. It assumes the fault hits as many of the budget's pods as it can, and it refuses if it cannot read the budgets. It checks just before the fault, so something else can still use up a budget during the run.
+
+| Fault | Pods counted against the budgets |
+| --- | --- |
+| `pod-delete`, `container-kill` | Every pod hit |
+| `network-partition` and 100% `network-loss`, without `peer` | Every pod hit, as each fails its readiness probe |
+| `scale-down` | The replicas removed |
+| `rollout-restart` | The most its update strategy takes down at once |
+| Other network faults, `pod-stress` | None. The pods stay up, though one that gets too slow can still go unready |
+| `node-drain` | Kubernetes itself, as it evicts |
+| Other node faults, control-plane faults | None. They are not checked |
+
+To test what happens past a budget, set `podDisruptionBudgets: ignore`. The plan, the prompt and the report then say so.
+
+[demo-percent.tremor.yaml](examples/kind/demo-percent.tremor.yaml) uses `workloadRef`, `excludeLabels` and `percent`.
+
+- A pod that matches a workload's selector but belongs to something else, such as a canary Deployment with the same labels, stops the run. Leave it out with `excludeLabels`.
+- With Chaos Mesh, `labelSelector` takes only `key=value` terms. Use `excludeLabels` to leave pods out.
+- In the cluster, the chart's [fault permissions](deploy/helm/tremor/README.md#fault-types) include reading workloads and budgets.
 
 ## Probes
 
@@ -309,7 +356,7 @@ Probe failures are data, not crashes: timeouts, refused connections, wrong statu
 
 Probe URLs are restricted. Each must be plain `http` or `https`, carry no credentials, and name a host listed in `steadyState.allowedHosts` (bare hostnames or IP addresses, no ports or wildcards). Loopback, private, link-local and cloud metadata addresses such as `169.254.169.254` are therefore refused unless you list them deliberately. Probes do not follow redirects, so a listed host cannot send a probe elsewhere; a redirect counts as a failed check. The list is checked as written: it does not resolve DNS, so a listed hostname that resolves to a sensitive address is not caught.
 
-Guard rails enforced by the schema: unknown fields are rejected, `kube-system`, `kube-public` and `kube-node-lease` cannot be targeted, a label selector is mandatory, `maxPods` is 1 to 10, node faults name at most three nodes, duration is at most one hour (ten minutes for control-plane faults), and abort conditions must name a declared probe.
+Guard rails enforced by the schema: unknown fields are rejected, `kube-system`, `kube-public` and `kube-node-lease` cannot be targeted, a label selector or a workload is mandatory, `maxPods` is 1 to 10, node faults name at most three nodes, duration is at most one hour (ten minutes for control-plane faults), and abort conditions must name a declared probe.
 
 ### Symptom tags
 
@@ -650,13 +697,13 @@ fault:
   replicas: 1                  # how many to leave running; 0 takes the workload away
 blastRadius:
   namespace: tremor-demo
-  labelSelector: app=demo      # must cover every pod of the workload
+  labelSelector: app=demo      # must cover every pod of the workload; or workloadRef
   maxPods: 2                   # the most pods it may lose; a restart replaces them all
 ```
 
 `examples/kind/demo-scale-down.tremor.yaml` and `demo-rollout-restart.tremor.yaml` are complete files.
 
-**Checked first, on dry runs too.** Every replica must be ready with no rollout in progress, the workload's pods must all be inside the blast radius, and the pods affected must fit in `maxPods` (at most 10). Beyond that:
+**Checked first, on dry runs too.** Every replica must be ready with no rollout in progress, the workload's pods must all be inside the blast radius, and the pods affected must fit in `maxPods` (at most 10) and in any [PodDisruptionBudget](#targeting). Beyond that:
 
 - `scale-down` is refused if a HorizontalPodAutoscaler targets the workload, which would undo the fault, or if a StatefulSet deletes its volume claims when scaled down, which would lose data.
 - `rollout-restart` is refused if the Deployment is paused, or if a StatefulSet uses `OnDelete` or an update partition, since the restart would not reach every pod.
@@ -665,7 +712,6 @@ blastRadius:
 
 What to know before using them:
 
-- **PodDisruptionBudgets do not apply.** Kubernetes checks them for evictions only, not for scaling or rollouts.
 - **Other controllers.** An operator, or a GitOps tool that manages `replicas`, may put the count back during the run. The report's restore line says so if it did.
 - **A stuck StatefulSet** can wait for a broken pod for ever, even with its old template back. Tremor cannot delete pods with these permissions, so it lists that as a manual step.
 - **Permissions.** `scale-down` writes only the `scale` subresource. `rollout-restart` needs `patch` on the workload, which RBAC cannot narrow, so in a cluster the chart's [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces) limit it to the restart annotation.

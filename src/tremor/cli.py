@@ -385,12 +385,9 @@ def _in_pod_preflight(exp: Experiment, engine: str) -> bool:
 
 def build_prober(exp: Experiment, context: str | None) -> ProbeEvaluator:
     """A prober for one run. It reaches the cluster only for a kubernetes probe."""
-    radius = exp.blast_radius
     return Prober(
         kubernetes=kubeprobes.KubernetesReader(
-            namespace=radius.namespace,
-            label_selector=radius.label_selector,
-            connect=lambda: kubeprobes.connect(context),
+            exp.blast_radius, connect=lambda: kubeprobes.connect(context)
         )
     )
 
@@ -456,30 +453,27 @@ def _target_text(exp: Experiment) -> str:
     if isinstance(exp.fault, ExternalFault):
         return (
             f"watch only, while {exp.fault.tool} injects: {exp.fault.description} (aimed at pods "
-            f"matching {br.label_selector!r} in namespace {br.namespace!r})"
+            f"{br.pods_text()} in namespace {br.namespace!r})"
         )
     if isinstance(exp.fault, ControlPlaneStopFault):
         return (
             f"{exp.fault.type} of {exp.fault.component} on "
-            f"{exp.fault.node or 'the kind control-plane node'}, watching pods matching "
-            f"{br.label_selector!r} in namespace {br.namespace!r}"
+            f"{exp.fault.node or 'the kind control-plane node'}, watching pods "
+            f"{br.pods_text()} in namespace {br.namespace!r}"
         )
     if isinstance(exp.fault, ScaleDownFault | RolloutRestartFault):
         to = f" to {exp.fault.replicas} replicas" if isinstance(exp.fault, ScaleDownFault) else ""
         return (
-            f"{exp.fault.type} of {exp.fault.workload.ref}{to}, up to {br.max_pods} pod(s) "
-            f"matching {br.label_selector!r} in namespace {br.namespace!r}"
+            f"{exp.fault.type} of {exp.fault.workload.ref}{to}, {br.text()} "
+            f"in namespace {br.namespace!r}"
         )
     if exp.nodes is not None:
         return (
-            f"{exp.fault.type} on node(s) {', '.join(exp.nodes.names)}, watching pods matching "
-            f"{br.label_selector!r} in namespace {br.namespace!r}"
+            f"{exp.fault.type} on node(s) {', '.join(exp.nodes.names)}, watching pods "
+            f"{br.pods_text()} in namespace {br.namespace!r}"
         )
     effect = f" ({exp.fault.summary()})" if isinstance(exp.fault, InPodFault) else ""
-    return (
-        f"{exp.fault.type}{effect} on up to {br.max_pods} pod(s) "
-        f"matching {br.label_selector!r} in namespace {br.namespace!r}"
-    )
+    return f"{exp.fault.type}{effect} on {br.text()} in namespace {br.namespace!r}"
 
 
 def _confirm(
@@ -1206,11 +1200,7 @@ def build_plan(
         "fileHash": file_hash(file),
         "hypothesis": exp.hypothesis,
         "fault": exp.fault.type,
-        "blastRadius": {
-            "namespace": br.namespace,
-            "labelSelector": br.label_selector,
-            "maxPods": br.max_pods,
-        },
+        "blastRadius": br.model_dump(by_alias=True),
         "nodes": list(exp.nodes.names) if exp.nodes is not None else [],
         **(
             {"controlPlane": {"component": exp.fault.component, "node": exp.fault.node}}

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import random
+from typing import Any
 
 import pytest
 
@@ -9,7 +10,16 @@ from tremor.engines.chaos_mesh import ChaosMeshEngine, parse_equality_selector
 from tremor.engines.kubernetes import KubernetesEngine
 from tremor.schema import Experiment, parse_experiment
 
-from .fakes import FakeApiException, FakeClock, FakeCoreV1Api, FakeCustomObjectsApi, make_pod
+from .fakes import (
+    FakeApiException,
+    FakeClock,
+    FakeCoreV1Api,
+    FakeCustomObjectsApi,
+    FakePolicyApi,
+    make_pod,
+)
+from .test_schema_targeting import DEMO, _exp
+from .workload_fakes import FakeAppsApi, make_workload
 
 
 @pytest.fixture
@@ -24,6 +34,7 @@ def _engine(
     return ChaosMeshEngine(
         core_v1=api,
         custom_objects=custom,
+        policy_v1=FakePolicyApi(),
         rng=random.Random(3),
         sleep=clock.sleep,
         clock=clock,
@@ -172,6 +183,7 @@ def test_api_calls_carry_request_timeout(experiment: Experiment) -> None:
     engine = ChaosMeshEngine(
         core_v1=api,
         custom_objects=custom,
+        policy_v1=FakePolicyApi(),
         request_timeout=4.5,
         sleep=FakeClock().sleep,
         clock=FakeClock(),
@@ -297,3 +309,51 @@ def test_restore_after_halt_still_confirms_deletion(experiment: Experiment) -> N
 
     assert result.ok
     assert custom.objects == {}
+
+
+# --- richer targeting ----------------------------------------------------------------
+
+
+def _spec(valid_yaml: str, radius: dict[str, Any], *pods: Any, **changes: Any) -> dict[str, Any]:
+    api = FakeCoreV1Api(pods=list(pods), match_labels=True)
+    apps = FakeAppsApi(core=api)
+    apps.add("deployment", make_workload(replicas=4))
+    custom = FakeCustomObjectsApi(core=api)
+    engine = ChaosMeshEngine(api, custom, random.Random(3), apps_v1=apps, policy_v1=FakePolicyApi())
+    engine.inject(_exp(valid_yaml, radius, **changes))
+    (body,) = custom.created
+    spec: dict[str, Any] = body["spec"]
+    return spec
+
+
+def test_a_share_is_sent_as_the_number_of_pods_it_came_to(valid_yaml: str) -> None:
+    spec = _spec(valid_yaml, {"percent": 50, "maxPods": None})
+    assert (spec["mode"], spec["value"]) == ("fixed", "2")
+
+
+def test_exclusions_and_workloads_become_expressions(valid_yaml: str) -> None:
+    kept = make_pod("kept", labels={"app": "demo", "tier": "canary"})
+    spec = _spec(valid_yaml, {"excludeLabels": ["tier=canary", "keep"]}, kept)
+    not_canary = {"key": "tier", "operator": "NotIn", "values": ["canary"]}
+    not_kept = {"key": "keep", "operator": "DoesNotExist"}
+    assert spec["selector"] == {
+        "namespaces": ["tremor-demo"],
+        "labelSelectors": {"app": "demo"},
+        "expressionSelectors": [not_canary, not_kept],
+    }
+    radius = {"labelSelector": None, "workloadRef": DEMO, "excludeLabels": ["keep"]}
+    assert _spec(valid_yaml, radius)["selector"] == {
+        "namespaces": ["tremor-demo"],
+        "expressionSelectors": [{"key": "app", "operator": "In", "values": ["demo"]}, not_kept],
+    }
+
+
+def test_an_excluded_pod_is_not_touched_as_a_peer_either(valid_yaml: str) -> None:
+    db = [make_pod(f"db-{n}", labels={"app": "db"}) for n in range(2)]
+    kept = make_pod("db-kept", labels={"app": "db", "keep": "yes"})
+    fault = {"type": "network-latency", "latency": "1s", "peer": {"labelSelector": "app=db"}}
+    spec = _spec(valid_yaml, {"excludeLabels": ["keep"]}, *db, kept, fault=fault)
+    assert spec["target"]["value"] == "2"
+    assert spec["target"]["selector"]["expressionSelectors"] == [
+        {"key": "keep", "operator": "DoesNotExist"}
+    ]

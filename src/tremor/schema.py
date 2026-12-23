@@ -710,6 +710,8 @@ NETWORK_FAULT_TYPES = frozenset(
     {"network-latency", "network-loss", "network-partition", "network-bandwidth"}
 )
 IN_POD_FAULT_TYPES = NETWORK_FAULT_TYPES | {"pod-stress", "container-kill"}
+#: Faults that choose some of the blast radius's pods and act on each.
+POD_FAULT_TYPES = IN_POD_FAULT_TYPES | {"pod-delete"}
 
 
 class NodeTarget(_Model):
@@ -725,10 +727,40 @@ class NodeTarget(_Model):
         return names
 
 
+_LABEL_NAME = r"[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?"
+_LABEL_PREFIX = r"[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?/"
+#: A label ``key``, or ``key=value``.
+_LABEL_RE = re.compile(rf"({_LABEL_PREFIX})?{_LABEL_NAME}(=({_LABEL_NAME})?)?")
+
+
 class BlastRadius(_Model):
+    """Which pods the experiment is about, and how many of them it may hit."""
+
     namespace: DnsLabel
-    label_selector: NonBlank
+    #: The pods, by label. Exactly one of this and ``workloadRef``.
+    label_selector: NonBlank | None = None
+    #: The pods of one Deployment or StatefulSet, whatever its selector is.
+    workload_ref: Workload | None = None
+    #: Pods with any of these labels, each ``key`` or ``key=value``, are never touched.
+    exclude_labels: list[str] = Field(default_factory=list, max_length=20)
+    #: Hit this share of the running pods, rounded down.
+    percent: int | None = Field(default=None, ge=1, le=100, strict=True)
+    #: The most pods to hit. Defaults to 1, or to the ceiling if ``percent`` is set.
     max_pods: int = Field(default=1, ge=1, le=MAX_PODS_CEILING)
+    #: ``respect`` refuses a run that could take down more pods than a PodDisruptionBudget
+    #: allows. ``ignore`` is for testing exactly that.
+    pod_disruption_budgets: Literal["respect", "ignore"] = "respect"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _percent_needs_no_max_pods(cls, data: Any) -> Any:
+        if (
+            isinstance(data, dict)
+            and data.get("percent") is not None
+            and not data.keys() & {"maxPods", "max_pods"}
+        ):
+            return {**data, "maxPods": MAX_PODS_CEILING}
+        return data
 
     @field_validator("namespace")
     @classmethod
@@ -736,6 +768,43 @@ class BlastRadius(_Model):
         if value in PROTECTED_NAMESPACES:
             raise ValueError(f"namespace {value!r} is protected and cannot be targeted")
         return value
+
+    @field_validator("exclude_labels")
+    @classmethod
+    def _labels(cls, labels: list[str]) -> list[str]:
+        for label in labels:
+            if _LABEL_RE.fullmatch(label) is None:
+                raise ValueError(f"excludeLabels entry {label!r} must be key or key=value")
+        if len(labels) != len(set(labels)):
+            raise ValueError("excludeLabels must be unique")
+        return labels
+
+    @model_validator(mode="after")
+    def _one_way_to_find_pods(self) -> BlastRadius:
+        if (self.label_selector is None) == (self.workload_ref is None):
+            raise ValueError("blastRadius needs exactly one of labelSelector or workloadRef")
+        return self
+
+    def pods_text(self) -> str:
+        """Which pods, to follow the word "pods"."""
+        text = (
+            f"of {self.workload_ref.ref}"
+            if self.workload_ref is not None
+            else f"matching {self.label_selector!r}"
+        )
+        if self.exclude_labels:
+            text += f" and not labelled {' or '.join(self.exclude_labels)}"
+        return text
+
+    def text(self) -> str:
+        """How many of which pods, for someone about to approve or start a run."""
+        if self.percent is not None:
+            text = f"{self.percent}% of the pods {self.pods_text()} (at most {self.max_pods})"
+        else:
+            text = f"up to {self.max_pods} pod(s) {self.pods_text()}"
+        if self.pod_disruption_budgets == "ignore":
+            text += ", ignoring PodDisruptionBudgets"
+        return text
 
 
 class Restore(_Model):
@@ -796,6 +865,29 @@ class Experiment(_Model):
             raise ValueError(f"fault {self.fault.type!r} needs nodes.names, listing each node")
         if self.fault.type not in NODE_FAULT_TYPES and self.nodes is not None:
             raise ValueError("nodes is only for node faults")
+        return self
+
+    @model_validator(mode="after")
+    def _targeting_matches_fault(self) -> Experiment:
+        br, kind = self.blast_radius, self.fault.type
+        if br.percent is not None and kind not in POD_FAULT_TYPES:
+            raise ValueError(f"percent applies only to faults that pick pods, not {kind!r}")
+        if kind == "external" or kind in NODE_FAULT_TYPES | CONTROL_PLANE_FAULT_TYPES:
+            # Another tool, or whatever runs on the node, decides which pods are hit.
+            for field, given in (
+                ("excludeLabels", bool(br.exclude_labels)),
+                ("podDisruptionBudgets: ignore", br.pod_disruption_budgets == "ignore"),
+            ):
+                if given:
+                    raise ValueError(
+                        f"{field} does not apply to {kind!r}: Tremor does not pick its pods"
+                    )
+        if (
+            isinstance(self.fault, ScaleDownFault | RolloutRestartFault)
+            and br.workload_ref is not None
+            and br.workload_ref != self.fault.workload
+        ):
+            raise ValueError("blastRadius.workloadRef must be the workload the fault acts on")
         return self
 
     @model_validator(mode="after")
@@ -862,6 +954,19 @@ def is_workload_fault(experiment: Experiment) -> bool:
 
 def is_network_fault(experiment: Experiment) -> bool:
     return experiment.fault.type in NETWORK_FAULT_TYPES
+
+
+def takes_pods_down(fault: Fault) -> bool:
+    """Whether the fault makes every pod it hits unavailable, as Kubernetes sees it.
+
+    A pod with no network at all fails its readiness probe. One that is only slow, or cut
+    off from one peer, need not. Workload faults are judged by the engine instead.
+    """
+    if isinstance(fault, NetworkPartitionFault):
+        return fault.peer is None
+    if isinstance(fault, NetworkLossFault):
+        return fault.peer is None and fault.percent == 100
+    return isinstance(fault, PodDeleteFault | ContainerKillFault)
 
 
 def is_in_pod_fault(experiment: Experiment) -> bool:

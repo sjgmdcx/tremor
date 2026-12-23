@@ -20,8 +20,9 @@ from typing import Any
 
 from tremor.engines.base import EngineError
 from tremor.probes import ProbeOutcome, judge
-from tremor.schema import KubernetesProbe
+from tremor.schema import BlastRadius, KubernetesProbe
 from tremor.symptoms import Symptom
+from tremor.targeting import read_workload, resolve
 
 #: How many restarted containers a check names.
 _MAX_NAMED = 3
@@ -85,9 +86,10 @@ class _Restarts:
 class KubernetesReader:
     """Evaluates the kubernetes probes of one run, whose restart counts it remembers."""
 
-    def __init__(self, *, namespace: str, label_selector: str, connect: Callable[[], Apis]) -> None:
-        self._namespace = namespace
-        self._label_selector = label_selector
+    def __init__(self, radius: BlastRadius, *, connect: Callable[[], Apis]) -> None:
+        self._radius = radius
+        self._namespace = radius.namespace
+        self._selector: str | None = None
         self._connect = connect
         self._apis: Apis | None = None
         self._restarts: dict[str, _Restarts] = {}
@@ -110,16 +112,17 @@ class KubernetesReader:
                 self._apis = self._connect()
             return self._apis
 
+    def _blast_radius_selector(self, timeout: float) -> str:
+        """Read once if it takes a read: a workload's selector cannot change."""
+        apps = self._api().apps
+        if self._selector is None:
+            self._selector = str(resolve(self._radius, apps, timeout))
+        return self._selector
+
     def _replicas(self, probe: KubernetesProbe, namespace: str) -> ProbeOutcome:
         if probe.workload is None:  # refused by validation
             raise ValueError("no workload")
-        apps = self._api().apps
-        read = (
-            apps.read_namespaced_deployment
-            if probe.workload.kind == "Deployment"
-            else apps.read_namespaced_stateful_set
-        )
-        found = read(probe.workload.name, namespace, _request_timeout=probe.timeout_seconds)
+        found = read_workload(self._api().apps, probe.workload, namespace, probe.timeout_seconds)
         return judge(
             found.status.available_replicas or 0,
             probe.comparator,
@@ -148,7 +151,7 @@ class KubernetesReader:
         )
 
     def _restart_count(self, probe: KubernetesProbe, namespace: str) -> ProbeOutcome:
-        selector = probe.label_selector or self._label_selector
+        selector = probe.label_selector or self._blast_radius_selector(probe.timeout_seconds)
         pods = (
             self._api()
             .core.list_namespaced_pod(
