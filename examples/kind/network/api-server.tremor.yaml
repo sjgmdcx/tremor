@@ -1,0 +1,34 @@
+apiVersion: tremor.sjgmdcx.github.io/v1alpha1
+kind: Experiment
+metadata:
+  name: demo-survives-losing-the-api-server
+spec:
+  description: >-
+    Cut the demo pods off from the Kubernetes API server. Point it at a controller to see
+    how that copes. Needs Chaos Mesh.
+  hypothesis: >-
+    The demo app keeps answering while its pods cannot reach the Kubernetes API server.
+  steadyState:
+    allowedHosts:
+      - 127.0.0.1
+    intervalSeconds: 2
+    probes:
+      - name: demo-responds
+        type: http
+        url: http://127.0.0.1:30080/
+        expectStatus: 200
+        timeoutSeconds: 2
+  fault:
+    type: network-partition      # or network-latency, network-loss, network-bandwidth
+    peer:
+      apiServer: true            # Tremor looks the addresses up when the run starts
+  blastRadius:
+    namespace: tremor-demo
+    labelSelector: app=demo
+    maxPods: 3
+  abortConditions:
+    - probe: demo-responds
+      consecutiveFailures: 3
+  duration: 30s
+  restore:
+    timeoutSeconds: 90
