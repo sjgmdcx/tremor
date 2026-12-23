@@ -2,51 +2,135 @@ import Alert from "@mui/material/Alert";
 import AlertTitle from "@mui/material/AlertTitle";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
-import Link from "@mui/material/Link";
 import Typography from "@mui/material/Typography";
-import type { ReactNode } from "react";
-import { downloadUrl, type Report, type RunDetail, runPath, type Snapshot, type StoryEvent } from "./api";
-import { seconds, when } from "./format";
-import { OutcomeChip, Page, Problem, Section } from "./parts";
-import { runsHref } from "./routes";
+import { useState } from "react";
+import {
+  downloadUrl,
+  type Run,
+  type RunDetail,
+  runPath,
+  type Snapshot,
+  type Story,
+  type StoryEvent,
+} from "./api";
+import { decided, seconds, when } from "./format";
+import {
+  Cards,
+  Chip,
+  Chips,
+  Code,
+  Facts,
+  OutcomeChip,
+  Page,
+  Problem,
+  Section,
+  Small,
+  Symptoms,
+  Verbatim,
+} from "./parts";
+import { experimentHref } from "./routes";
 import { Seismograph } from "./Seismograph";
 import { MONO } from "./theme";
-import { useLoad } from "./useLoad";
+import { useLoad, useText } from "./useLoad";
+import { useRuns } from "./useRuns";
 
 export function RunPage({ id }: { id: string }) {
   const loaded = useLoad<RunDetail>(`runs/${runPath(id)}`);
+  const skipped = useRuns().data?.skipped.find((record) => record.id === id);
+  const [open, setOpen] = useState(false);
+  if (skipped) return <Unknown id={id} reason={skipped.reason} />;
   const run = loaded.data;
+  if (!run) {
+    return (
+      <Page title="Run" crumbs={[{ text: "Runs", href: "#/runs" }, { text: id }]}>
+        <Problem loaded={loaded} />
+      </Page>
+    );
+  }
+  const { summary, story } = run;
   return (
-    <Page title={run?.story.headline ?? "Run"} lead={run?.report.experiment.hypothesis}>
+    <Page
+      crumbs={[
+        { text: "Runs", href: "#/runs" },
+        {
+          text: summary.experiment,
+          href: experimentHref({ name: summary.experiment, cluster: summary.cluster }),
+        },
+        { text: when(summary.startedAt) },
+      ]}
+      chips={<Verdict run={summary} />}
+      title={story.headline}
+      lead={
+        <>
+          Hypothesis: {run.report.experiment.hypothesis}
+          <Small>{origin(summary)}</Small>
+        </>
+      }
+      actions={
+        <>
+          <Button
+            variant="outlined"
+            href={downloadUrl(id, "report.pdf")}
+            download
+            sx={{ bgcolor: "var(--restore-bg)", color: "var(--restore)", borderColor: "primary.main" }}
+          >
+            Download PDF
+          </Button>
+          <Button variant="outlined" onClick={() => setOpen(!open)} aria-expanded={open}>
+            {open ? "Hide report.md" : "Show report.md"}
+          </Button>
+          <Button variant="outlined" href={downloadUrl(id, "report.json")} download>
+            report.json
+          </Button>
+        </>
+      }
+    >
       <Problem loaded={loaded} />
-      {run ? <Detail run={run} /> : <Link href={runsHref()}>All runs</Link>}
+      <Detail run={run} open={open} />
     </Page>
   );
 }
 
-function Detail({ run: { summary, story, report, sha256 } }: { run: RunDetail }) {
+function origin(run: Run): string {
+  return `${[
+    `${run.engine} engine`,
+    `context ${run.context ?? "not recorded"}`,
+    run.startedBy && `started by ${run.startedBy}`,
+    run.expect === "aborted" && "expected to abort",
+  ]
+    .filter(Boolean)
+    .join(", ")}.`;
+}
+
+const Verdict = ({ run }: { run: Run }) => (
+  <Chips>
+    <OutcomeChip outcome={run.outcome} big />
+    {(decided(run) || run.outcome === "inconclusive") && <Chip big>{run.status}</Chip>}
+    {run.restoreOk !== null && (
+      <Chip big tone={run.restoreOk ? "held" : "refuted"}>
+        {run.restoreOk ? "Restored" : "Not restored"}
+      </Chip>
+    )}
+  </Chips>
+);
+
+function Detail({ run: { summary, story, report, sha256 }, open }: { run: RunDetail; open: boolean }) {
   const steps = report.restore?.manualActions ?? [];
   return (
     <>
-      <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1.5, alignItems: "center" }}>
-        <OutcomeChip outcome={summary.outcome} />
-        <Typography color="textSecondary">
-          <Link href={runsHref({ text: summary.experiment })}>{summary.experiment}</Link>
-          {", "}
-          <time dateTime={summary.startedAt}>{when(summary.startedAt)}</time>
-        </Typography>
-        <Box sx={{ display: "flex", gap: 1, ml: { md: "auto" } }}>
-          <Button variant="contained" href={downloadUrl(summary.id, "report.pdf")} download>
-            PDF report
-          </Button>
-          <Button variant="outlined" href={downloadUrl(summary.id, "report.json")} download>
-            JSON
-          </Button>
-          <Button variant="outlined" href={downloadUrl(summary.id, "report.md")} download>
-            Markdown
-          </Button>
+      {!summary.enforced && (
+        <Box
+          component="section"
+          aria-label="Observe mode"
+          sx={{ p: "18px 24px", borderRadius: "16px", bgcolor: "var(--restore-bg)", color: "var(--restore)" }}
+        >
+          <Typography variant="h2">Observe mode: Tremor did not inject this fault</Typography>
+          <Typography sx={{ fontSize: 15, mt: 0.5 }}>
+            Another tool did, and Tremor checked the probes. It did not enforce the blast radius and could not
+            abort the fault.
+          </Typography>
         </Box>
-      </Box>
+      )}
       {steps.length > 0 && (
         <Alert severity="error">
           <AlertTitle>Manual restore needed</AlertTitle>
@@ -58,106 +142,191 @@ function Detail({ run: { summary, story, report, sha256 } }: { run: RunDetail })
           ))}
         </Alert>
       )}
-      <Section title="Probe checks over time">
-        <Seismograph
-          probes={report.experiment.steadyState?.probes ?? []}
-          checks={report.probeResults ?? []}
-          phases={story.phases}
-          total={story.totalSeconds}
-        />
-      </Section>
-      <Box
-        sx={{
-          display: "grid",
-          gap: 2.5,
-          gridTemplateColumns: { xs: "minmax(0, 1fr)", lg: "minmax(0, 1.4fr) minmax(0, 1fr)" },
-          alignItems: "start",
-        }}
-      >
-        <Section title="What happened">
-          <Events events={story.events} />
+      {story.recover && (
+        <Alert severity="error">
+          <AlertTitle>Fault not closed</AlertTitle>
+          {story.recover}
+        </Alert>
+      )}
+      {summary.symptoms.length > 0 && (
+        <Section title="Observed symptoms" surface="quiet">
+          <Symptoms names={summary.symptoms} />
+          <Small>What the probes saw, from a fixed list. Not a diagnosis.</Small>
         </Section>
-        <Section title="Blast radius and approval">
+      )}
+      <Section title="Seismograph" note={key(story)}>
+        <Seismograph story={story} checks={report.probeResults ?? []} />
+      </Section>
+      <Cards>
+        <Section title="Blast radius" surface="quiet">
+          <Code>
+            namespace {summary.namespace}
+            <br />
+            selector {summary.selector}
+          </Code>
+          <Small>
+            {summary.enforced ? `${upper(story.limit)}. ` : "None enforced. "}
+            Limits come from the experiment file and cannot be changed here.
+          </Small>
+        </Section>
+        <Section title="Targets" surface="quiet">
+          <Box sx={{ lineHeight: "22px" }}>
+            {(report.injection?.targets ?? []).map((target) => (
+              <div key={target}>
+                <Code>{target}</Code>
+              </div>
+            ))}
+            {!report.injection?.targets.length && "No fault injected"}
+          </Box>
+          {story.touched && <Small>{story.touched}</Small>}
+          <Small>
+            Before: <Seen seen={report.before} />
+            <br />
+            After: <Seen seen={report.after} />
+          </Small>
+        </Section>
+        <Section title="Restore" surface="quiet">
+          <Typography sx={{ fontSize: 28, lineHeight: "32px", fontWeight: 500 }}>
+            {seconds(summary.restoreSeconds)}
+          </Typography>
+          <Small>
+            {report.restore?.detail && `${report.restore.detail}. `}
+            {summary.restoreLimit && `Limit ${summary.restoreLimit}s.`}
+          </Small>
+        </Section>
+      </Cards>
+      {open && <Markdown id={summary.id} />}
+      <Section title="What happened">
+        <Events events={story.events} />
+      </Section>
+      <Cards min={340}>
+        <Section title="Fault and approval">
           <Facts
             facts={[
-              ["Namespace", summary.namespace],
-              ["Selector", <Code key="selector">{report.experiment.blastRadius.labelSelector}</Code>],
-              ["Limit", limit(report)],
               ["Fault", `${summary.faultType}, ${seconds(report.experiment.duration)} planned`],
-              ["Pods or nodes before", <Seen key="before" seen={report.before} />],
-              ["After", <Seen key="after" seen={report.after} />],
+              ...only("Effect", summary.effect),
+              ...only("Schedule", story.schedule),
               ["Approved by", summary.approvedBy ?? "not recorded"],
               ["Started by", summary.startedBy ?? "not recorded"],
-              ["Cluster context", summary.context ?? "not recorded"],
-              ["Cluster UID", report.clusterUid ?? "not recorded"],
-              ["Engine", summary.engine],
+              ["Approved file hash", <Code key="hash">{report.fileHash ?? "not recorded"}</Code>],
             ]}
           />
         </Section>
-      </Box>
-      <Section title="Where this came from">
-        <Facts
-          facts={[
-            ["Run", report.runId ?? "not recorded"],
-            ["Approved file hash", <Code key="hash">{report.fileHash ?? "not recorded"}</Code>],
-            ["Tremor version", report.tremorVersion],
-            ["SHA-256 of report.json", <Code key="sha">{sha256}</Code>],
-          ]}
-        />
-      </Section>
+        {story.deliveries.length > 0 && <Sent deliveries={story.deliveries} />}
+        <Section title="Where this came from">
+          <Facts
+            facts={[
+              ["Run", report.runId ?? "not recorded"],
+              ["Cluster context", summary.context ?? "not recorded"],
+              ["Cluster UID", report.clusterUid ?? "not recorded"],
+              ["Engine", summary.engine],
+              ...only("Lifecycle", report.lifecycleState),
+              ["Tremor version", report.tremorVersion],
+              ["SHA-256 of report.json", <Code key="sha">{sha256}</Code>],
+            ]}
+          />
+        </Section>
+      </Cards>
     </>
   );
 }
 
-function limit(report: Report): string {
-  if (report.blastRadiusEnforced === false) {
-    return "None enforced. Another tool injected the fault and Tremor observed.";
+const upper = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+const only = (label: string, value: string | null | undefined): [string, string][] =>
+  value ? [[label, value]] : [];
+
+const key = (story: Story) =>
+  story.lanes.some((lane) => lane.limit !== null)
+    ? "Each mark is one check. Height shows the value against its limit, or tall if it failed."
+    : "Each mark is one check. A short one passed and a tall one failed.";
+
+function Sent({ deliveries }: { deliveries: Story["deliveries"] }) {
+  return (
+    <Section title="Sent to">
+      {deliveries.map(({ to, what, delivered, text }) => (
+        <Box key={`${to} ${what}`} sx={{ fontSize: 14 }}>
+          <Chip tone={delivered ? "held" : "refuted"}>{delivered ? "Delivered" : "Failed"}</Chip> {to}
+          <Small>{delivered ? what : `${what}. ${text}`}</Small>
+        </Box>
+      ))}
+    </Section>
+  );
+}
+
+function Markdown({ id }: { id: string }) {
+  const loaded = useText(`runs/${runPath(id)}/report.md`);
+  const text = loaded.data;
+  return (
+    <Section title="report.md">
+      <Problem loaded={loaded} />
+      {text !== null && (
+        <>
+          <Verbatim label="report.md">{text}</Verbatim>
+          <Chips>
+            <Button size="small" variant="outlined" onClick={() => void navigator.clipboard?.writeText(text)}>
+              Copy
+            </Button>
+            <Button size="small" variant="outlined" href={downloadUrl(id, "report.md")} download>
+              Download
+            </Button>
+          </Chips>
+        </>
+      )}
+    </Section>
+  );
+}
+
+/** A record from a Tremor this console does not know. It is shown as it is, not guessed at. */
+function Unknown({ id, reason }: { id: string; reason: string }) {
+  const loaded = useText(`runs/${runPath(id)}/report.json`);
+  return (
+    <Page
+      crumbs={[{ text: "Runs", href: "#/runs" }, { text: id }]}
+      chips={
+        <Chips>
+          <Chip big>Unknown format</Chip>
+        </Chips>
+      }
+      title="This record cannot be read"
+      lead={`${reason}. Rather than guess, the console shows the record as it is stored.`}
+      actions={
+        <Button variant="outlined" href={downloadUrl(id, "report.json")} download>
+          Download report.json
+        </Button>
+      }
+    >
+      <Problem loaded={loaded} />
+      {loaded.data !== null && (
+        <Section title="Raw record">
+          <Small>Nothing in it is hidden. It can hold probe addresses and error text.</Small>
+          <Verbatim label="Raw record">{pretty(loaded.data)}</Verbatim>
+        </Section>
+      )}
+    </Page>
+  );
+}
+
+function pretty(text: string): string {
+  try {
+    return JSON.stringify(JSON.parse(text), null, 2);
+  } catch {
+    return text;
   }
-  const nodes = report.experiment.nodes?.names;
-  return nodes ? `nodes ${nodes.join(", ")}` : `at most ${report.experiment.blastRadius.maxPods ?? 1} pod(s)`;
 }
 
 function Seen({ seen }: { seen: Snapshot | null | undefined }) {
   if (!seen) return "not recorded";
-  const names = seen.nodes?.length ? seen.nodes : (seen.pods ?? []);
-  const ready = seen.nodes?.length ? seen.readyNodes : seen.ready;
-  return `${names.join(", ") || "none"} (${ready?.length ?? 0} ready)`;
-}
-
-const Code = ({ children }: { children: ReactNode }) => (
-  <Box component="code" sx={{ fontFamily: MONO, fontSize: 13 }}>
-    {children}
-  </Box>
-);
-
-function Facts({ facts }: { facts: [string, ReactNode][] }) {
-  return (
-    <Box
-      component="dl"
-      sx={{
-        m: 0,
-        display: "grid",
-        gridTemplateColumns: { xs: "minmax(0, 1fr)", sm: "160px minmax(0, 1fr)" },
-        columnGap: 2,
-        rowGap: { xs: 0, sm: 1 },
-        fontSize: 14,
-        "& dt": { color: "text.secondary" },
-        "& dd": { m: 0, mb: { xs: 1.25, sm: 0 } },
-      }}
-    >
-      {facts.map(([label, value]) => (
-        <Box key={label} sx={{ display: "contents" }}>
-          <dt>{label}</dt>
-          <dd>{value}</dd>
-        </Box>
-      ))}
-    </Box>
-  );
+  const nodes = Boolean(seen.nodes?.length);
+  const names = (nodes ? seen.nodes : seen.pods) ?? [];
+  const ready = (nodes ? seen.readyNodes : seen.ready) ?? [];
+  const away = seen.cordonedNodes?.length ? `, ${seen.cordonedNodes.join(", ")} cordoned` : "";
+  return `${names.join(", ") || "none"} (${ready.length} ready${away})`;
 }
 
 const DOTS: Record<StoryEvent["kind"], string> = {
-  check: "var(--mark-ok)",
-  restore: "var(--mark-ok)",
+  check: "var(--line3)",
+  restore: "primary.main",
   fault: "var(--mark-fault)",
   failure: "var(--mark-fail)",
   abort: "var(--mark-fail)",

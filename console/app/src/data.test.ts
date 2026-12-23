@@ -59,7 +59,7 @@ describe("runs", () => {
     );
     const [row, ...others] = byExperiment([...runs, run({ dryRun: true, experiment: "dry" })]);
     expect(others.map((o) => [o.name, o.recent.length])).toEqual([["dry", 0]]);
-    expect(row?.count).toBe(12);
+    expect(row?.runs.length).toBe(12);
     expect(row?.latest.id).toBe("checkout/11");
     expect(row?.recent.map((r) => r.id)).toEqual(runs.slice(2).map((r) => r.id));
   });
@@ -80,7 +80,7 @@ describe("suggestions", () => {
 
   it("say where the limit is once it is found", () => {
     const held = Array.from({ length: 4 }, () => ({}));
-    const broke = { maxPods: 2, outcome: "refuted", failedProbes: ["p95"] } as const;
+    const broke = { maxPods: 2, outcome: "refuted" as const, failedProbes: ["p95"] };
     const [first] = suggest(daily(...held, broke, broke), NOW);
     expect(first?.rule).toBe("repeated-refutation");
     expect(first?.title).toBe("checkout holds at 1 pod and breaks at 2");

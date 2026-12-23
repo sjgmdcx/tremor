@@ -203,3 +203,9 @@ def test_runs_without_a_cluster_stay_apart_when_there_are_two_to_choose_from(
     for minutes, uid in enumerate((None, "aaaa", "bbbb")):
         store(tmp_path, result(minutes=minutes, cluster_uid=uid))
     assert [r["cluster"] for r in _index(tmp_path).snapshot().runs] == ["bbbb", "aaaa", None]
+
+
+def test_an_abort_that_was_expected_is_not_a_finding(tmp_path: Path) -> None:
+    for minutes in (0, 5):
+        store(tmp_path, result(refuted=True, expect="aborted", minutes=minutes))
+    assert _index(tmp_path).snapshot().findings == []

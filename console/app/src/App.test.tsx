@@ -157,7 +157,7 @@ it("says so when a run is not there", async () => {
 it("links each finding to the latest run that shows it", async () => {
   serve({ findings, runs: runList([]) });
   open("#/findings");
-  const row = (await screen.findByText("Hypothesis refuted")).closest("tr") as HTMLElement;
+  const row = (await screen.findByRole("link", { name: "Hypothesis refuted" })).closest("tr") as HTMLElement;
   const links = within(row).getAllByRole("link").map((link) => link.getAttribute("href"));
   expect(links).toContain("#/runs/cart/20261221T100000.000000Z");
   expect(links).toContain("#/findings/f-1");
@@ -192,5 +192,5 @@ it("moves between pages without a reload", async () => {
 it("names a run that was refused", async () => {
   serve({ runs: runList([run({ outcome: "refused", restoreOk: null })]) });
   open("#/runs");
-  expect(await screen.findByText("Refused")).toBeTruthy();
+  expect(await screen.findByText("Refused", { selector: "span" })).toBeTruthy();
 });

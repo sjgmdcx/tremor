@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { get } from "./api";
+import { get, getText } from "./api";
 
 export interface Loaded<T> {
   data: T | null;
@@ -10,6 +10,17 @@ export interface Loaded<T> {
 
 /** Reads a path when it changes, on reload, and when the tab comes back into view. */
 export function useLoad<T>(path: string): Loaded<T> {
+  return useAnswer<T>(path, get);
+}
+
+export function useText(path: string): Loaded<string> {
+  return useAnswer<string>(path, getText);
+}
+
+function useAnswer<T>(
+  path: string,
+  ask: (path: string, signal: AbortSignal) => Promise<T>,
+): Loaded<T> {
   const [turn, setTurn] = useState(0);
   const [state, setState] = useState<{ path: string; data: T | null; problem: string | null }>();
   const [loading, setLoading] = useState(true);
@@ -18,7 +29,7 @@ export function useLoad<T>(path: string): Loaded<T> {
   useEffect(() => {
     const stop = new AbortController();
     setLoading(true);
-    get<T>(path, stop.signal)
+    ask(path, stop.signal)
       .then((data) => setState({ path, data, problem: null }))
       .catch((error: Error) => {
         if (stop.signal.aborted) return;
@@ -33,7 +44,7 @@ export function useLoad<T>(path: string): Loaded<T> {
         if (!stop.signal.aborted) setLoading(false);
       });
     return () => stop.abort();
-  }, [path, turn]);
+  }, [path, turn, ask]);
 
   useEffect(() => {
     const seen = () => {

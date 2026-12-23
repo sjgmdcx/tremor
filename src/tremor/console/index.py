@@ -139,13 +139,16 @@ def summarise(run: str, record: dict[str, Any]) -> dict[str, Any]:
 
 
 def _for_findings(summary: dict[str, Any]) -> dict[str, Any]:
+    """The run as :func:`derive_findings` reads it. An abort that was expected is no weakness."""
+    expected = summary["outcome"] == "expected"
+    symptoms = summary["symptoms"]
     return {
         "experiment": {"metadata": {"name": summary["experiment"]}},
         "context": summary["context"],
         "startedAt": summary["startedAt"],
         "dryRun": summary["dryRun"],
-        "verdict": summary["verdict"],
-        "symptoms": summary["symptoms"],
+        "verdict": "held" if expected else summary["verdict"],
+        "symptoms": [s for s in symptoms if not expected or s != Symptom.ABORT_TRIPPED.value],
         "_path": summary["id"],
     }
 

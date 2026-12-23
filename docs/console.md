@@ -1,6 +1,6 @@
 # The console
 
-`tremor console` serves a web page of the runs in a report store: each run with its probe chart, events, blast radius and approval, the findings across them, and a PDF report of any run. It only reads. It cannot start, stop or approve a run, and it has no access to a cluster.
+`tremor console` serves a web page of the runs in a report store: each experiment and its runs, with the probe chart, events, blast radius and approval of each, the findings across them, what to try next, and a PDF report of any run. It only reads. It cannot start, stop or approve a run, and it has no access to a cluster.
 
 ## On your machine
 
@@ -11,7 +11,7 @@ uv run tremor console --report-dir DIR
 uv run tremor console --bucket        # reads reports.bucket from the tool config
 ```
 
-Then open http://localhost:8765. `--port` changes the port.
+Then open http://localhost:8080. `--port` changes the port.
 
 ## In the cluster
 
@@ -47,10 +47,35 @@ If the tool config has a volume and a bucket, the console reads the volume. Set 
 
 ## What it shows
 
-- The newest 1,000 runs in the store. It says how many older ones it left out.
-- A report it cannot read, such as one from a newer Tremor, is listed with the reason, not hidden.
-- If the store stops answering, it keeps showing what it last read, with a warning.
+| Page | What is on it |
+| --- | --- |
+| Experiments | Each experiment, its fault, blast radius, last ten runs and latest result, with the one to look at first at the top. Open one for the experiment as it last ran, what it does in words, and its run history. |
+| Runs | Every stored run, with search and a filter by result. Open one for its probe chart, targets, restore, events, approval, and where its result was sent. |
+| Findings | What `tremor findings` derives, with the evidence behind each. The SRE events tab shows which runs reached which sink. |
+| Insights | What to do next, from fixed rules over the stored runs. |
+
+A few things to know when you read it:
+
+- It knows only what is in the stored reports. An experiment that has never run is not listed. Nor are a schedule's next start, the change windows, the kill switch or a run in progress: `kubectl` and `tremor halt --status` show those.
+- It lists the newest 1,000 runs, and says how many older ones it left out.
+- A report it cannot read, such as one from a newer Tremor, is listed as an unknown format. Open it to see the raw record.
+- If the store stops answering, the pages keep what they last read, with a warning.
+- Every cluster's runner calls its context `in-cluster`. If the store holds runs from more than one cluster, the pages tell them apart by cluster UID, and never add two clusters into one finding. Runs from before Tremor recorded the UID are counted with the only cluster known by that context name, if there is just one.
+- An abort that was expected (`--expect aborted`) is not a finding here. `tremor findings` still lists it.
+- On the chart, a Prometheus probe with an upper limit is drawn to scale against that limit. Any other check is short if it passed and tall if it failed.
 - The record holds when the fault started. When it ended and when the blast radius was back are worked out from the checks, so those edges on the chart are right to about one probe interval.
+
+### The rules behind Insights
+
+| Suggestion | When |
+| --- | --- |
+| Fix first | The last two completed runs were refuted. With fewer than five completed runs it is an early signal. |
+| Blocked | The last three runs failed a probe before the fault. |
+| Raise the bar | Five or more runs in a row held at one `maxPods`, and more ready pods than that would still be left. |
+| Stale | No completed run in 30 days. |
+| Early signal | Restore got slower in most of the last eight runs, and the latest is 25% above their median. |
+
+The numbers are a judgement. There is no run history to tune them against yet. Dry runs and observed faults are left out. A dismissed suggestion is hidden for 30 days in that browser only.
 
 ## The PDF report
 
@@ -62,4 +87,4 @@ Reports are not redacted. A PDF can hold probe URLs, error text and the context 
 
 ## Working on the pages
 
-The pages are React and Material UI, in `console/app`. `npm run dev` there serves them with reload, and passes API calls to a `tremor console` on port 8765. `make console-check` runs the type check and tests. `make console` builds them into `src/tremor/console/static`, which is not in git. The image workflow builds them for the image.
+The pages are React and Material UI, in `console/app`. `npm run dev` there serves them with reload, and passes API calls to `tremor console --port 8765`. `make console-check` runs the type check and tests. `make console` builds them into `src/tremor/console/static`, which is not in git. The image workflow builds them for the image.
