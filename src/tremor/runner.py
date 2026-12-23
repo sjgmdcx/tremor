@@ -54,7 +54,7 @@ from tremor.ledger import Ledger, OpenFault, entry_name
 from tremor.lifecycle import LifecycleState
 from tremor.platforms import PlatformDelivery
 from tremor.probes import ProbeEvaluator, ProbeOutcome, Prober
-from tremor.schema import Experiment, Probe
+from tremor.schema import Experiment, KubernetesProbe, Probe
 from tremor.sensitivity import CONDITIONAL, INTERNAL, PUBLIC, level
 from tremor.signed_approval import Proof
 from tremor.sink import SinkDelivery
@@ -66,6 +66,10 @@ _TICK_SECONDS = 1.0
 MAX_CONCURRENT_PROBES = 16
 #: How long a round that has to abort waits for the probes that have not answered yet.
 _ABORT_GRACE_SECONDS = 1.0
+#: How long the final check gives a workload's or budget's status to catch up. Kubernetes
+#: updates it a moment after the pods the restore waited for are ready.
+CONTROLLER_LAG_SECONDS = 5.0
+_LAG_POLL_SECONDS = 0.5
 
 
 class RunStatus(str, Enum):
@@ -224,6 +228,11 @@ def handle_sigterm() -> Iterator[None]:
         signal.signal(signal.SIGTERM, previous)
 
 
+def _lags(probe: Probe) -> bool:
+    """Whether a controller writes the number, some time after the pods have changed."""
+    return isinstance(probe, KubernetesProbe) and probe.check != "restart-count"
+
+
 #: A probe's place in the experiment file, and its result.
 _Answer = tuple[int, ProbeResult]
 
@@ -235,12 +244,14 @@ class _Session:
         prober: ProbeEvaluator,
         clock: Callable[[], float],
         *,
+        sleep: Callable[[float], None] = time.sleep,
         enforce_aborts: bool = True,
         on_result: Callable[[ProbeResult], None] | None = None,
     ) -> None:
         self.experiment = experiment
         self.prober = prober
         self.clock = clock
+        self.sleep = sleep
         self.enforce_aborts = enforce_aborts
         self.on_result = on_result
         #: Called while probes run during the fault, so slow ones cannot delay a stop.
@@ -253,6 +264,11 @@ class _Session:
     def _one(self, probe: Probe, phase: str) -> ProbeResult:
         try:
             outcome = self.prober.evaluate(probe)
+            if phase == "after" and _lags(probe):
+                deadline = self.clock() + CONTROLLER_LAG_SECONDS
+                while not outcome.ok and self.clock() < deadline:
+                    self.sleep(_LAG_POLL_SECONDS)
+                    outcome = self.prober.evaluate(probe)
         except Exception as exc:  # a bug in a probe must not stop the restore path
             outcome = ProbeOutcome(ok=False, detail=f"probe raised {type(exc).__name__}: {exc}")
         return ProbeResult(
@@ -613,6 +629,7 @@ def run_experiment(
         experiment,
         prober or Prober(),
         clock,
+        sleep=sleep,
         enforce_aborts=not observe,
         on_result=on_result,
     )

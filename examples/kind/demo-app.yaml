@@ -52,6 +52,17 @@ spec:
       targetPort: 80
       nodePort: 30080
 ---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: demo
+  namespace: tremor-demo
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app: demo
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:

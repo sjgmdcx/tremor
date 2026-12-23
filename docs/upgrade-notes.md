@@ -2,6 +2,19 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## Kubernetes probes
+
+**New**
+
+- Probes of type `kubernetes` check available replicas, PodDisruptionBudgets and container restarts. In the cluster, list the namespaces they may read in `probes.kubernetes.namespaces`. See [Probes](../README.md#probes).
+- `range` on a Prometheus probe judges a window instead of one moment, for SLO burn rates.
+- `report.json` has a new symptom, `kubernetes_threshold`. Consumers that know the fixed list need to add it.
+
+**Changed behaviour**
+
+- The probes of a round run at the same time instead of one after another. Targets see the requests together, and `elapsedSeconds` within a round can be out of order.
+- A run stops for an abort condition or the kill switch without waiting for probes that have not answered. The report leaves those checks out.
+
 ## Authenticated approvals
 
 **Do this before you upgrade a cluster**

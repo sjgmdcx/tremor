@@ -37,6 +37,9 @@ pytestmark = [
 ]
 
 HERE = Path(__file__).parent / "helm"
+KUBERNETES_PROBES = (
+    Path(__file__).resolve().parents[2] / "examples" / "kind" / "demo-kubernetes-probes.tremor.yaml"
+)
 #: Made by `make helm-up`, which lists its public half in the installed tool config.
 APPROVER_KEY = Path(__file__).resolve().parents[2] / ".kind" / "approver"
 
@@ -103,6 +106,10 @@ def test_crds_are_in_the_group_the_values_chose() -> None:
         (JOB, "patch", "deployments.apps", "tremor-demo", True),
         (JOB, "patch", "deployments.apps", "default", False),
         (JOB, "delete", "deployments.apps", "tremor-demo", False),
+        # Kubernetes probes may read where the values list them, and nowhere else.
+        (JOB, "get", "poddisruptionbudgets.policy", "tremor-demo", True),
+        (JOB, "get", "poddisruptionbudgets.policy", "default", False),
+        (JOB, "patch", "poddisruptionbudgets.policy", "tremor-demo", False),
         (JOB, "patch", "nodes", None, False),
         (JOB, "get", "secrets", NS, False),
         (JOB, "create", "pods", "tremor-demo", False),
@@ -816,7 +823,11 @@ def test_a_basic_run_with_only_the_charts_permissions(
 
     The full report is still readable from the volume once the Job and its pod are gone.
     """
-    name = _start(tmp_path)
+    demo = yaml.safe_load((HERE / "demo-in-cluster.yaml").read_text(encoding="utf-8"))
+    steady = demo["spec"]["steadyState"]
+    example = yaml.safe_load(KUBERNETES_PROBES.read_text(encoding="utf-8"))
+    steady["probes"] += example["spec"]["steadyState"]["probes"]
+    name = _start(tmp_path, steadyState=steady)
     status = _wait_for(name, FINISHED)
     job = status.get("job")
     detail = f"{status}\n{_logs(job)}"

@@ -160,6 +160,15 @@ faults:
   runtimeOutage:
     enabled: false
 
+# What run Jobs may read for probes. Separate from faults, because a probe may watch a
+# namespace Tremor never injects into. Bound per namespace with a RoleBinding.
+probes:
+  # For probes of type kubernetes: get Deployments, StatefulSets and
+  # PodDisruptionBudgets, and list pods. Pod specs are readable with it. List the blast
+  # radius's namespace too if an experiment there uses such a probe.
+  kubernetes:
+    namespaces: []
+
 # Admission policies the API server enforces on the runner and Job accounts, and on
 # nobody else:
 # - pods are deleted or evicted, and workloads scaled down or restarted, only in

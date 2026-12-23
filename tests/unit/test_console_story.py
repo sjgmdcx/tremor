@@ -254,7 +254,7 @@ def test_lanes_for_kubernetes_probes_and_range_queries() -> None:
         ("burn", "value 20 not < 14.4 (worst of 21 samples over 300s)"),
     ]
     story = _tell(
-        experiment=experiment(steadyState=steady),
+        experiment=experiment(steadyState=steady, abortConditions=[]),
         probe_results=[first.model_copy(update={"name": n, "detail": d}) for n, d in checks],
     )
     assert [(lane["expects"], lane["limit"], lane["values"]) for lane in story["lanes"]] == [

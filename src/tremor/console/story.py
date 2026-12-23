@@ -16,7 +16,7 @@ from tremor.report import _VERBS
 from tremor.runner import RunStatus
 from tremor.symptoms import Symptom
 
-#: How a Prometheus probe words a measured value. See ``tremor.probes``.
+#: How a measuring probe words its value. See ``tremor.probes``.
 _VALUE = re.compile(r"value (\S+) ")
 
 
@@ -198,6 +198,23 @@ def _measured(detail: str) -> float | None:
         return None
 
 
+_CHECKS = {
+    "available-replicas": "available replicas",
+    "disruptions-allowed": "disruptions allowed",
+    "restart-count": "restarts",
+}
+
+
+def _reads(probe: dict[str, Any]) -> str:
+    """What a measuring probe compares."""
+    if probe["type"] == "kubernetes":
+        return f"Kubernetes, {_CHECKS.get(probe['check'], probe['check'])}"
+    window = probe.get("range")
+    if window:
+        return f"Prometheus, {window['reduce']} over {window['window']}s"
+    return "Prometheus,"
+
+
 def _lanes(record: dict[str, Any]) -> list[dict[str, Any]]:
     """What each probe expects and, where it measures against an upper limit, each value."""
     lanes = []
@@ -206,8 +223,8 @@ def _lanes(record: dict[str, Any]) -> list[dict[str, Any]]:
         most, expects = None, str(probe["type"])
         if probe["type"] == "http":
             expects = f"HTTP, expect {probe.get('expectStatus', 200)}"
-        elif probe["type"] == "prometheus":
-            expects = f"Prometheus, {probe['comparator']} {probe['threshold']:g}"
+        elif probe["type"] in {"prometheus", "kubernetes"}:
+            expects = f"{_reads(probe)} {probe['comparator']} {probe['threshold']:g}"
             if probe["comparator"] in {"<", "<="} and probe["threshold"] > 0:
                 most = probe["threshold"]
         values = [_measured(c["detail"]) if most is not None else None for c in checks]
