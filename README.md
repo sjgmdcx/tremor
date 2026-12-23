@@ -1,4 +1,9 @@
-# Tremor
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/tremor-dark.svg">
+    <img src="docs/brand/tremor-light.svg" alt="Tremor" height="56">
+  </picture>
+</h1>
 
 **Chaos-as-Code (CaC) for Kubernetes.** Write a chaos experiment once as a YAML file, run it against pods, nodes or a kind control plane, and get a verdict with the evidence to back it.
 
