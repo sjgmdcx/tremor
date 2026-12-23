@@ -73,6 +73,7 @@ The report names each signer, how they signed and the fingerprint of the key. It
 - **A signature does not name a cluster.** A signed approval is good in any cluster that has the same Experiment and lists the same key, until `validHours` has passed. If staging and production must be approved apart, give them different experiment names or approver keys.
 - **The console's key speaks for everyone who has `signIn`.** Whoever reads it can approve as any of them, or as two of them under `fourEyes`. Keep it in a Secret that few can read. Where that is not enough, give approvers `sshKeys` only.
 - **A cluster administrator can get round it**, by changing the tool config or creating their own pod. Approvals guard against mistakes and against people with less access.
+- **"Used once" is kept in the approval's status, not in the signature.** Someone who may delete and create approvals can put a used one back, and it can run again until `validHours` has passed. A schedule's approval does not age, so after deleting one to stop a schedule, also change or delete the Experiment. Give people the right to delete approvals sparingly.
 - Hardware-backed keys (`sk-ssh-ed25519`, `sk-ecdsa`) and SSH certificates are not accepted yet.
 - `tremor approve` without `--as-resource`, `tremor remediate approve` and GitHub-hosted runs are not signed by Tremor.
 

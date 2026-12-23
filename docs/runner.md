@@ -38,7 +38,7 @@ A time that does not run is recorded in `runs`, and as the Experiment's `lastRef
 
 The schedule stops when:
 
-- the approval is deleted, or someone who signed it is taken off `approvals.approvers`
+- the approval is deleted (see [its limits](approvals.md#limits)), or someone who signed it is taken off `approvals.approvers`
 - the Experiment's spec changes, which makes the approval `Stale`
 - the last day in `until` has passed
 - a Job ends without a result or its restore fails. The approval becomes `Failed`, so the next run does not start on top of possible damage. Approve again once the target is healthy.
