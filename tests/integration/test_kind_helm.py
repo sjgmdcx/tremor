@@ -929,7 +929,11 @@ def test_workload_faults_run_with_only_the_charts_permissions(
 
 
 def test_a_refutation_is_served_before_the_run_is_over(tmp_path: Path, demo_labelled: None) -> None:
-    """What lets another tool stop its own fault at once. The fragile app has one pod."""
+    """What lets another tool stop its own fault at once. The fragile app has one pod.
+
+    The first check comes as soon as the pod is deleted. If that one refuted the run, no poll
+    might ever see it pass. Three failures take two seconds, and the pod is gone for five.
+    """
     host = "fragile.tremor-demo.svc.cluster.local"
     probe = {"name": "fragile-responds", "type": "http", "url": f"http://{host}/"}
     name = _start(
@@ -937,10 +941,10 @@ def test_a_refutation_is_served_before_the_run_is_over(tmp_path: Path, demo_labe
         steadyState={
             "allowedHosts": [host],
             "intervalSeconds": 1,
-            "probes": [{**probe, "expectStatus": 200, "timeoutSeconds": 1}],
+            "probes": [{**probe, "expectStatus": 200, "timeoutSeconds": 1, "toleratedFailures": 2}],
         },
         blastRadius={"namespace": DEMO, "labelSelector": "app=fragile", "maxPods": 1},
-        abortConditions=[{"probe": "fragile-responds", "consecutiveFailures": 1}],
+        abortConditions=[{"probe": "fragile-responds", "consecutiveFailures": 3}],
     )
     deadline = time.monotonic() + 120
     seen: list[tuple[int, str]] = []
