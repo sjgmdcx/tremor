@@ -2,6 +2,12 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## Starter experiments
+
+**New**
+
+- `tremor init` writes starter experiments for a web, worker or stateful workload into `experiments/`. It changes nothing that is there. See [Starter experiments](starters.md).
+
 ## Targeting
 
 **Do this before you upgrade a cluster**

@@ -228,7 +228,7 @@ def _host_shape_ok(host: str) -> bool:
     return True
 
 
-def _probe_host(url: str) -> str:
+def probe_host(url: str) -> str:
     """Return the lower-cased host of a probe URL, or raise ValueError."""
     try:
         parts = urlsplit(url)
@@ -273,7 +273,7 @@ class SteadyState(_Model):
         for probe in self.probes:
             if isinstance(probe, KubernetesProbe):
                 continue  # it calls the API server the run already uses, and no URL
-            host = _probe_host(probe.url)
+            host = probe_host(probe.url)
             if host not in allowed:
                 raise ValueError(
                     f"probe {probe.name!r} calls host {host!r}, which is not in "
