@@ -91,7 +91,7 @@ A delivered experiment waits as `AwaitingApproval`. To run it, commit a signed a
 
 ```sh
 tremor approve experiments/shop/checkout/loses-a-pod.yaml --by alice --as-resource \
-  --sign-with ~/.ssh/id_ed25519.pub > experiments/shop/checkout/loses-a-pod.approval.yaml
+  --sign-with ~/.ssh/id_ed25519 > experiments/shop/checkout/loses-a-pod.approval.yaml
 ```
 
 An approval covers one run of that exact spec. To repeat it, add a [`schedule`](runner.md#schedules) before you approve. See [Approvals](approvals.md).
