@@ -68,7 +68,7 @@ Whether this gap matters to enough teams is an open question we are testing, not
 
 - Adapters that let Tremor start faults in more tools, such as Gremlin, LitmusChaos and Azure Chaos Studio. Each tool supports different faults, so an adapter rejects a file it cannot run rather than approximating it. A tool that must be installed in the cluster has to be installed by you.
 - More fault types, such as DNS and HTTP faults.
-- Approving, starting and stopping runs from the [console](docs/console.md), with sign-in. 
+- Approving, starting and stopping runs from the [console](docs/console.md), with sign-in.
 - A library of ready-made experiments, and a GitHub Actions workflow that runs them on kind for every pull request.
 
 ## Related repositories
