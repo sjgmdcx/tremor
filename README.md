@@ -66,7 +66,7 @@ Whether this gap matters to enough teams is an open question we are testing, not
 
 ### Where it is going
 
-- Adapters that let Tremor start faults in more tools, such as Gremlin, LitmusChaos and Azure Chaos Studio. Each tool supports different faults, so an adapter rejects a file it cannot run rather than approximating it. A tool that must be installed in the cluster has to be installed by you.
+- Letting the chaos platforms you already use start a Tremor experiment as one of their own steps and read back its verdict, so Tremor adds to them rather than replacing them. The first candidates are platforms that can run a custom step, such as Steadybit, Harness and Chaos Mesh workflows. A platform would only ask for a run. It could not approve one, and Tremor's own limits would still apply. None of this is built yet.
 - More fault types, such as DNS and HTTP faults.
 - Approving, starting and stopping runs from the [console](docs/console.md), with sign-in.
 - A library of ready-made experiments, and a GitHub Actions workflow that runs them on kind for every pull request.

@@ -2,15 +2,7 @@
 
 An engine turns an engine-neutral :class:`~tremor.schema.Experiment` into a
 real fault and knows how to stop it. The runner only talks to this protocol,
-so the native Kubernetes engine and planned adapters for other fault injection
-systems (Gremlin and the cloud providers' services) are
-interchangeable.
-
-Planned mapping for the Gremlin adapter (not built yet): ``inject`` maps to
-``POST /attacks`` and returns the execution id in ``Injection.details``;
-``halt`` maps to halting that execution; ``snapshot`` and ``restore`` stay
-on the Kubernetes API so evidence and recovery are judged the same way
-whichever engine injected the fault.
+so the native Kubernetes, Chaos Mesh and chaosd engines are interchangeable.
 """
 
 from __future__ import annotations
