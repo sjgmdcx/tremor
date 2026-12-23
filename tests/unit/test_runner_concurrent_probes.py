@@ -185,3 +185,18 @@ def test_a_long_list_of_probes_runs_a_few_at_a_time(valid_yaml: str) -> None:
     result = _run(_experiment(valid_yaml, names), prober)
     assert 1 < most <= MAX_CONCURRENT_PROBES
     assert [r.name for r in result.probe_results if r.phase == "during"] == names
+
+
+def test_a_process_out_of_threads_still_probes(
+    valid_yaml: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pod can be at its process limit. The run must go on to restore, not crash."""
+
+    class NoThreads(threading.Thread):
+        def start(self) -> None:
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr("tremor.runner.threading.Thread", NoThreads)
+    result = _run(_experiment(valid_yaml, ["a", "b"]), ScriptedProber(FakeEngine()))
+    assert result.status is RunStatus.COMPLETED
+    assert [r.name for r in result.probe_results] == ["a", "b"] * 3

@@ -109,10 +109,7 @@ def test_a_workload_with_nothing_available_counts_as_zero() -> None:
 
 def test_a_stateful_set_in_another_namespace() -> None:
     api = FakeApi(workload(3))
-    fields: dict[str, Any] = {
-        "workload": {"kind": "StatefulSet", "name": "db"},
-        "namespace": "data",
-    }
+    db = {"kind": "StatefulSet", "name": "db"}
     assert reader(api).evaluate(replicas(workload=db, namespace="data")).ok
     assert api.calls == [("read_namespaced_stateful_set", "db", "data")]
 
