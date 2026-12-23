@@ -171,6 +171,14 @@ def test_remote_bind_with_flag_token_and_tls_is_accepted(tmp_path: Path) -> None
     )
 
 
+def test_the_newline_a_token_file_ends_with_is_not_part_of_the_token(mcp: MCPServer) -> None:
+    """kubectl create secret --from-file keeps it, and no client can send one."""
+    with _serving(make_http_server(mcp, _settings(token=f"{TOKEN}\n"))) as p:
+        _initialize(p)
+    with pytest.raises(HTTPConfigError, match="at least"):
+        check_settings(_settings(token="t" * (MIN_TOKEN_LENGTH - 1) + "\n"))
+
+
 def test_make_http_server_checks_settings(mcp: MCPServer) -> None:
     with pytest.raises(HTTPConfigError):
         make_http_server(mcp, _settings(token=None))
