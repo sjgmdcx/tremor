@@ -97,7 +97,5 @@ def test_the_runner_does_not_serve_it_without_a_token() -> None:
 def test_the_example_config_documents_a_valid_section() -> None:
     text = (Path(__file__).parents[2] / "config" / "tremor.example.yaml").read_text("utf-8")
     block = text[text.index("verdictEndpoint:") :].split("\n\n", 1)[0].splitlines()
-    uncommented = "\n".join(
-        [block[0].replace(" {}", ""), *(b.removeprefix("#") for b in block[1:])]
-    )
+    uncommented = "\n".join(line.removeprefix("#") for line in block)
     assert ToolConfig.model_validate(yaml.safe_load(uncommented)).verdict_endpoint is not None

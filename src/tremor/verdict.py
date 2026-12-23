@@ -157,9 +157,9 @@ class VerdictFeed:
         """The run is over and this is its verdict. Returns at once."""
         self._set(verdict, final=True)
 
-    def close(self, timeout: float = CLOSE_SECONDS) -> str | None:
+    def close(self, timeout: float | None = None) -> str | None:
         """Give the last write a bounded time. Returns what went wrong, if it did not land."""
-        self._thread.join(timeout)
+        self._thread.join(CLOSE_SECONDS if timeout is None else timeout)
         if not self._thread.is_alive():
             return None
         return self._problem or "the API server did not answer in time"
