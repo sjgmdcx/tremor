@@ -75,7 +75,7 @@ _VERBS = {
     "scale-down": ("Scaled down", "Would scale down"),
     "rollout-restart": ("Restarted", "Would restart"),
     "pod-stress": ("Stressed", "Would stress"),
-    "container-kill": ("Killed container", "Would kill container"),
+    "container-kill": ("Killed one container in", "Would kill one container in"),
     "network-latency": ("Delayed traffic of", "Would delay traffic of"),
     "network-loss": ("Dropped packets of", "Would drop packets of"),
     "network-partition": ("Cut off", "Would cut off"),
@@ -154,7 +154,7 @@ def render_markdown(result: RunResult) -> str:
         done, planned = _VERBS.get(exp.fault.type, ("Deleted", "Would delete"))
         verb = planned if result.injection.dry_run else done
         if isinstance(exp.fault, ContainerKillFault):
-            verb = f"{verb} `{exp.fault.container}` in"
+            verb = verb.replace("one container", f"container `{exp.fault.container}`")
         lines.append(f"{verb}: {_code_list(result.injection.targets)}.")
         if peers := result.injection.details.get("peers"):
             lines += ["", f"Peer pods, also touched: {_code_list(peers)}."]
