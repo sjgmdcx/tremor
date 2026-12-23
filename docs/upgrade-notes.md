@@ -2,6 +2,21 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## Sinks from run Jobs
+
+**Do this if your tool config has `sinks` and you use the in-cluster runner**
+
+- Put each sink's credential in the Secret named by `runner.credentialsSecret`. A run Job without one is now `Refused` before the fault.
+- Allow the sinks' hosts in `networkPolicy.job.extraEgress`, or nothing is delivered.
+
+**Fixed**
+
+- Run Jobs send their results to the `sinks` in the tool config. They used to ignore them, so only `tremor run` sent anything.
+
+**Changed behaviour**
+
+- Runs in a pod use the cluster's UID in the incident.io and PagerDuty deduplication key, so two clusters no longer share one alert. An incident.io alert opened by an earlier `tremor run` in a pod is not resolved by the next one that holds. Resolve it by hand.
+
 ## Pod stress and container kill through Chaos Mesh
 
 **New**

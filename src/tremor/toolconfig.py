@@ -27,7 +27,7 @@ the experiment. It lives at ``$TREMOR_CONFIG`` or ``~/.config/tremor/config.yaml
       ref: main
       project: {owner: acme, ownerType: org, number: 7}   # optional
       gate: label                      # or environment (required reviewers)
-    sinks:                             # where tremor run sends results; each off unless set
+    sinks:                             # where runs send results; each off unless set
       webhook: {url: https://hooks.example/tremor, format: json}
       incidentIo: {url: https://api.incident.io/v2/alert_events/http/ID, page: false}
       pagerduty: {trigger: false}

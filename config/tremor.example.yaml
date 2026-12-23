@@ -45,7 +45,7 @@ controlPlaneFaults:
 #   certFile: /etc/tremor/tls/client.pem
 #   keyFile: /etc/tremor/tls/client-key.pem
 
-# Where tremor run sends results. Each sink is off unless its section is present.
+# Where tremor run and run Jobs send results. Each sink is off unless its section is present.
 # Flags on tremor run override these; --no-config-sinks skips them for one run.
 sinks: {}
 #   webhook:                      # needs TREMOR_SINK_SECRET

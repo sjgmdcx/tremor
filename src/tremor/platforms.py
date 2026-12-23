@@ -33,6 +33,7 @@ from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
 
 from tremor import sink
+from tremor.kube import IN_CLUSTER
 from tremor.sink import PostFn, SinkError, event_fields, post_with_retries, validate_sink_url
 from tremor.symptoms import Symptom
 
@@ -94,8 +95,15 @@ def needs_attention(result: RunResult) -> bool:
 
 
 def dedup_key(result: RunResult) -> str:
-    """Stable per experiment and context, so repeats group and a later hold resolves."""
-    key = "\x1f".join([result.experiment.metadata.name, result.context or ""])
+    """Stable per experiment and cluster, so repeats group and a later hold resolves.
+
+    The cluster is the context name. In a pod that name is the same on every cluster, so
+    the cluster's UID is used there, if it could be read.
+    """
+    cluster = result.context or ""
+    if cluster == IN_CLUSTER and result.cluster_uid:
+        cluster = result.cluster_uid
+    key = "\x1f".join([result.experiment.metadata.name, cluster])
     return "tremor-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
 
 
