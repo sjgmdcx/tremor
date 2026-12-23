@@ -1,0 +1,229 @@
+{{- if .Values.mcp.enabled }}
+{{- $from := include "tremor.readsFrom" (list . "mcp") }}
+{{- $mcp := .Values.mcp }}
+{{- $name := include "tremor.mcpName" . }}
+{{- $secret := required "mcp.enabled needs mcp.credentials.existingSecret: a Secret with TREMOR_MCP_TOKEN" $mcp.credentials.existingSecret }}
+{{- $tls := required "mcp.enabled needs mcp.tls.existingSecret: a kubernetes.io/tls Secret, so the token is never sent in clear text" $mcp.tls.existingSecret }}
+# Reads stored reports and gives them to tools that hold the token, over TLS. Only the
+# three report tools are offered: nothing here can start, stop or approve a run.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mcp
+spec:
+  # Sessions are kept in memory, so there is one.
+  replicas: 1
+  # A ReadWriteOnce volume attaches to one node, so the old pod goes first.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "tremor.mcpSelector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "tremor.mcpSelector" . | nindent 8 }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- with $mcp.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include "tremor.toolConfig" . | sha256sum }}
+        {{- with $mcp.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mcp
+          image: {{ include "tremor.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - mcp
+            - --http
+            - --reports-only
+            - "--host=::"
+            - --allow-remote
+            - --port=8443
+            - --health-port=8766
+            - --tls-cert=/etc/tremor-tls/tls.crt
+            - --tls-key=/etc/tremor-tls/tls.key
+            {{- if eq $from "bucket" }}
+            - --bucket
+            {{- else }}
+            - --report-dir=/var/lib/tremor/reports
+            {{- end }}
+            - --allowed-host={{ $name }}
+            - --allowed-host={{ $name }}.{{ .Release.Namespace }}
+            - --allowed-host={{ $name }}.{{ .Release.Namespace }}.svc
+            - --allowed-host={{ $name }}.{{ .Release.Namespace }}.svc.cluster.local
+            {{- range $mcp.hosts }}
+            - {{ printf "--allowed-host=%s" . | quote }}
+            {{- end }}
+          env:
+            - name: TREMOR_CONFIG
+              value: /etc/tremor/config.yaml
+          envFrom:
+            - secretRef:
+                name: {{ $secret }}
+          ports:
+            - name: https
+              containerPort: 8443
+            - name: health
+              containerPort: 8766
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: health
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            # Until the first read of the store is done, which a large one makes slow.
+            timeoutSeconds: 10
+          volumeMounts:
+            - name: config
+              mountPath: /etc/tremor
+              readOnly: true
+            - name: tls
+              mountPath: /etc/tremor-tls
+              readOnly: true
+            {{- if eq $from "volume" }}
+            - name: reports
+              mountPath: /var/lib/tremor/reports
+              readOnly: true
+            {{- end }}
+          resources:
+            {{- toYaml $mcp.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "tremor.configName" . }}
+        - name: tls
+          secret:
+            secretName: {{ $tls }}
+        {{- if eq $from "volume" }}
+        - name: reports
+          persistentVolumeClaim:
+            claimName: {{ include "tremor.reportsClaim" . }}
+            readOnly: true
+        {{- end }}
+      {{- with $mcp.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $mcp.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $mcp.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+# No Role is bound to this account. It exists so the pod does not run as "default", and
+# for workload identity when the reports are in a bucket.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mcp
+  {{- with .Values.serviceAccounts.mcp.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mcp
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "tremor.mcpSelector" . | nindent 4 }}
+  ports:
+    - name: https
+      port: 443
+      targetPort: https
+      protocol: TCP
+{{- if .Values.networkPolicy.enabled }}
+{{- $extra := .Values.networkPolicy.mcp.extraEgress }}
+---
+# Ingress from mcp.allowFrom only. Egress only to the bucket, if reports are in one.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "tremor.mcpSelector" . | nindent 6 }}
+  policyTypes: ["Ingress", "Egress"]
+  {{- if $mcp.allowFrom }}
+  ingress:
+    - from:
+        {{- toYaml $mcp.allowFrom | nindent 8 }}
+      ports:
+        - port: 8443
+          protocol: TCP
+  {{- else }}
+  ingress: []
+  {{- end }}
+  {{- if or (eq $from "bucket") $extra }}
+  egress:
+    {{- if eq $from "bucket" }}
+    {{- if .Values.networkPolicy.dns.enabled }}
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    {{- end }}
+    # The bucket, and the cloud's token service for workload identity.
+    - ports:
+        - port: 443
+          protocol: TCP
+    {{- end }}
+    {{- with $extra }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- else }}
+  egress: []
+  {{- end }}
+{{- end }}
+{{- end }}

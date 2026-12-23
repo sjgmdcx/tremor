@@ -40,6 +40,9 @@ serviceAccounts:
   # role needs to list the bucket and get objects, not to write.
   console:
     annotations: {}
+  # The MCP pod's, which also only reads the bucket.
+  mcp:
+    annotations: {}
 
 runner:
   replicas: 2
@@ -102,6 +105,46 @@ console:
   # - namespaceSelector:
   #     matchLabels:
   #       kubernetes.io/metadata.name: ingress-nginx
+  resources:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# An optional pod that serves stored runs and findings to an incident or SRE tool over MCP
+# (Streamable HTTP), read-only, at https://<release>-mcp.<namespace>.svc/mcp. It cannot
+# start, stop or approve a run. It needs reports.volume or reports.bucket in the tool
+# config. See docs/resolve-ai.md for one such tool.
+mcp:
+  enabled: false
+  # volume or bucket. Only needed when the tool config has both; then empty is volume.
+  readFrom: ""
+  credentials:
+    # A Secret you create (never this chart). Its keys become the pod's environment:
+    #   TREMOR_MCP_TOKEN                          the bearer token callers send, at least
+    #                                             32 characters. Required
+    #   AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY  to read the bucket, unless it has
+    #                                             workload identity
+    existingSecret: ""
+  tls:
+    # A Secret of type kubernetes.io/tls, for example from cert-manager, whose certificate
+    # names the Service above. Required: the token is never sent in clear text. A renewed
+    # certificate is picked up without a restart.
+    existingSecret: ""
+  # More names callers use for it, such as an internal load balancer's. The Service's own
+  # names are always accepted; a request for any other is refused.
+  hosts: []
+  # NetworkPolicy peers that may reach it. Empty means nobody.
+  allowFrom: []
+  # - namespaceSelector:
+  #     matchLabels:
+  #       kubernetes.io/metadata.name: resolve
   resources:
     requests:
       cpu: 20m
@@ -235,6 +278,9 @@ networkPolicy:
   # DNS and HTTPS when the console reads a bucket or has sign-in, and the API server when
   # it takes approvals, else nothing. Add a rule for a store or provider on another port.
   console:
+    extraEgress: []
+  # DNS and HTTPS when the MCP pod reads a bucket, else nothing.
+  mcp:
     extraEgress: []
 
 podDisruptionBudget:
