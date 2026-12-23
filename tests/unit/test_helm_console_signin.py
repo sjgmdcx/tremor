@@ -7,6 +7,7 @@ from typing import Any
 
 import yaml
 
+from tremor.apigroup import DEFAULT_API_GROUP
 from tremor.cli import _parser
 
 from .helm_chart import (
@@ -23,7 +24,7 @@ from .psa import restricted_violations
 from .signers import CONSOLE, key_line
 
 NAME = "tremor-console"
-GROUP = "tremor.sjgmdcx.github.io"
+GROUP = DEFAULT_API_GROUP
 WHO = Subject(NAMESPACE, NAME)
 PROXY = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "ingress"}}}
 SECRET = {"existingSecret": "tremor-console"}

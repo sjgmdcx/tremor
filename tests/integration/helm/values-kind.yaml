@@ -2,6 +2,7 @@
 # workflow built for this commit, loaded into kind under a local tag.
 # A fork's own owner, so the run proves the runner and its Jobs follow a group
 # other than upstream's. make e2e-helm sets TREMOR_OWNER to match for the test.
+# config.toolConfig comes from tool-config.yaml, with the approver's public key filled in.
 owner: tremor-ci
 
 image:
@@ -9,15 +10,6 @@ image:
   digest: ""
   tag: ci
   pullPolicy: Never
-
-config:
-  toolConfig: |
-    reports:
-      volume:
-        claim: tremor-reports
-        retentionDays: 30
-    telemetry:
-      metrics: {}
 
 console:
   enabled: true

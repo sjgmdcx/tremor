@@ -37,6 +37,8 @@ pytestmark = [
 ]
 
 HERE = Path(__file__).parent / "helm"
+#: Made by `make helm-up`, which lists its public half in the installed tool config.
+APPROVER_KEY = Path(__file__).resolve().parents[2] / ".kind" / "approver"
 
 
 @pytest.fixture(autouse=True)
@@ -713,7 +715,7 @@ def _check_console(run: str, report: dict[str, Any]) -> None:
         assert read(f"{base}/api/v1/runs/{run}/report.pdf").startswith(b"%PDF-")
 
 
-def _start(tmp_path: Path, duration: str | None = None, **spec: Any) -> str:
+def _start(tmp_path: Path, duration: str | None = None, *, signed: bool = True, **spec: Any) -> str:
     """Apply the demo experiment and approve it. Returns the approval's name."""
     experiment = yaml.safe_load((HERE / "demo-in-cluster.yaml").read_text(encoding="utf-8"))
     experiment["apiVersion"] = api_version()
@@ -723,12 +725,14 @@ def _start(tmp_path: Path, duration: str | None = None, **spec: Any) -> str:
     path = tmp_path / "experiment.yaml"
     path.write_text(yaml.safe_dump(experiment), encoding="utf-8")
     kubectl("apply", "-f", str(path))
-    return _approve(path)
+    return _approve(path, signed=signed)
 
 
-def _approve(path: Path) -> str:
+def _approve(path: Path, *, signed: bool = True) -> str:
     name = f"demo-in-cluster-ci-{time.time_ns()}"
     args = ["approve", str(path), "--as-resource", "--by", "ci"]
+    if signed:
+        args += ["--sign-with", str(APPROVER_KEY)]
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         code = cli.main([*args, "--approval-name", name, "--namespace", NS])
@@ -798,6 +802,13 @@ def test_a_run_in_an_unlabelled_namespace_changes_nothing(
     assert kubectl("-n", DEMO, "get", "pods", "-l", "app=demo", "-o", "name") == before
 
 
+def test_an_approval_nobody_signed_is_refused(tmp_path: Path, demo_labelled: None) -> None:
+    """A name alone is a claim that anyone who can create the resource could make."""
+    status = _wait_for(_start(tmp_path, signed=False), FINISHED)
+    assert status["phase"] == "Refused", status
+    assert "job" not in status, status
+
+
 def test_a_basic_run_with_only_the_charts_permissions(
     tmp_path: Path, demo_labelled: None, reports_reader: dict[str, Any]
 ) -> None:
@@ -838,6 +849,8 @@ def test_a_basic_run_with_only_the_charts_permissions(
     assert report["runId"] == status["runId"]
     assert report["verdict"] == "held"
     assert report["approvedBy"] == "ci"
+    (signature,) = report["approvalSignatures"]
+    assert (signature["approver"], signature["method"]) == ("ci", "ssh")
     _check_console(stored["location"].removeprefix("pvc/tremor-reports/"), report)
     # Read with the Job account's own permission.
     uid = kubectl("get", "namespace", "kube-system", "-o", "jsonpath={.metadata.uid}")
