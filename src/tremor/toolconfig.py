@@ -62,6 +62,12 @@ the experiment. It lives at ``$TREMOR_CONFIG`` or ``~/.config/tremor/config.yaml
       metrics: {port: 9464}            # the runner's /metrics; off unless set
       events: true                     # Kubernetes Events on targets; the default
       otlp: {endpoint: http://otel-collector.monitoring:4318}   # off unless set
+    console:
+      signIn:                          # sign-in for a published console; see docs/console.md
+        issuer: https://login.acme.example
+        clientId: tremor-console
+        url: https://tremor.acme.example
+        viewers: ["@acme.example"]     # may read reports; approvers always may
 
 Credentials never go in this file. Each sink, tracker and bucket reads its credential from
 an environment variable, which a pod fills from a Secret. Unknown keys are refused,
@@ -551,6 +557,66 @@ AllowedContext = Annotated[
 ]
 
 
+def _https_or_loopback(url: str) -> str:
+    """An https URL, or plain http to this machine, for trying the console out."""
+    parts = urlsplit(url)
+    local = parts.hostname in {"localhost", "127.0.0.1", "::1"}
+    if not parts.hostname or parts.scheme not in {"https", "http"}:
+        raise ValueError("must be an https URL")
+    if parts.scheme == "http" and not local:
+        raise ValueError("must be an https URL; http is accepted for localhost only")
+    if parts.username or parts.password or parts.query or parts.fragment:
+        raise ValueError("must not have credentials, a query or a fragment")
+    return url
+
+
+class ConsoleSignInSettings(_Model):
+    """An OpenID Connect client for the console: who may open it, and as whom.
+
+    The client secret comes from ``$TREMOR_CONSOLE_CLIENT_SECRET``, never from here.
+    """
+
+    #: Exactly as the provider writes it in its tokens.
+    issuer: Annotated[str, AfterValidator(_https_or_loopback)]
+    client_id: str = Field(min_length=1, max_length=512)
+    #: Where people open the console. Register ``<url>/auth/callback`` with the provider.
+    url: Annotated[str, AfterValidator(_https_or_loopback)]
+    #: The claim that says who somebody is, compared with approvers' ``signIn``.
+    claim: str = Field(default="email", pattern=r"^[A-Za-z0-9_.:/-]{1,200}$")
+    scopes: list[str] = Field(default_factory=lambda: ["openid", "email", "profile"])
+    #: Who may read reports besides the approvers: a claim's value, or ``@example.com`` for
+    #: every address there.
+    viewers: list[str] = Field(default_factory=list)
+
+    @field_validator("url")
+    @classmethod
+    def _origin(cls, url: str) -> str:
+        if urlsplit(url).path not in {"", "/"}:
+            raise ValueError("must not have a path; give the console a host name of its own")
+        return url.rstrip("/").lower()
+
+    @field_validator("scopes")
+    @classmethod
+    def _scopes(cls, scopes: list[str]) -> list[str]:
+        if "openid" not in scopes:
+            raise ValueError("scopes must include openid")
+        return scopes
+
+    @field_validator("viewers")
+    @classmethod
+    def _viewers(cls, viewers: list[str]) -> list[str]:
+        for viewer in viewers:
+            if len(viewer.strip()) < 2 or "*" in viewer:
+                raise ValueError(
+                    f"viewers entry {viewer!r} must be a person, or @example.com for a domain"
+                )
+        return viewers
+
+
+class ConsoleSettings(_Model):
+    sign_in: ConsoleSignInSettings | None = None
+
+
 class ToolConfig(_Model):
     #: API group of Tremor's custom resources. Unset: $TREMOR_API_GROUP, else the default.
     #: Set it once, before installing the CRDs; see tremor.apigroup.
@@ -572,6 +638,7 @@ class ToolConfig(_Model):
     runner: RunnerSettings = Field(default_factory=RunnerSettings)
     reports: ReportSettings = Field(default_factory=ReportSettings)
     telemetry: TelemetrySettings = Field(default_factory=TelemetrySettings)
+    console: ConsoleSettings = Field(default_factory=ConsoleSettings)
 
     @field_validator("owner")
     @classmethod

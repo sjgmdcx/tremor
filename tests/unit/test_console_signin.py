@@ -112,7 +112,7 @@ def browser(idp: FakeIdp, tmp_path: Path, clock: list[float]) -> Iterator[Browse
         0,
         sign_in=SignIn(config(idp), CLIENT_SECRET, clock=lambda: clock[0]),
     )
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
     yield Browser(server.server_address[1], idp)
     server.shutdown()
     server.server_close()
@@ -186,7 +186,7 @@ def _forged(claims: dict[str, Any]) -> str:
         lambda c: {k: v for k, v in c.items() if k != "exp"},
         lambda c: {k: v for k, v in c.items() if k != "nonce"},
         _forged,
-        lambda c: jwt.encode(c, None, algorithm="none"),
+        lambda c: jwt.encode(c, "", algorithm="none"),
         lambda c: jwt.encode(c, "x" * 40, algorithm="HS256", headers={"kid": "one"}),
         lambda c: "not.a.token",
     ],
