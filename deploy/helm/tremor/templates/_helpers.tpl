@@ -10,6 +10,7 @@
 {{- define "tremor.runnerName" -}}{{ include "tremor.fullname" . }}-runner{{- end -}}
 {{- define "tremor.jobName" -}}{{ include "tremor.fullname" . }}-job{{- end -}}
 {{- define "tremor.consoleName" -}}{{ include "tremor.fullname" . }}-console{{- end -}}
+{{- define "tremor.mcpName" -}}{{ include "tremor.fullname" . }}-mcp{{- end -}}
 {{- define "tremor.configName" -}}{{ include "tremor.fullname" . }}-config{{- end -}}
 
 {{- define "tremor.labels" -}}
@@ -35,6 +36,11 @@ app.kubernetes.io/component: run
 {{- define "tremor.consoleSelector" -}}
 app.kubernetes.io/name: tremor
 app.kubernetes.io/component: console
+{{- end -}}
+
+{{- define "tremor.mcpSelector" -}}
+app.kubernetes.io/name: tremor
+app.kubernetes.io/component: mcp
 {{- end -}}
 
 {{/* The fork's tool config as a mapping, unvalidated (empty when none is given). */}}
@@ -181,18 +187,23 @@ that sets one of them to something else is refused rather than silently changed.
 {{- default "" (default dict $reports.volume).claim -}}
 {{- end -}}
 
-{{/* Where the console reads reports: "volume" or "bucket", whichever the tool config has. */}}
-{{- define "tremor.consoleReadsFrom" -}}
-{{- $reports := default dict (include "tremor.toolConfig" . | fromYaml).reports -}}
-{{- $from := .Values.console.readFrom -}}
+{{/*
+Where the console or the MCP pod reads reports: "volume" or "bucket", whichever the tool
+config has. Takes the root and the pod's key in the values.
+*/}}
+{{- define "tremor.readsFrom" -}}
+{{- $root := index . 0 -}}
+{{- $pod := index . 1 -}}
+{{- $reports := default dict (include "tremor.toolConfig" $root | fromYaml).reports -}}
+{{- $from := (get $root.Values $pod).readFrom -}}
 {{- if not (or $reports.volume $reports.bucket) -}}
-{{- fail "console.enabled needs reports.volume or reports.bucket in config.toolConfig: without a store there is nothing to show" -}}
+{{- fail (printf "%s.enabled needs reports.volume or reports.bucket in config.toolConfig: without a store there is nothing to show" $pod) -}}
 {{- end -}}
 {{- if not $from -}}
 {{- $from = ternary "volume" "bucket" (not (empty $reports.volume)) -}}
 {{- end -}}
 {{- if empty (get $reports $from) -}}
-{{- fail (printf "console.readFrom is %s but config.toolConfig has no reports.%s" $from $from) -}}
+{{- fail (printf "%s.readFrom is %s but config.toolConfig has no reports.%s" $pod $from $from) -}}
 {{- end -}}
 {{- $from -}}
 {{- end -}}

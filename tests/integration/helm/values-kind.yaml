@@ -14,6 +14,14 @@ image:
 console:
   enabled: true
 
+# The token and the certificate are made by make helm-up.
+mcp:
+  enabled: true
+  credentials:
+    existingSecret: tremor-mcp
+  tls:
+    existingSecret: tremor-mcp-tls
+
 faults:
   podDelete:
     namespaces: [tremor-demo]

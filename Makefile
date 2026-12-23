@@ -151,8 +151,18 @@ helm-image:
 	mkdir -p .kind
 	openssl rand -hex 32 > $@
 
+# The bearer token and the certificate of the MCP pod.
+.kind/mcp-token:
+	mkdir -p .kind
+	openssl rand -hex 32 > $@
+
+.kind/mcp.crt:
+	mkdir -p .kind
+	openssl req -x509 -newkey rsa:2048 -nodes -days 7 -keyout .kind/mcp.key -out $@ \
+		-subj /CN=tremor-mcp -addext subjectAltName=DNS:tremor-mcp.$(HELM_NAMESPACE).svc
+
 # Installs into a namespace that enforces Pod Security "restricted", as a fork should.
-helm-up: demo-up .kind/approver .kind/verdict-token
+helm-up: demo-up .kind/approver .kind/verdict-token .kind/mcp-token .kind/mcp.crt
 	kubectl --context kind-$(CLUSTER) create namespace $(HELM_NAMESPACE) --dry-run=client -o yaml | \
 		kubectl --context kind-$(CLUSTER) apply -f -
 	kubectl --context kind-$(CLUSTER) label namespace $(HELM_NAMESPACE) --overwrite \
@@ -160,6 +170,12 @@ helm-up: demo-up .kind/approver .kind/verdict-token
 	kubectl --context kind-$(CLUSTER) -n $(HELM_NAMESPACE) apply -f tests/integration/helm/reports-claim.yaml
 	kubectl --context kind-$(CLUSTER) -n $(HELM_NAMESPACE) create secret generic tremor-verdict \
 		--from-file=TREMOR_VERDICT_TOKEN=.kind/verdict-token --dry-run=client -o yaml | \
+		kubectl --context kind-$(CLUSTER) apply -f -
+	kubectl --context kind-$(CLUSTER) -n $(HELM_NAMESPACE) create secret generic tremor-mcp \
+		--from-file=TREMOR_MCP_TOKEN=.kind/mcp-token --dry-run=client -o yaml | \
+		kubectl --context kind-$(CLUSTER) apply -f -
+	kubectl --context kind-$(CLUSTER) -n $(HELM_NAMESPACE) create secret tls tremor-mcp-tls \
+		--cert=.kind/mcp.crt --key=.kind/mcp.key --dry-run=client -o yaml | \
 		kubectl --context kind-$(CLUSTER) apply -f -
 	sed "s|APPROVER_PUBLIC_KEY|$$(cat .kind/approver.pub)|" \
 		tests/integration/helm/tool-config.yaml > .kind/tool-config.yaml

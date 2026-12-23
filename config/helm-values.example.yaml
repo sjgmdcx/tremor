@@ -38,6 +38,19 @@ console:
     existingSecret: ""            # its client secret and signing key
   allowFrom: []                   # your ingress controller or gateway, as NetworkPolicy peers
 
+# The optional MCP pod: stored runs and findings for incident tools, read-only. Needs
+# reports in config/tremor.yaml. See docs/resolve-ai.md.
+mcp:
+  enabled: false
+  credentials:
+    existingSecret: ""            # a Secret with TREMOR_MCP_TOKEN
+  tls:
+    existingSecret: ""            # a kubernetes.io/tls Secret for the Service's name
+  allowFrom: []
+  # - namespaceSelector:
+  #     matchLabels:
+  #       kubernetes.io/metadata.name: resolve
+
 # Grant faults only where you run experiments. Nothing is granted by default. Each
 # namespace also needs the label <API group>/chaos=allowed, or the API server refuses.
 faults:

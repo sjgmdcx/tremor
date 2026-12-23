@@ -22,7 +22,9 @@ MAX_REPORT_BYTES = 32 * 1024 * 1024
 
 _EXPERIMENT = r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?"
 _RUN = r"\d{8}T\d{6}\.\d{6}Z(?:-\d+)?"
-_RECORD_KEY = re.compile(rf"(?P<run>{_EXPERIMENT}/{_RUN})/{re.escape(RECORD)}")
+#: The only names a store is ever asked for.
+RUN_ID = re.compile(rf"{_EXPERIMENT}/{_RUN}")
+_RECORD_KEY = re.compile(rf"(?P<run>{RUN_ID.pattern})/{re.escape(RECORD)}")
 
 
 class SourceError(Exception):

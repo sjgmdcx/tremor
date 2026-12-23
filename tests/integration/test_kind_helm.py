@@ -9,10 +9,13 @@ not own: the run deletes a demo pod.
 from __future__ import annotations
 
 import contextlib
+import http.client
 import io
 import json
 import os
 import re
+import socket
+import ssl
 import subprocess
 import time
 import urllib.request
@@ -43,6 +46,8 @@ KUBERNETES_PROBES = (
 #: Made by `make helm-up`, which lists its public half in the installed tool config.
 APPROVER_KEY = Path(__file__).resolve().parents[2] / ".kind" / "approver"
 VERDICT_TOKEN = APPROVER_KEY.with_name("verdict-token")
+MCP_TOKEN = APPROVER_KEY.with_name("mcp-token")
+MCP_CERT = APPROVER_KEY.with_name("mcp.crt")
 
 
 @pytest.fixture(autouse=True)
@@ -55,6 +60,7 @@ NS = "tremor-system"
 RUNNER = f"system:serviceaccount:{NS}:tremor-runner"
 JOB = f"system:serviceaccount:{NS}:tremor-job"
 CONSOLE = f"system:serviceaccount:{NS}:tremor-console"
+MCP = f"system:serviceaccount:{NS}:tremor-mcp"
 
 
 def kubectl(*args: str, stdin: str | None = None, check: bool = True) -> str:
@@ -133,6 +139,8 @@ def test_crds_are_in_the_group_the_values_chose() -> None:
         (CONSOLE, "get", "secrets", NS, False),
         (CONSOLE, "list", "pods", NS, False),
         (CONSOLE, "list", f"experiments.{api_group()}", NS, False),
+        (MCP, "get", "secrets", NS, False),
+        (MCP, "list", f"experiments.{api_group()}", NS, False),
     ],
 )
 def test_accounts_have_only_what_the_chart_grants(
@@ -683,11 +691,11 @@ def _read_stored_report(location: str, reader: dict[str, Any]) -> dict[str, Any]
 
 
 @contextlib.contextmanager
-def _port_forward() -> Iterator[str]:
+def _port_forward(target: str = "deploy/tremor-console", port: int = 8765) -> Iterator[str]:
     """The only way in to the console, as a user takes it. Yields its address."""
     command = ["kubectl", "--context", CONTEXT, "-n", NS, "port-forward"]
     with subprocess.Popen(  # noqa: S603
-        [*command, "deploy/tremor-console", ":8765"], stdout=subprocess.PIPE, text=True
+        [*command, target, f":{port}"], stdout=subprocess.PIPE, text=True
     ) as forward:
         try:
             assert forward.stdout is not None
@@ -696,6 +704,55 @@ def _port_forward() -> Iterator[str]:
             yield f"http://{line.split()[2]}"
         finally:
             forward.terminate()
+
+
+def _check_mcp(run: str) -> None:
+    """An incident tool's view: over TLS that it verifies, with the token, reports only."""
+    kubectl("-n", NS, "rollout", "status", "deploy/tremor-mcp", "--timeout=120s")
+    name = f"tremor-mcp.{NS}.svc"
+    context = ssl.create_default_context(cafile=str(MCP_CERT))
+
+    with _port_forward("service/tremor-mcp", 443) as base:
+        address = ("127.0.0.1", int(base.rsplit(":", 1)[1]))
+
+        def post(
+            message: dict[str, Any], session: str | None = None, token: str | None = None
+        ) -> tuple[int, str | None, Any]:
+            bearer = token or MCP_TOKEN.read_text(encoding="utf-8").strip()
+            headers = {
+                "Authorization": f"Bearer {bearer}",
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+            }
+            if session:
+                headers["Mcp-Session-Id"] = session
+            connection = http.client.HTTPSConnection(name, timeout=30, context=context)
+            plain = socket.create_connection(address, timeout=30)
+            connection.sock = context.wrap_socket(plain, server_hostname=name)
+            with contextlib.closing(connection):
+                body = json.dumps({"jsonrpc": "2.0", "id": 1, **message})
+                connection.request("POST", "/mcp", body, headers)
+                answer = connection.getresponse()
+                return answer.status, answer.getheader("Mcp-Session-Id"), json.load(answer)
+
+        hello = {"method": "initialize", "params": {"protocolVersion": "2025-03-26"}}
+        assert post(hello, token="x" * 32)[0] == 401
+        status, session, _ = post(hello)
+        assert status == 200
+        tools = post({"method": "tools/list"}, session)[2]["result"]["tools"]
+        assert {t["name"] for t in tools} == {"list_runs", "list_findings", "get_report"}
+
+        experiment, stored = run.split("/")
+        call = {"name": "list_runs", "arguments": {"experiment": experiment, "outcome": "held"}}
+        deadline = time.monotonic() + 60
+        while True:
+            result = post({"method": "tools/call", "params": call}, session)[2]["result"]
+            text = result["content"][0]["text"]
+            assert result["isError"] is False, text
+            if stored in {r["run"] for r in json.loads(text)["runs"]}:
+                break
+            assert time.monotonic() < deadline, text
+            time.sleep(2)
 
 
 def _check_console(run: str, report: dict[str, Any]) -> None:
@@ -892,7 +949,9 @@ def test_a_basic_run_with_only_the_charts_permissions(
     assert report["approvedBy"] == "ci"
     (signature,) = report["approvalSignatures"]
     assert (signature["approver"], signature["method"]) == ("ci", "ssh")
-    _check_console(stored["location"].removeprefix("pvc/tremor-reports/"), report)
+    stored_as = stored["location"].removeprefix("pvc/tremor-reports/")
+    _check_console(stored_as, report)
+    _check_mcp(stored_as)
     # Read with the Job account's own permission.
     uid = kubectl("get", "namespace", "kube-system", "-o", "jsonpath={.metadata.uid}")
     assert report["clusterUid"] == uid

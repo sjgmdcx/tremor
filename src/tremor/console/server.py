@@ -430,7 +430,8 @@ def make_health_server(index: RunIndex, port: int) -> ThreadingHTTPServer:
     return _AnyAddressServer(port, _Handler)
 
 
-def _source(args: Any) -> ReportSource:
+def report_source(args: Any) -> ReportSource:
+    """The store that ``--report-dir`` or ``--bucket`` names."""
     if not args.bucket:
         return DirectorySource(args.report_dir)
     bucket = load_tool_config().reports.bucket
@@ -445,7 +446,7 @@ def cmd_console(args: Any) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     servers: list[ThreadingHTTPServer] = []
     try:
-        index = RunIndex(_source(args))
+        index = RunIndex(report_source(args))
         if args.health_port is None:
             # At a terminal, say what is wrong now. In a pod, readiness says it.
             problem = index.snapshot().error
