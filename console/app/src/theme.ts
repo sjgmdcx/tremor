@@ -15,9 +15,12 @@ const LIGHT = {
   "--fault": "#6b2c06",
   "--restore-bg": "#d2e4ff",
   "--restore": "#0b3456",
+  "--here-bg": "#fbe07e",
+  "--here": "#2b2500",
   "--mark-ok": "#6b8fb0",
   "--mark-fail": "#c43b30",
   "--mark-fault": "#e07a3a",
+  "--mark-restore": "#24527a",
   "--rail": "#f1f3f8",
   "--high": "#ebeef4",
   "--code": "#fbfcfe",
@@ -38,9 +41,12 @@ const DARK = {
   "--fault": "#ffc8a6",
   "--restore-bg": "#1b4b73",
   "--restore": "#d2e4ff",
+  "--here-bg": "#57490a",
+  "--here": "#ffe68a",
   "--mark-ok": "#8fb4d8",
   "--mark-fail": "#e5584c",
   "--mark-fault": "#ff9a5c",
+  "--mark-restore": "#a5c8ff",
   "--rail": "#1d2024",
   "--high": "#272a2f",
   "--code": "#15181c",
@@ -55,7 +61,7 @@ export const theme = createTheme({
   colorSchemes: {
     light: {
       palette: {
-        primary: { main: "#24527a" },
+        primary: { main: "#2b303a" },
         secondary: { main: "#535f70" },
         error: { main: "#a3221b" },
         background: { default: "#f8f9fc", paper: "#ffffff" },
@@ -65,7 +71,7 @@ export const theme = createTheme({
     },
     dark: {
       palette: {
-        primary: { main: "#a5c8ff" },
+        primary: { main: "#f4cf55" },
         secondary: { main: "#bbc7db" },
         error: { main: "#ffb4ab" },
         background: { default: "#111418", paper: "#191c20" },
@@ -117,7 +123,8 @@ export const theme = createTheme({
       },
     },
     MuiTableRow: { styleOverrides: { root: { "&:last-child td": { borderBottom: 0 } } } },
-    MuiLink: { defaultProps: { underline: "hover" } },
+    // Links are near-black on light pages, so the underline is what marks them.
+    MuiLink: { defaultProps: { underline: "always" } },
     MuiAlert: { styleOverrides: { root: { borderRadius: 16 } } },
   },
 });

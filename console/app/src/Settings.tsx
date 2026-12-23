@@ -34,7 +34,7 @@ export function Settings() {
                 border: "1px solid",
                 borderColor: "divider",
                 cursor: "pointer",
-                "&:has(input:checked)": { bgcolor: "var(--restore-bg)", borderColor: "primary.main" },
+                "&:has(input:checked)": { bgcolor: "var(--rail)", borderColor: "primary.main" },
               }}
             >
               <Box

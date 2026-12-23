@@ -73,7 +73,7 @@ export function RunPage({ id }: { id: string }) {
             variant="outlined"
             href={downloadUrl(id, "report.pdf")}
             download
-            sx={{ bgcolor: "var(--restore-bg)", color: "var(--restore)", borderColor: "primary.main" }}
+            sx={{ bgcolor: "var(--here-bg)", color: "var(--here)", borderColor: "primary.main" }}
           >
             Download PDF
           </Button>
@@ -336,7 +336,7 @@ function Seen({ seen }: { seen: Snapshot | null | undefined }) {
 
 const DOTS: Record<StoryEvent["kind"], string> = {
   check: "var(--line3)",
-  restore: "primary.main",
+  restore: "var(--mark-restore)",
   fault: "var(--mark-fault)",
   failure: "var(--mark-fail)",
   abort: "var(--mark-fail)",

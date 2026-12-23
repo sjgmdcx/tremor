@@ -144,7 +144,6 @@ function ExperimentTable({ rows, tellApart }: { rows: ExperimentRow[]; tellApart
           <TableCell sx={{ maxWidth: 380, minWidth: 220 }}>
             <Link
               href={experimentHref({ name, cluster })}
-              underline="none"
               sx={{ fontSize: 15, fontWeight: 600 }}
             >
               {name}
