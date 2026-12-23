@@ -109,8 +109,11 @@ def test_a_workload_with_nothing_available_counts_as_zero() -> None:
 
 def test_a_stateful_set_in_another_namespace() -> None:
     api = FakeApi(workload(3))
-    fields = {"workload": {"kind": "StatefulSet", "name": "db"}, "namespace": "data"}
-    assert reader(api).evaluate(replicas(**fields)).ok
+    fields: dict[str, Any] = {
+        "workload": {"kind": "StatefulSet", "name": "db"},
+        "namespace": "data",
+    }
+    assert reader(api).evaluate(replicas(workload=db, namespace="data")).ok
     assert api.calls == [("read_namespaced_stateful_set", "db", "data")]
 
 
@@ -259,4 +262,4 @@ def test_a_failed_read_is_not_retried_behind_the_timeout(monkeypatch: pytest.Mon
     apis = kubeprobes.connect("kind-tremor")
     assert isinstance(apis.core, client.CoreV1Api)
     pool = apis.core.api_client.rest_client.pool_manager
-    assert pool.connection_pool_kw["retries"] is False
+    assert pool.connection_pool_kw["retries"].total is False

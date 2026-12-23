@@ -52,7 +52,7 @@ from tremor.ledger import Ledger, OpenFault, entry_name
 from tremor.lifecycle import LifecycleState
 from tremor.platforms import PlatformDelivery
 from tremor.probes import ProbeEvaluator, ProbeOutcome, Prober
-from tremor.schema import Experiment, HttpProbe, PrometheusProbe
+from tremor.schema import Experiment, Probe
 from tremor.sensitivity import CONDITIONAL, INTERNAL, PUBLIC, level
 from tremor.signed_approval import Proof
 from tremor.sink import SinkDelivery
@@ -240,7 +240,7 @@ class _Session:
         self._streaks: dict[str, int] = {}
         self._limits = {c.probe: c.consecutive_failures for c in experiment.abort_conditions}
 
-    def _one(self, probe: HttpProbe | PrometheusProbe, phase: str) -> ProbeResult:
+    def _one(self, probe: Probe, phase: str) -> ProbeResult:
         try:
             outcome = self.prober.evaluate(probe)
         except Exception as exc:  # a bug in a probe must not stop the restore path

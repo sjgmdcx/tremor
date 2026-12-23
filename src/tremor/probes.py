@@ -1,4 +1,4 @@
-"""Steady-state probes: HTTP checks and Prometheus instant queries.
+"""Steady-state probes: HTTP checks, Prometheus queries and Kubernetes API reads.
 
 A probe never raises for an unhealthy target. Timeouts, refused connections,
 bad status codes and unusable query results all come back as a failed
@@ -20,7 +20,7 @@ from typing import Any, Protocol
 
 from pydantic import BaseModel
 
-from tremor.schema import HttpProbe, PrometheusProbe
+from tremor.schema import HttpProbe, KubernetesProbe, Probe, PrometheusProbe
 from tremor.symptoms import Symptom
 
 #: ``fetch(method, url, timeout_seconds) -> (status, body)``.
@@ -49,7 +49,24 @@ class ProbeOutcome(BaseModel):
 
 
 class ProbeEvaluator(Protocol):
-    def evaluate(self, probe: HttpProbe | PrometheusProbe) -> ProbeOutcome: ...
+    def evaluate(self, probe: Probe) -> ProbeOutcome: ...
+
+
+class KubernetesChecks(Protocol):
+    def evaluate(self, probe: KubernetesProbe) -> ProbeOutcome: ...
+
+
+def judge(
+    value: float, comparator: str, threshold: float, breach: Symptom, note: str = ""
+) -> ProbeOutcome:
+    """Compare a measured value. The console reads the value back from this wording."""
+    passed = _COMPARATORS[comparator](value, threshold)
+    rel = comparator if passed else f"not {comparator}"
+    return ProbeOutcome(
+        ok=passed,
+        detail=f"value {value:g} {rel} {threshold:g}" + (f" ({note})" if note else ""),
+        symptom=None if passed else breach,
+    )
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -86,12 +103,25 @@ def urllib_fetch(method: str, url: str, timeout: float) -> tuple[int, bytes]:
 
 
 class Prober:
-    def __init__(self, fetch: Fetch | None = None) -> None:
-        self._fetch = fetch or urllib_fetch
+    """Evaluates probes. ``kubernetes`` reads the cluster for kubernetes probes."""
 
-    def evaluate(self, probe: HttpProbe | PrometheusProbe) -> ProbeOutcome:
+    def __init__(
+        self, fetch: Fetch | None = None, *, kubernetes: KubernetesChecks | None = None
+    ) -> None:
+        self._fetch = fetch or urllib_fetch
+        self._kubernetes = kubernetes
+
+    def evaluate(self, probe: Probe) -> ProbeOutcome:
         if isinstance(probe, HttpProbe):
             return self._http(probe)
+        if isinstance(probe, KubernetesProbe):
+            if self._kubernetes is None:
+                return ProbeOutcome(
+                    ok=False,
+                    detail="this run has no cluster to read",
+                    symptom=Symptom.PROBE_CONNECTION_ERROR,
+                )
+            return self._kubernetes.evaluate(probe)
         return self._prometheus(probe)
 
     def _get(self, method: str, url: str, timeout: float) -> tuple[int, bytes] | ProbeOutcome:
@@ -150,13 +180,7 @@ class Prober:
             return ProbeOutcome(
                 ok=False, detail="query returned NaN", symptom=Symptom.PROBE_INVALID_RESULT
             )
-        passed = _COMPARATORS[probe.comparator](value, probe.threshold)
-        rel = probe.comparator if passed else f"not {probe.comparator}"
-        return ProbeOutcome(
-            ok=passed,
-            detail=f"value {value:g} {rel} {probe.threshold:g}",
-            symptom=None if passed else Symptom.PROMETHEUS_THRESHOLD,
-        )
+        return judge(value, probe.comparator, probe.threshold, Symptom.PROMETHEUS_THRESHOLD)
 
 
 def _extract_value(payload: Any) -> float | ProbeOutcome:

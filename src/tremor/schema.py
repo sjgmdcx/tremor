@@ -86,6 +86,9 @@ class Metadata(_Model):
     description: str | None = None
 
 
+Comparator = Literal["<", "<=", ">", ">=", "=="]
+
+
 class HttpProbe(_Model):
     type: Literal["http"]
     name: DnsLabel
@@ -102,14 +105,83 @@ class PrometheusProbe(_Model):
     name: DnsLabel
     url: NonBlank = level(INTERNAL)
     query: NonBlank = level(INTERNAL)
-    comparator: Literal["<", "<=", ">", ">=", "=="]
+    comparator: Comparator
     threshold: float
     timeout_seconds: float = Field(default=5.0, gt=0, le=60)
     #: Failures allowed while the fault is active before the run is refuted.
     tolerated_failures: int = Field(default=0, ge=0, le=1000)
 
 
-Probe = Annotated[HttpProbe | PrometheusProbe, Field(discriminator="type")]
+class Workload(_Model):
+    """One Deployment or StatefulSet, by name."""
+
+    kind: Literal["Deployment", "StatefulSet"]
+    name: ObjectName
+
+    @property
+    def ref(self) -> str:
+        """As kubectl writes it, such as ``deployment/demo``."""
+        return f"{self.kind.lower()}/{self.name}"
+
+
+#: Which field each check of a kubernetes probe reads its object from.
+_CHECK_FIELDS = {
+    "available-replicas": "workload",
+    "disruptions-allowed": "podDisruptionBudget",
+    "restart-count": "labelSelector",
+}
+
+
+class KubernetesProbe(_Model):
+    """Compare one number the Kubernetes API reports with a threshold. Only reads."""
+
+    type: Literal["kubernetes"]
+    name: DnsLabel
+    check: Literal["available-replicas", "disruptions-allowed", "restart-count"]
+    #: Where the object is. Unset means the blast radius's namespace.
+    namespace: DnsLabel | None = None
+    #: available-replicas only.
+    workload: Workload | None = None
+    #: disruptions-allowed only: the budget's name.
+    pod_disruption_budget: ObjectName | None = None
+    #: restart-count only: the pods to watch. Unset means the blast radius's pods.
+    label_selector: NonBlank | None = None
+    comparator: Comparator
+    threshold: int = Field(ge=0)
+    timeout_seconds: float = Field(default=5.0, gt=0, le=60)
+    #: Failures allowed while the fault is active before the run is refuted.
+    tolerated_failures: int = Field(default=0, ge=0, le=1000)
+
+    @model_validator(mode="after")
+    def _fields_match_check(self) -> KubernetesProbe:
+        given = {
+            "workload": self.workload,
+            "podDisruptionBudget": self.pod_disruption_budget,
+            "labelSelector": self.label_selector,
+        }
+        for check, field in _CHECK_FIELDS.items():
+            if check != self.check and given[field] is not None:
+                raise ValueError(f"{field} applies only to check {check}")
+        field = _CHECK_FIELDS[self.check]
+        # The blast radius's selector says nothing about pods in another namespace.
+        optional = self.check == "restart-count" and self.namespace is None
+        if given[field] is None and not optional:
+            raise ValueError(f"check {self.check} needs {field}")
+        return self
+
+    def summary(self) -> str:
+        if self.workload is not None:
+            what = f"available replicas of {self.workload.ref}"
+        elif self.pod_disruption_budget is not None:
+            what = f"disruptions allowed by poddisruptionbudget/{self.pod_disruption_budget}"
+        else:
+            pods = f" in pods matching {self.label_selector!r}" if self.label_selector else ""
+            what = f"container restarts since the run began{pods}"
+        where = f" in namespace {self.namespace}" if self.namespace else ""
+        return f"{what}{where} {self.comparator} {self.threshold}"
+
+
+Probe = Annotated[HttpProbe | PrometheusProbe | KubernetesProbe, Field(discriminator="type")]
 
 
 def _host_shape_ok(host: str) -> bool:
@@ -165,6 +237,8 @@ class SteadyState(_Model):
     def _probe_hosts_allowed(self) -> SteadyState:
         allowed = set(self.allowed_hosts)
         for probe in self.probes:
+            if isinstance(probe, KubernetesProbe):
+                continue  # it calls the API server the run already uses, and no URL
             host = _probe_host(probe.url)
             if host not in allowed:
                 raise ValueError(
@@ -175,7 +249,7 @@ class SteadyState(_Model):
 
     @field_validator("probes")
     @classmethod
-    def _unique_names(cls, probes: list[HttpProbe | PrometheusProbe]) -> list[Any]:
+    def _unique_names(cls, probes: list[Probe]) -> list[Any]:
         names = [p.name for p in probes]
         if len(names) != len(set(names)):
             raise ValueError("probe names must be unique")
@@ -258,18 +332,6 @@ class RuntimeOutageFault(_Model):
     runtime: Literal["containerd", "cri-o"]
     #: stop models a runtime that is down; freeze one that hangs.
     mode: Literal["stop", "freeze"] = "stop"
-
-
-class Workload(_Model):
-    """One Deployment or StatefulSet in the blast radius's namespace, by name."""
-
-    kind: Literal["Deployment", "StatefulSet"]
-    name: ObjectName
-
-    @property
-    def ref(self) -> str:
-        """As kubectl writes it, such as ``deployment/demo``."""
-        return f"{self.kind.lower()}/{self.name}"
 
 
 class ScaleDownFault(_Model):
@@ -714,6 +776,10 @@ class Experiment(_Model):
             if cond.probe not in known:
                 raise ValueError(f"abort condition references unknown probe {cond.probe!r}")
         return self
+
+
+def uses_kubernetes_probes(experiment: Experiment) -> bool:
+    return any(isinstance(p, KubernetesProbe) for p in experiment.steady_state.probes)
 
 
 def is_node_fault(experiment: Experiment) -> bool:

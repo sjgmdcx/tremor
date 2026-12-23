@@ -85,6 +85,8 @@ def handle_state_change(
     client: Any | None,
     stop_on_refute: bool,
     prober: ProbeEvaluator,
+    context: str | None = None,
+    cluster_uid: str | None = None,
     sleep: Callable[[float], None],
     clock: Callable[[], float],
 ) -> FisOutcome:
@@ -100,6 +102,8 @@ def handle_state_change(
         None,
         prober=prober,
         observe=True,
+        context=context,
+        cluster_uid=cluster_uid,
         started_by=f"aws-fis:{fis_experiment_id}",
         sleep=sleep,
         clock=clock,

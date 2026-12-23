@@ -17,6 +17,7 @@ class Symptom(str, Enum):
     PROBE_CONNECTION_ERROR = "probe_connection_error"
     PROBE_INVALID_RESULT = "probe_invalid_result"
     PROMETHEUS_THRESHOLD = "prometheus_threshold"
+    KUBERNETES_THRESHOLD = "kubernetes_threshold"
     ABORT_TRIPPED = "abort_tripped"
     RESTORE_SLOW = "restore_slow"
     RESTORE_FAILED = "restore_failed"
