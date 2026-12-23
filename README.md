@@ -1,4 +1,4 @@
-# Tremor
+<h1><img src="docs/brand/tremor-banner.svg" alt="Tremor: Chaos-as-Code for Kubernetes" width="100%"></h1>
 
 **Chaos-as-Code (CaC) for Kubernetes.** Write a chaos experiment once as a YAML file, run it against pods, nodes or a kind control plane, and get a verdict with the evidence to back it.
 
@@ -62,7 +62,7 @@ Whether this gap matters to enough teams is an open question we are testing, not
 - **In the cluster:** a [runner](#in-cluster-runner) that starts a Job for each approved `Experiment` resource, a [distroless image](#runner-image) and a Helm chart with separate permissions for each fault type and [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces) that limit where they apply. Experiments can [recur on a schedule](docs/runner.md#schedules).
 - **Results:** [findings](#findings), a signed [webhook](#webhook-sink), [incident.io, PagerDuty and Komodor](#platform-sinks), [GitHub and Jira issues](#trackers), and [draft pull requests](#remediation-proposals-and-draft-prs) that propose a fix for a person to review.
 - **Console:** a [web page](docs/console.md) of stored experiments, runs, findings and insights, with a PDF report of each run, on your machine or as an optional pod. With sign-in, approvers can approve experiments there.
-- **Agents and other tools:** an [MCP server](#mcp-server-read-tools), [GitHub-hosted runs](#github-hosted-runs), observe mode, and an [AWS FIS](#aws-fis-integration) trigger.
+- **Agents and other tools:** an [MCP server](#mcp-server-read-tools), [GitHub-hosted runs](#github-hosted-runs), observe mode, an [AWS FIS](#aws-fis-integration) trigger, and a [verdict endpoint](docs/verdict-endpoint.md) that other chaos tools can poll during an in-cluster run.
 
 ### Where it is going
 
@@ -249,6 +249,8 @@ Add a `schedule` block to run an experiment again and again. One approval then c
 See the [runner guide](docs/runner.md) for the flow and its limits, and the [chart README](deploy/helm/tremor/README.md) for installing it and what each account can do.
 
 The runner can serve Prometheus metrics, and every run can write Kubernetes Events on its targets and send OpenTelemetry traces and logs. See [Telemetry](docs/telemetry.md).
+
+It can also serve the verdict of each run, as it happens, to other chaos tools that send a token. See [Verdict endpoint](docs/verdict-endpoint.md).
 
 ## Fault ledger and recovery
 
@@ -624,7 +626,7 @@ Limits:
 
 `tremor observe FILE` watches the probes while an external tool injects the fault. Tremor does not inject, restore or abort. It applies the same verdict rule as a push run, so a probe failing during the fault beyond its `toleratedFailures` refutes the hypothesis. The report has `engine: external` and `blastRadiusEnforced: false`, and its Markdown carries a banner saying so. Exit code is 0 when held and 1 otherwise. A `kubernetes` probe reads the cluster `--context` names, or the current one, and only then does Tremor contact a cluster at all. `tremor fis` takes `--context` for the same purpose.
 
-`--verdict-port PORT` serves `GET /verdict` while the run goes on. It returns 200 with `{"verdict": "running" | "held"}` until a refutation, then 503 with `"refuted"`. Health checks in tools such as Gremlin, Steadybit and Chaos Mesh's StatusCheck can poll it to stop a fault. The endpoint has no authentication and binds `127.0.0.1` by default. Tools that poll from outside the host need a protecting proxy in front of it, which is not built yet.
+`--verdict-port PORT` serves `GET /verdict` while the run goes on. It returns 200 with `{"verdict": "running" | "held"}` until a refutation, then 503 with `"refuted"`. Health checks in tools such as Gremlin, Steadybit and Chaos Mesh's StatusCheck can poll it to stop a fault. The endpoint has no authentication and binds `127.0.0.1` by default. Tools that poll from outside the host need a protecting proxy in front of it. For runs started by the in-cluster runner, the [verdict endpoint](docs/verdict-endpoint.md) is a Service with token authentication.
 
 ## AWS FIS integration
 

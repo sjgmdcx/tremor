@@ -128,6 +128,13 @@ telemetry:
 #    resourceAttributes:         # an API key goes in OTEL_EXPORTER_OTLP_HEADERS
 #      k8s.cluster.name: staging
 
+# Lets Gremlin, Steadybit, Harness, LitmusChaos or Chaos Mesh poll how an in-cluster run
+# is going, at GET /verdict/<experiment> on the runner. Off unless this section is there.
+# The runner needs a bearer token in TREMOR_VERDICT_TOKEN: verdictEndpoint in the Helm
+# values names its Secret and who may reach the port. See docs/verdict-endpoint.md.
+# verdictEndpoint:
+#   port: 9465
+
 # Where the in-cluster runner's Jobs hand the full report, which otherwise goes with
 # the Job's pod. Set either or both. The report is not redacted, so keep both private.
 # A run is refused before its fault starts if a store cannot take a report.

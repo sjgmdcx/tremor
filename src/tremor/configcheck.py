@@ -47,6 +47,8 @@ from tremor.toolconfig import (
     writable_by_others,
 )
 from tremor.tracker import TRACKER_TOKEN_ENV
+from tremor.verdict import TOKEN_ENV as VERDICT_TOKEN_ENV
+from tremor.verdict import VerdictConfigError, read_tokens
 
 #: Credential variables per config section. A section that is present needs them.
 CREDENTIALS: dict[str, tuple[str, ...]] = {
@@ -61,6 +63,7 @@ CREDENTIALS: dict[str, tuple[str, ...]] = {
     "reports.bucket": (s3.ACCESS_KEY_ENV, s3.SECRET_KEY_ENV),
     "console.signIn": (CLIENT_SECRET_ENV,),
     "approvals.consoleKey": (SIGNING_KEY_ENV,),
+    "verdictEndpoint": (VERDICT_TOKEN_ENV,),
 }
 
 #: Key names that look like a credential. Matched after removing - and _ and lowering.
@@ -239,6 +242,16 @@ def _check_otlp(config: ToolConfig, env: Mapping[str, str], report: CheckReport)
         report.warnings.append(Problem("telemetry.otlp.endpoint", str(exc)))
 
 
+def _check_verdict_token(config: ToolConfig, env: Mapping[str, str], report: CheckReport) -> None:
+    # A missing one is reported with the other credentials.
+    if config.verdict_endpoint is None or not env.get(VERDICT_TOKEN_ENV):
+        return
+    try:
+        read_tokens(env)
+    except VerdictConfigError as exc:
+        report.warnings.append(Problem("verdictEndpoint", str(exc)))
+
+
 def _check_api_group(path: Path, env: Mapping[str, str], report: CheckReport) -> None:
     try:
         report.owner = resolve_owner(environ=env, config_path=path)
@@ -278,6 +291,7 @@ def _configured_sections(config: ToolConfig) -> list[str]:
         "githubRuns": config.github_runs,
         "console.signIn": config.console.sign_in,
         "approvals.consoleKey": config.approvals.console_key,
+        "verdictEndpoint": config.verdict_endpoint,
     }
     return [section for section, value in present.items() if value is not None]
 
@@ -345,6 +359,7 @@ def check_config(
     _check_bucket(config, env, report)
     _check_otlp(config, env, report)
     _check_approvals(config, report)
+    _check_verdict_token(config, env, report)
     for section in _configured_sections(config):
         for name in CREDENTIALS[section]:
             present = bool(env.get(name))
@@ -451,6 +466,8 @@ def summary(
     lines.append(f"fault ledger namespace: {config.ledger.namespace or 'default rules'}")
     lines.append(f"reports: {_reports_line(config)}")
     lines.append(f"telemetry: {_telemetry_line(config)}")
+    if config.verdict_endpoint is not None:
+        lines.append(f"verdict endpoint: port {config.verdict_endpoint.port}")
     return lines
 
 

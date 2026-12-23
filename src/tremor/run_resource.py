@@ -8,6 +8,9 @@ approvers list (see :mod:`tremor.signed_approval`), a change window must allow i
 kill switch must be off, its blast radius must be free, every configured sink must have its
 credential, and every configured report store must accept a write. Only then does it inject.
 
+With ``verdictEndpoint`` in the tool config it publishes its verdict as it runs, for the
+runner to serve (see :mod:`tremor.verdict`).
+
 After the run the ``sinks`` in the tool config get their event, as after ``tremor run``.
 The pod's disk goes with the pod, so the full report is handed to the
 stores under ``reports`` in the tool config (see :mod:`tremor.handoff`).
@@ -43,6 +46,7 @@ from tremor.runner import RunStatus
 from tremor.schema import Experiment, ExperimentLoadError, experiment_from_document
 from tremor.signed_approval import ApprovalRefusedError, Proof, authenticate, names
 from tremor.toolconfig import ToolConfig, ToolConfigError, load_tool_config
+from tremor.verdict import VerdictFeed, VerdictStore, cluster_store
 
 EXIT_HELD = 0
 EXIT_NOT_HELD = 1
@@ -79,6 +83,11 @@ def build_cluster_api() -> tuple[ClusterApi, LeaseApi]:
 
     client = api_client(IN_CLUSTER)
     return KubeClusterApi(client), KubeLeaseApi(client)
+
+
+def build_verdict_store(namespace: str) -> VerdictStore:
+    """Where run Jobs publish their verdict for the verdict endpoint."""
+    return cluster_store(namespace)
 
 
 class KubeClusterApi:
@@ -186,8 +195,11 @@ def _write_termination(path: Path, summary: dict[str, Any]) -> None:
 
 def _load_checked(
     cluster: ClusterApi, args: argparse.Namespace, config: ToolConfig
-) -> tuple[Experiment, ExperimentApproval, list[Proof]]:
-    """Every check before injection. Raises Refused with the first one that fails."""
+) -> tuple[Experiment, ExperimentApproval, list[Proof], str]:
+    """Every check before injection, then what was checked and the Experiment's UID.
+
+    Raises Refused with the first check that fails.
+    """
     try:
         flag = cluster.read_halt(args.namespace)
     except KillSwitchError as exc:
@@ -233,7 +245,7 @@ def _load_checked(
     window = refuse_now(config.change_windows, exp)
     if window is not None:
         raise Refused(window.message, window.to_status())
-    return exp, approval, proofs
+    return exp, approval, proofs, str(exp_obj["metadata"].get("uid") or "")
 
 
 def _lease_seconds(exp: Experiment) -> int:
@@ -253,7 +265,7 @@ def run(args: argparse.Namespace) -> int:
 
     cluster, leases = build_cluster_api()
     try:
-        exp, approval, proofs = _load_checked(cluster, args, config)
+        exp, approval, proofs, uid = _load_checked(cluster, args, config)
     except Refused as exc:
         _write_termination(termination, exc.outcome())
         return EXIT_REFUSED
@@ -300,6 +312,11 @@ def run(args: argparse.Namespace) -> int:
 
     lifecycle = LifecycleState.REVIEW
     try:
+        feed = (
+            VerdictFeed(build_verdict_store(args.namespace), exp, job=args.job_name, owner_uid=uid)
+            if config.verdict_endpoint is not None
+            else None
+        )
         code, summary = cli.execute_run(
             run_args,
             exp,
@@ -311,6 +328,7 @@ def run(args: argparse.Namespace) -> int:
             # Before the sinks and the hand-off, so the outcome stands even if the pod
             # is killed during them.
             on_outcome=lambda outcome: _write_termination(termination, outcome),
+            verdict_feed=feed,
         )
     finally:
         release(leases, args.namespace, lease, holder=args.job_name)

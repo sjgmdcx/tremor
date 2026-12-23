@@ -140,9 +140,13 @@ A run Job's report goes with its pod unless `reports` in the tool config names a
 
 `telemetry.metrics` in the tool config makes the runner serve Prometheus metrics. `metrics.scrapeFrom` names the NetworkPolicy peers that may reach them, nobody by default, and `metrics.podMonitor.enabled` adds a PodMonitor for the Prometheus Operator. See [Telemetry](../../../docs/telemetry.md).
 
+## Verdict endpoint
+
+`verdictEndpoint` in the tool config makes the runner serve run verdicts to other chaos tools, and the chart adds a Service on port 80, `tremor-verdict` for a release called `tremor`. `verdictEndpoint.credentials.existingSecret` must name a Secret with `TREMOR_VERDICT_TOKEN`, and `verdictEndpoint.allowFrom` names the NetworkPolicy peers that may reach it, nobody by default. See [Verdict endpoint](../../../docs/verdict-endpoint.md).
+
 ## Network policy
 
-No pod accepts any ingress, except the runner's metrics port from the peers in `metrics.scrapeFrom` and a published console from those in `console.allowFrom`. The console may reach nothing, or DNS and port 443 if it reads a bucket or has sign-in, and the Kubernetes API if it takes approvals. The runner and run Jobs may reach DNS on port 53 and the Kubernetes API on ports 443 and 6443 (`networkPolicy.apiServer`). Run Jobs need more: the hosts their probes call, sinks, trackers, a reports bucket, an OpenTelemetry collector and chaosd. Add one rule per destination in `networkPolicy.job.extraEgress`. Nothing else is allowed by default, so a probe that times out after install usually means a missing rule.
+No pod accepts any ingress, except the runner's metrics port from the peers in `metrics.scrapeFrom`, its verdict port from those in `verdictEndpoint.allowFrom` and a published console from those in `console.allowFrom`. The console may reach nothing, or DNS and port 443 if it reads a bucket or has sign-in, and the Kubernetes API if it takes approvals. The runner and run Jobs may reach DNS on port 53 and the Kubernetes API on ports 443 and 6443 (`networkPolicy.apiServer`). Run Jobs need more: the hosts their probes call, sinks, trackers, a reports bucket, an OpenTelemetry collector and chaosd. Add one rule per destination in `networkPolicy.job.extraEgress`. Nothing else is allowed by default, so a probe that times out after install usually means a missing rule.
 
 Policies only work where the CNI enforces them. kind's default CNI, Calico, Cilium and the managed CNIs on EKS (with network policy enabled), GKE Dataplane V2 and AKS do.
 

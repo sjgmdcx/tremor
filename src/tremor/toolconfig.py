@@ -68,6 +68,7 @@ the experiment. It lives at ``$TREMOR_CONFIG`` or ``~/.config/tremor/config.yaml
         clientId: tremor-console
         url: https://tremor.acme.example
         viewers: ["@acme.example"]     # may read reports; approvers always may
+    verdictEndpoint: {port: 9465}      # the runner's /verdict/<experiment>; off unless set
 
 Credentials never go in this file. Each sink, tracker and bucket reads its credential from
 an environment variable, which a pod fills from a Secret. Unknown keys are refused,
@@ -634,6 +635,15 @@ class ConsoleSettings(_Model):
     sign_in: ConsoleSignInSettings | None = None
 
 
+class VerdictEndpointSettings(_Model):
+    """The runner's ``GET /verdict/<experiment>``. Off unless this section is present.
+
+    Its bearer token comes from ``$TREMOR_VERDICT_TOKEN``, never from here.
+    """
+
+    port: int = Field(default=9465, ge=1024, le=65535)
+
+
 class ToolConfig(_Model):
     #: API group of Tremor's custom resources. Unset: $TREMOR_API_GROUP, else the default.
     #: Set it once, before installing the CRDs; see tremor.apigroup.
@@ -656,6 +666,7 @@ class ToolConfig(_Model):
     reports: ReportSettings = Field(default_factory=ReportSettings)
     telemetry: TelemetrySettings = Field(default_factory=TelemetrySettings)
     console: ConsoleSettings = Field(default_factory=ConsoleSettings)
+    verdict_endpoint: VerdictEndpointSettings | None = None
 
     @field_validator("owner")
     @classmethod
@@ -666,6 +677,13 @@ class ToolConfig(_Model):
     @classmethod
     def _api_group(cls, value: str | None) -> str | None:
         return None if value is None else validate_api_group(value)
+
+    @model_validator(mode="after")
+    def _ports(self) -> ToolConfig:
+        metrics, verdicts = self.telemetry.metrics, self.verdict_endpoint
+        if metrics is not None and verdicts is not None and metrics.port == verdicts.port:
+            raise ValueError("verdictEndpoint.port and telemetry.metrics.port must differ")
+        return self
 
     def all_protected_namespaces(self) -> frozenset[str]:
         return PROTECTED_NAMESPACES | frozenset(self.protected_namespaces)

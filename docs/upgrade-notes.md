@@ -15,6 +15,16 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 - The probes of a round run at the same time instead of one after another. Targets see the requests together, and `elapsedSeconds` within a round can be out of order.
 - A run stops for an abort condition or the kill switch without waiting for probes that have not answered. The report leaves those checks out.
 
+## Verdict endpoint
+
+**New**
+
+- `verdictEndpoint` in the tool config makes the runner serve the verdict of each run to other chaos tools that send a bearer token, and the chart adds a Service for it. It is off by default. See [Verdict endpoint](verdict-endpoint.md).
+
+**Unchanged**
+
+- `tremor observe --verdict-port`, which has no authentication and is for tools on the same host.
+
 ## Authenticated approvals
 
 **Do this before you upgrade a cluster**

@@ -1,5 +1,6 @@
 {{- $image := include "tremor.image" . }}
 {{- $metricsPort := include "tremor.metricsPort" . }}
+{{- $verdictPort := include "tremor.verdictPort" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -70,11 +71,31 @@ spec:
             - name: TREMOR_OWNER
               value: {{ . | quote }}
             {{- end }}
-          {{- if $metricsPort }}
+            {{- if $verdictPort }}
+            - name: TREMOR_VERDICT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.verdictEndpoint.credentials.existingSecret }}
+                  key: TREMOR_VERDICT_TOKEN
+            {{- end }}
+          {{- if or $metricsPort $verdictPort }}
           ports:
+            {{- if $metricsPort }}
             - name: metrics
               containerPort: {{ $metricsPort }}
               protocol: TCP
+            {{- end }}
+            {{- if $verdictPort }}
+            - name: verdict
+              containerPort: {{ $verdictPort }}
+              protocol: TCP
+            {{- end }}
+          {{- end }}
+          {{- if $verdictPort }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: verdict
           {{- end }}
           volumeMounts:
             - name: config
@@ -159,4 +180,27 @@ spec:
       {{- with .Values.metrics.podMonitor.interval }}
       interval: {{ . }}
       {{- end }}
+{{- end }}
+{{- if $verdictPort }}
+---
+# GET /verdict/<experiment>, for the peers in verdictEndpoint.allowFrom. Every replica
+# answers, leading or not. Plain HTTP: put a proxy that terminates TLS in front of it
+# for callers outside the cluster.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "tremor.fullname" . }}-verdict
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    app.kubernetes.io/component: runner
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "tremor.runnerSelector" . | nindent 4 }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: verdict
+      protocol: TCP
 {{- end }}

@@ -13,7 +13,7 @@ import os
 import signal
 import socket
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer
 from typing import Any
@@ -23,6 +23,7 @@ from tremor.lease import LeaseApi, release, try_acquire
 from tremor.ledger import LedgerStore
 from tremor.metrics import RunnerMetrics, serve_metrics
 from tremor.toolconfig import ToolConfig
+from tremor.verdict import VerdictConfigError, VerdictStore, read_tokens, serve_verdicts
 
 log = logging.getLogger("tremor.runner")
 
@@ -125,6 +126,24 @@ def start_metrics(config: ToolConfig) -> tuple[RunnerMetrics | None, ThreadingHT
     return metrics, server
 
 
+def start_verdicts(
+    config: ToolConfig,
+    build_store: Callable[[], VerdictStore],
+    environ: Mapping[str, str] | None = None,
+) -> ThreadingHTTPServer | None:
+    """Start the verdict endpoint if the tool config asks for one.
+
+    Every replica serves it, leading or not. Raises :class:`VerdictConfigError` without a
+    usable token.
+    """
+    settings = config.verdict_endpoint
+    if settings is None:
+        return None
+    server = serve_verdicts(build_store(), settings.port, read_tokens(environ))
+    log.info("serving verdicts on port %d", settings.port)
+    return server
+
+
 def preflight(api: ClusterApi, namespace: str) -> str | None:
     """None if the cluster serves Experiments in this runner's group, else why not.
 
@@ -152,7 +171,7 @@ def run_forever(config: ToolConfig, namespace: str) -> int:
     """The process entrypoint: the live cluster, stopping on SIGTERM."""
     from tremor.cli import build_ledger_store
     from tremor.kube import IN_CLUSTER
-    from tremor.run_resource import build_cluster_api
+    from tremor.run_resource import build_cluster_api, build_verdict_store
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     stopping = {"flag": False}
@@ -171,6 +190,11 @@ def run_forever(config: ToolConfig, namespace: str) -> int:
         metrics, _ = start_metrics(config)
     except OSError as exc:
         log.error("cannot serve metrics: %s", exc)
+        return 2
+    try:
+        start_verdicts(config, lambda: build_verdict_store(namespace))
+    except (OSError, VerdictConfigError) as exc:
+        log.error("cannot serve verdicts: %s", exc)
         return 2
     ledger = build_ledger_store(IN_CLUSTER, namespace) if metrics is not None else None
     serve(

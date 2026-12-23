@@ -415,6 +415,21 @@ def _tolerance_exceeded(experiment: Experiment, results: list[ProbeResult]) -> b
     return False
 
 
+def refuted_so_far(experiment: Experiment, results: list[ProbeResult]) -> bool:
+    """True once the probes alone rule out ``held`` for a run that injects its fault.
+
+    Either one failed more often than it tolerates, or an abort condition has tripped.
+    """
+    if _tolerance_exceeded(experiment, results):
+        return True
+    for condition in experiment.abort_conditions:
+        during = [r.ok for r in results if r.name == condition.probe and r.phase == "during"]
+        latest = during[-condition.consecutive_failures :]
+        if len(latest) == condition.consecutive_failures and not any(latest):
+            return True
+    return False
+
+
 def _verdict(
     status: RunStatus,
     dry_run: bool,
