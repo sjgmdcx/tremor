@@ -11,10 +11,12 @@ from urllib3.exceptions import NewConnectionError, ReadTimeoutError
 from tremor.engines.base import EngineError
 from tremor.kubeprobes import Apis, KubernetesReader
 from tremor.probes import ProbeOutcome, Prober
-from tremor.schema import KubernetesProbe
+from tremor.schema import BlastRadius, KubernetesProbe
 from tremor.symptoms import Symptom
 
 from .fakes import FakeApiException
+
+RADIUS = BlastRadius(namespace="shop", label_selector="app=demo")
 
 
 class FakeApi:
@@ -67,9 +69,7 @@ def replicas(comparator: str = ">=", threshold: int = 2, **fields: Any) -> Kuber
 
 
 def reader(api: FakeApi) -> KubernetesReader:
-    return KubernetesReader(
-        namespace="shop", label_selector="app=demo", connect=lambda: Apis(api, api, api)
-    )
+    return KubernetesReader(RADIUS, connect=lambda: Apis(api, api, api))
 
 
 def workload(available: int | None, wanted: int = 3) -> NS:
@@ -228,9 +228,7 @@ def test_a_cluster_that_cannot_be_reached_is_a_failed_check() -> None:
     def connect() -> Apis:
         raise EngineError("cannot load the kubeconfig")
 
-    outcome = KubernetesReader(
-        namespace="shop", label_selector="app=demo", connect=connect
-    ).evaluate(replicas())
+    outcome = KubernetesReader(RADIUS, connect=connect).evaluate(replicas())
     assert not outcome.ok
     assert outcome.symptom is Symptom.PROBE_CONNECTION_ERROR
     assert "kubeconfig" in outcome.detail

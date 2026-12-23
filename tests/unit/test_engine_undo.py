@@ -30,7 +30,7 @@ from tremor.schema import Experiment, parse_experiment
 from tremor.toolconfig import ChaosdConfig, ToolConfig
 
 from .control_plane_fakes import FakeControlPlaneApi, FakeNodeShell, kind_node
-from .fakes import FakeClock, FakeCoreV1Api, FakeCustomObjectsApi, make_pod
+from .fakes import FakeClock, FakeCoreV1Api, FakeCustomObjectsApi, FakePolicyApi, make_pod
 from .node_fakes import FakeChaosd, FakeNodeCoreApi, FakeVmAdapter, make_node, make_node_pod
 
 OUTSIDE = RunnerIdentity(in_cluster=False, node_name=None, local_names=frozenset({"laptop"}))
@@ -80,6 +80,7 @@ def _chaos_mesh() -> tuple[ChaosMeshEngine, FakeCustomObjectsApi]:
     engine = ChaosMeshEngine(
         core_v1=core,
         custom_objects=custom,
+        policy_v1=FakePolicyApi(),
         rng=random.Random(3),
         sleep=clock.sleep,
         clock=clock,

@@ -16,7 +16,7 @@ from tremor.report import render_markdown
 from tremor.runner import run_experiment
 from tremor.schema import parse_experiment
 
-from .fakes import FakeClock, FakeProber
+from .fakes import FakeClock, FakePolicyApi, FakeProber
 from .ledger_fakes import MemoryStore
 from .workload_fakes import FakeAppsApi, FakeAutoscalingApi, SelectingCoreApi, make_workload
 
@@ -41,7 +41,9 @@ def apps(monkeypatch: pytest.MonkeyPatch) -> FakeAppsApi:
     api.add("deployment", make_workload())
 
     def build(context: str | None) -> Engine:
-        return WorkloadEngine(core, api, FakeAutoscalingApi(), sleep=clock.sleep, clock=clock)
+        return WorkloadEngine(
+            core, api, FakeAutoscalingApi(), FakePolicyApi(), sleep=clock.sleep, clock=clock
+        )
 
     monkeypatch.setattr(cli, "build_workload_engine", build)
     monkeypatch.setattr(cli, "build_prober", lambda *_: FakeProber())

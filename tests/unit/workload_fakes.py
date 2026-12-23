@@ -54,13 +54,9 @@ def _merge(into: dict[str, Any], patch: dict[str, Any]) -> None:
 
 @dataclass
 class SelectingCoreApi(FakeCoreV1Api):
-    """Lists only the pods that match an equality selector, as the API server does."""
+    """Lists only the pods that match the selector, as the API server does."""
 
-    def list_namespaced_pod(self, namespace: str, label_selector: str = "", **kw: Any) -> Any:
-        resp = super().list_namespaced_pod(namespace, label_selector, **kw)
-        wanted = dict(term.split("=", 1) for term in label_selector.split(",") if term)
-        resp.items = [p for p in resp.items if wanted.items() <= (p.metadata.labels or {}).items()]
-        return resp
+    match_labels: bool = True
 
 
 @dataclass
@@ -94,8 +90,17 @@ class FakeAppsApi:
         name, spec = workload["metadata"]["name"], workload["spec"]
         labels = dict(spec["selector"]["matchLabels"])
         others = [p for p in self.core.pods if (p.metadata.labels or {}) != labels]
-        mine = [make_pod(f"{name}-{i}", labels=labels) for i in range(spec["replicas"])]
+        mine = [
+            make_pod(f"{name}-{i}", labels=labels, owner=self._owner(name))
+            for i in range(spec["replicas"])
+        ]
         self.core.pods[:] = others + mine
+
+    def _owner(self, name: str) -> tuple[str, str]:
+        """A StatefulSet owns its pods. A Deployment owns them through a ReplicaSet."""
+        if ("stateful_set", name) in self.workloads:
+            return ("StatefulSet", name)
+        return ("ReplicaSet", f"{name}-5d8f9c")
 
     def _status(self, kind: str, workload: dict[str, Any]) -> dict[str, Any]:
         if "status" in workload:

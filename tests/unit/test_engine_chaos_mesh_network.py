@@ -13,7 +13,14 @@ from tremor.engines.chaos_mesh import ChaosMeshEngine, check_supported
 from tremor.engines.kubernetes import KubernetesEngine
 from tremor.schema import Experiment, parse_experiment
 
-from .fakes import FakeApiException, FakeClock, FakeCoreV1Api, FakeCustomObjectsApi, make_pod
+from .fakes import (
+    FakeApiException,
+    FakeClock,
+    FakeCoreV1Api,
+    FakeCustomObjectsApi,
+    FakePolicyApi,
+    make_pod,
+)
 
 LATENCY = {"type": "network-latency", "latency": "200ms"}
 FAULTS = [
@@ -43,6 +50,7 @@ def _engine(custom: FakeCustomObjectsApi) -> ChaosMeshEngine:
     return ChaosMeshEngine(
         core_v1=custom.core,
         custom_objects=custom,
+        policy_v1=FakePolicyApi(),
         rng=random.Random(3),
         sleep=clock.sleep,
         clock=clock,
