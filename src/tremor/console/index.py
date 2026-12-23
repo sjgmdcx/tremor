@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from tremor.console.describe import RecordError as RecordError
-from tremor.console.describe import deliveries, effect, limit, schedule
+from tremor.console.describe import deliveries, effect, limit, schedule, selector
 from tremor.console.sources import RECORD, ReportSource, SourceError
 from tremor.console.story import headline
 from tremor.findings import RUN_RECORD_SCHEMA_VERSION, derive_findings
@@ -117,8 +117,9 @@ def summarise(run: str, record: dict[str, Any]) -> dict[str, Any]:
             "approvedBy": record.get("approvedBy"),
             "headline": _headline(record, outcome(record)),
             "hypothesis": str(experiment["hypothesis"]),
-            "selector": str(radius["labelSelector"]),
+            "selector": selector(experiment),
             "maxPods": radius.get("maxPods", 1),
+            "percent": radius.get("percent"),
             "limit": limit(experiment),
             "effect": effect(experiment),
             "schedule": schedule(experiment),

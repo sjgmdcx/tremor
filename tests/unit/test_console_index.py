@@ -7,11 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from tremor.console.index import RunIndex
+from tremor.console.index import RunIndex, summarise
 from tremor.console.sources import DirectorySource, SourceError
 from tremor.runner import RunStatus, Verdict
 
-from .console_records import result, store
+from .console_records import experiment, record, result, store
 
 
 class Clock:

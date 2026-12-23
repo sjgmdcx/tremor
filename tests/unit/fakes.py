@@ -193,7 +193,7 @@ class FakeEngine:
         self.calls.append("snapshot")
         return TargetSnapshot(
             namespace=experiment.blast_radius.namespace,
-            label_selector=experiment.blast_radius.label_selector,
+            label_selector=experiment.blast_radius.label_selector or "app=demo",
             pods=["demo-a", "demo-b"],
             ready=["demo-a", "demo-b"][: self.ready_before],
         )

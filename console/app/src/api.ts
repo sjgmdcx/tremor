@@ -33,6 +33,8 @@ export interface Run {
   hypothesis: string;
   selector: string;
   maxPods: number;
+  /** The share of the pods to hit. Null if the size is a number of pods. */
+  percent: number | null;
   /** The most the experiment may touch, in words. */
   limit: string;
   /** What the fault does beyond its type, such as the latency it adds. */

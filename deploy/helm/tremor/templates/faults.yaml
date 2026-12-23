@@ -31,6 +31,14 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "delete"]
+  # To find the pods of a workload named in blastRadius.workloadRef.
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get"]
+  # A run that would break one is refused.
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["list"]
   {{- if $events }}
   # To say on each target what was done to it.
   - apiGroups: [""]
@@ -51,6 +59,14 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]
+  # To find the pods of a workload named in blastRadius.workloadRef.
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get"]
+  # A run that would break one is refused.
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["list"]
   - apiGroups: ["chaos-mesh.org"]
     resources: ["podchaos"]
     verbs: ["get", "create", "delete"]
@@ -87,6 +103,14 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]
+  # To find the pods of a workload named in blastRadius.workloadRef.
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get"]
+  # A run that would break one is refused.
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["list"]
   - apiGroups: ["chaos-mesh.org"]
     resources: ["networkchaos"]
     verbs: ["get", "create", "delete"]
@@ -123,6 +147,10 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]
+  # To find the pods of a workload named in blastRadius.workloadRef.
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get"]
   - apiGroups: ["chaos-mesh.org"]
     resources: ["stresschaos"]
     verbs: ["get", "create", "delete"]
@@ -162,6 +190,10 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]
+  # To find the pods of a workload named in blastRadius.workloadRef.
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get"]
 ---
 # node-drain: cordon, then evict the node's pods through the Eviction API, which
 # honours PodDisruptionBudgets. Pods are never deleted directly.
@@ -179,6 +211,10 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]
+  # To find the pods of a workload named in blastRadius.workloadRef.
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get"]
   - apiGroups: [""]
     resources: ["pods/eviction"]
     verbs: ["create"]
@@ -213,6 +249,10 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]
+  # To find the pods of a workload named in blastRadius.workloadRef.
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get"]
 ---
 # host-stress: read nodes to find their addresses. The stress itself is a chaosd call
 # over mutual TLS, allowed by networkPolicy.job.extraEgress.
@@ -230,6 +270,10 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]
+  # To find the pods of a workload named in blastRadius.workloadRef.
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get"]
 ---
 # runtime-outage: read nodes to check their runtime, opt-in label and address. The
 # outage itself is a chaosd call over mutual TLS, like host-stress.
@@ -247,6 +291,10 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]
+  # To find the pods of a workload named in blastRadius.workloadRef.
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get"]
 ---
 # scale-down: read the workload, its pods and any autoscaler, then lower and raise its
 # replica count through the scale subresource. Nothing else in the workload can change.
@@ -261,6 +309,10 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]
+  # A run that would break one is refused.
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["list"]
   - apiGroups: ["apps"]
     resources: ["deployments", "statefulsets"]
     verbs: ["get"]
@@ -303,6 +355,10 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]
+  # A run that would break one is refused.
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["list"]
   - apiGroups: ["apps"]
     resources: ["deployments", "statefulsets"]
     verbs: ["get", "patch"]

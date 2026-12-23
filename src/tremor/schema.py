@@ -778,11 +778,15 @@ class BlastRadius(_Model):
             text += f" and not labelled {' or '.join(self.exclude_labels)}"
         return text
 
-    def limit_text(self) -> str:
-        """How many pods."""
+    def text(self) -> str:
+        """How many of which pods, for someone about to approve or start a run."""
         if self.percent is not None:
-            return f"{self.percent}% of the pods (at most {self.max_pods})"
-        return f"up to {self.max_pods} pod(s)"
+            text = f"{self.percent}% of the pods {self.pods_text()} (at most {self.max_pods})"
+        else:
+            text = f"up to {self.max_pods} pod(s) {self.pods_text()}"
+        if self.pod_disruption_budgets == "ignore":
+            text += ", ignoring PodDisruptionBudgets"
+        return text
 
 
 class Restore(_Model):

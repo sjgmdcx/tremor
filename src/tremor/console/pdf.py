@@ -290,10 +290,9 @@ def _who_and_where(
     report: _Report, record: dict[str, Any], summary: dict[str, Any], story: dict[str, Any]
 ) -> None:
     report.heading("Blast radius and approval")
-    radius = record["experiment"]["blastRadius"]
     left = [
         ("Namespace", summary["namespace"]),
-        ("Selector", radius["labelSelector"]),
+        ("Selector", summary["selector"]),
         ("Limit", story["limit"]),
         ("Fault", f"{summary['faultType']}, {record['experiment'].get('duration')}s planned"),
     ]

@@ -24,6 +24,7 @@
     },
     "BlastRadius": {
       "additionalProperties": false,
+      "description": "Which pods the experiment is about, and how many of them it may hit.",
       "properties": {
         "namespace": {
           "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
@@ -31,9 +32,50 @@
           "type": "string"
         },
         "labelSelector": {
-          "minLength": 1,
-          "title": "Labelselector",
-          "type": "string"
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Labelselector"
+        },
+        "workloadRef": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Workload"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "excludeLabels": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Excludelabels",
+          "type": "array"
+        },
+        "percent": {
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Percent"
         },
         "maxPods": {
           "default": 1,
@@ -41,11 +83,19 @@
           "minimum": 1,
           "title": "Maxpods",
           "type": "integer"
+        },
+        "podDisruptionBudgets": {
+          "default": "respect",
+          "enum": [
+            "respect",
+            "ignore"
+          ],
+          "title": "Poddisruptionbudgets",
+          "type": "string"
         }
       },
       "required": [
-        "namespace",
-        "labelSelector"
+        "namespace"
       ],
       "title": "BlastRadius",
       "type": "object"

@@ -44,14 +44,19 @@ export interface Suggestion {
 
 /** Faults whose size is a number of pods. */
 const byPods = (run: Run) =>
-  /^(pod-|container-|network-)/.test(run.faultType) && run.limit.includes("pod");
+  /^(pod-|container-|network-)/.test(run.faultType) &&
+  run.limit.includes("pod") &&
+  run.percent === null;
 
 function refuted(row: ExperimentRow, done: Run[]): Omit<Suggestion, "row"> | null {
   const [last, before] = done;
   if (!last || last.outcome !== "refuted" || before?.outcome !== "refuted") return null;
   const smaller = done.filter(
     (run) =>
-      run.outcome === "held" && run.faultType === last.faultType && run.maxPods < last.maxPods,
+      run.outcome === "held" &&
+      run.faultType === last.faultType &&
+      run.percent === null &&
+      run.maxPods < last.maxPods,
   );
   const held = byPods(last) ? Math.max(0, ...smaller.map((run) => run.maxPods)) : 0;
   const times = smaller.filter((run) => run.maxPods === held).length;
@@ -91,6 +96,7 @@ function raise(row: ExperimentRow, done: Run[]): Omit<Suggestion, "row"> | null 
     (run) =>
       run.outcome !== "held" ||
       run.maxPods !== last.maxPods ||
+      run.percent !== last.percent ||
       run.faultType !== last.faultType ||
       run.effect !== last.effect,
   );

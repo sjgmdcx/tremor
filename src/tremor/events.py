@@ -24,6 +24,7 @@ from tremor.schema import (
     is_control_plane_fault,
     is_node_fault,
 )
+from tremor.targeting import read_workload, resolve
 
 if TYPE_CHECKING:
     from tremor.engines.base import Injection
@@ -117,22 +118,18 @@ class TargetEvents:
                     self._api.read_node(n, _request_timeout=REQUEST_TIMEOUT_SECONDS) for n in names
                 ]
             elif self._workload is not None:
-                read = (
-                    self._apps.read_namespaced_deployment
-                    if self._workload.kind == "Deployment"
-                    else self._apps.read_namespaced_stateful_set
-                )
                 found = [
-                    read(
-                        self._workload.name,
-                        self._namespace,
-                        _request_timeout=REQUEST_TIMEOUT_SECONDS,
+                    read_workload(
+                        self._apps, self._workload, self._namespace, REQUEST_TIMEOUT_SECONDS
                     )
                 ]
             else:
+                selection = resolve(
+                    self._experiment.blast_radius, self._apps, REQUEST_TIMEOUT_SECONDS
+                )
                 found = self._api.list_namespaced_pod(
                     self._namespace,
-                    label_selector=self._experiment.blast_radius.label_selector,
+                    label_selector=str(selection),
                     _request_timeout=REQUEST_TIMEOUT_SECONDS,
                 ).items
             self._uids = {o.metadata.name: o.metadata.uid for o in found}

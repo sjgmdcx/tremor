@@ -75,12 +75,42 @@ def _nodes(experiment: dict[str, Any]) -> list[str]:
     return list((experiment.get("nodes") or {}).get("names") or [])
 
 
+def selector(experiment: dict[str, Any]) -> str:
+    """Which pods, as briefly as the file says it."""
+    radius = experiment["blastRadius"]
+    workload = radius.get("workloadRef")
+    if workload:
+        text = f"{str(workload['kind']).lower()}/{workload['name']}"
+    else:
+        text = str(radius["labelSelector"])
+    spared = radius.get("excludeLabels")
+    return f"{text}, except {' or '.join(spared)}" if spared else text
+
+
+def _pods(radius: dict[str, Any]) -> str:
+    most = plural(radius.get("maxPods", 1), "pod")
+    if radius.get("percent"):
+        which = f"{radius['percent']}% of the pods (at most {radius['maxPods']})"
+    else:
+        which = f"up to {most}"
+    workload = radius.get("workloadRef")
+    if workload:
+        which += f" of {str(workload['kind']).lower()}/{workload['name']}"
+    else:
+        which += f" matching {radius['labelSelector']}"
+    spared = radius.get("excludeLabels")
+    return f"{which}, except those labelled {' or '.join(spared)}," if spared else which
+
+
 def limit(experiment: dict[str, Any]) -> str:
     """The most the experiment may touch."""
     nodes = _nodes(experiment)
     if nodes:
         return f"node{'' if len(nodes) == 1 else 's'} {', '.join(nodes)}"
-    text = f"at most {plural(experiment['blastRadius'].get('maxPods', 1), 'pod')}"
+    radius = experiment["blastRadius"]
+    text = f"at most {plural(radius.get('maxPods', 1), 'pod')}"
+    if radius.get("percent"):
+        text = f"{radius['percent']}% of the pods, {text}"
     peers = _peers(experiment)
     return f"{text}, and at most {peers}" if peers else text
 
@@ -97,10 +127,7 @@ def _head(experiment: dict[str, Any]) -> str:
     fault, radius = experiment["fault"], experiment["blastRadius"]
     kind, space = fault["type"], f"in namespace {radius['namespace']}"
     nodes = ", ".join(_nodes(experiment))
-    pods = (
-        f"up to {plural(radius.get('maxPods', 1), 'pod')} "
-        f"matching {radius['labelSelector']} {space}"
-    )
+    pods = f"{_pods(radius)} {space}"
     if kind == "pod-delete":
         return f"Deletes {pods}"
     if kind == "node-cordon":
@@ -135,6 +162,8 @@ def plan(experiment: dict[str, Any]) -> dict[str, Any]:
     peers = _peers(experiment)
     if peers:
         lines.append(f"Also touches up to {peers}.")
+    if experiment["blastRadius"].get("podDisruptionBudgets") == "ignore":
+        lines.append("Ignores PodDisruptionBudgets.")
     for condition in experiment.get("abortConditions") or []:
         failures = condition.get("consecutiveFailures", 1)
         lines.append(

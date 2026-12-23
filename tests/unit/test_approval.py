@@ -105,7 +105,11 @@ def test_plan_json_describes_the_run_without_a_cluster(
     assert plan["blastRadius"] == {
         "namespace": "tremor-demo",
         "labelSelector": "app=demo",
+        "workloadRef": None,
+        "excludeLabels": [],
+        "percent": None,
         "maxPods": 1,
+        "podDisruptionBudgets": "respect",
     }
     assert plan["durationSeconds"] == 30
     assert plan["probeHosts"] == ["127.0.0.1", "prometheus.monitoring"]
