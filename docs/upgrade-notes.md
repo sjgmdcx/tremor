@@ -9,6 +9,12 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 - `tremor chaos-studio` watches the next execution of an Azure Chaos Studio experiment or scenario, and can cancel it when an abort condition trips. It needs the `azure-identity` package. See [Azure Chaos Studio](azure-chaos-studio.md).
 - `report.json` has a new field, `externalRun`, null for every other kind of run. `schemaVersion` is unchanged.
 
+## Starter experiments
+
+**New**
+
+- `tremor init` writes starter experiments for a web, worker or stateful workload into `experiments/`. It changes nothing that is there. See [Starter experiments](starters.md).
+
 ## Targeting
 
 **Do this before you upgrade a cluster**
