@@ -22,6 +22,7 @@ from .fakes import FakeClock, FakeEngine, FakeProber
 from .freezes import frozen_today, use_config
 from .runner_fakes import FakeCluster
 from .signers import ALICE, MALLORY, approvals_yaml, sign, signed_approval
+from .verdict_fakes import FakeVerdictStore
 
 NS = "tremor-system"
 JOB = "tremor-demo-survives-pod-loss-0123456789"
@@ -552,3 +553,65 @@ def test_the_stored_report_says_what_the_sinks_did(
     report = json.loads(stored.read_text(encoding="utf-8"))
     assert report["sink"]["delivered"] is True
     assert len(report["platformSinks"]) == 3
+
+
+# --- the verdict endpoint -------------------------------------------------------------
+
+
+@pytest.fixture
+def verdicts(cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch) -> FakeVerdictStore:
+    store = FakeVerdictStore(cluster)
+    monkeypatch.setattr(run_resource, "build_verdict_store", lambda namespace: store)
+    return store
+
+
+def test_the_run_publishes_its_verdict_when_there_is_an_endpoint(
+    cluster: FakeCluster,
+    engine: dict[str, Any],
+    verdicts: FakeVerdictStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    use_config(tmp_path, monkeypatch, approvals_yaml() + "verdictEndpoint: {}\n")
+    code, summary = _run(tmp_path)
+    assert code == 0
+    live = verdicts.live["demo-survives-pod-loss"]
+    assert (live.verdict, live.job, live.run_id) == ("held", JOB, summary["runId"])
+    uid = cluster.experiments["demo-survives-pod-loss"]["metadata"]["uid"]
+    assert verdicts.owners == {"demo-survives-pod-loss": uid}
+
+
+def test_without_an_endpoint_nothing_is_published(
+    cluster: FakeCluster, engine: dict[str, Any], verdicts: FakeVerdictStore, tmp_path: Path
+) -> None:
+    assert _run(tmp_path)[0] == 0
+    assert verdicts.live == {}
+
+
+def test_a_refused_run_publishes_nothing(
+    cluster: FakeCluster,
+    engine: dict[str, Any],
+    verdicts: FakeVerdictStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    use_config(tmp_path, monkeypatch, approvals_yaml() + "verdictEndpoint: {}\n")
+    cluster.halt = HaltFlag(reason="drill")
+    assert _run(tmp_path)[0] == 2
+    assert verdicts.live == {}
+
+
+def test_a_verdict_that_cannot_be_published_does_not_stop_the_run(
+    cluster: FakeCluster,
+    engine: dict[str, Any],
+    verdicts: FakeVerdictStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    use_config(tmp_path, monkeypatch, approvals_yaml() + "verdictEndpoint: {}\n")
+    monkeypatch.setattr("tremor.verdict.CLOSE_SECONDS", 0.1)
+    verdicts.fail = True
+    code, summary = _run(tmp_path)
+    assert (code, summary["verdict"]) == (0, "held")
+    assert "verdict endpoint" in capsys.readouterr().err
