@@ -157,7 +157,7 @@ blastRadius:
 | `labelSelector` | The pods with these labels |
 | `workloadRef` | The pods of one Deployment or StatefulSet, found through its own selector |
 | `excludeLabels` | Pods with any of these labels, each `key` or `key=value`, are never touched, watched or counted. The same goes for the peers of a network fault |
-| `percent` | Hit this share of the running pods, a whole number from 1 to 100. Only for faults that pick pods, not for workload, node or control-plane faults |
+| `percent` | Hit this share of the running pods, a whole number from 1 to 100. Only for faults that pick pods, not for workload, node, control-plane or `external` faults |
 | `maxPods` | The most pods to hit, up to 10. Defaults to 1, or to 10 with `percent` |
 | `podDisruptionBudgets` | `respect` or `ignore`, see below |
 

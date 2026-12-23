@@ -87,17 +87,21 @@ def selector(experiment: dict[str, Any]) -> str:
     return f"{text}, except {' or '.join(spared)}" if spared else text
 
 
+def _which(radius: dict[str, Any]) -> str:
+    """Which pods, to follow the word "pods"."""
+    workload = radius.get("workloadRef")
+    if workload:
+        return f"of {str(workload['kind']).lower()}/{workload['name']}"
+    return f"matching {radius['labelSelector']}"
+
+
 def _pods(radius: dict[str, Any]) -> str:
     most = plural(radius.get("maxPods", 1), "pod")
     if radius.get("percent"):
         which = f"{radius['percent']}% of the pods (at most {radius['maxPods']})"
     else:
         which = f"up to {most}"
-    workload = radius.get("workloadRef")
-    if workload:
-        which += f" of {str(workload['kind']).lower()}/{workload['name']}"
-    else:
-        which += f" matching {radius['labelSelector']}"
+    which += f" {_which(radius)}"
     spared = radius.get("excludeLabels")
     return f"{which}, except those labelled {' or '.join(spared)}," if spared else which
 
@@ -149,7 +153,7 @@ def _head(experiment: dict[str, Any]) -> str:
     if kind == "control-plane-stop":
         return f"Stops {fault['component']}"
     if kind == "external":
-        aim = f"pods matching {radius['labelSelector']} {space}"
+        aim = f"pods {_which(radius)} {space}"
         return (
             f"Watches while {fault['tool']} injects: {fault['description'].rstrip('.')}, "
             f"aimed at {aim}"

@@ -453,7 +453,7 @@ def _target_text(exp: Experiment) -> str:
     if isinstance(exp.fault, ExternalFault):
         return (
             f"watch only, while {exp.fault.tool} injects: {exp.fault.description} (aimed at pods "
-            f"matching {br.label_selector!r} in namespace {br.namespace!r})"
+            f"{br.pods_text()} in namespace {br.namespace!r})"
         )
     if isinstance(exp.fault, ControlPlaneStopFault):
         return (

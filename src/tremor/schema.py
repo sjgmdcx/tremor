@@ -872,14 +872,16 @@ class Experiment(_Model):
         br, kind = self.blast_radius, self.fault.type
         if br.percent is not None and kind not in POD_FAULT_TYPES:
             raise ValueError(f"percent applies only to faults that pick pods, not {kind!r}")
-        if kind in NODE_FAULT_TYPES | CONTROL_PLANE_FAULT_TYPES:
-            # These hit whatever runs on the node, so neither promise could be kept.
+        if kind == "external" or kind in NODE_FAULT_TYPES | CONTROL_PLANE_FAULT_TYPES:
+            # Another tool, or whatever runs on the node, decides which pods are hit.
             for field, given in (
                 ("excludeLabels", bool(br.exclude_labels)),
                 ("podDisruptionBudgets: ignore", br.pod_disruption_budgets == "ignore"),
             ):
                 if given:
-                    raise ValueError(f"{field} does not apply to node or control-plane faults")
+                    raise ValueError(
+                        f"{field} does not apply to {kind!r}: Tremor does not pick its pods"
+                    )
         if (
             isinstance(self.fault, ScaleDownFault | RolloutRestartFault)
             and br.workload_ref is not None

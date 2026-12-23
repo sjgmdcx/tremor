@@ -91,7 +91,7 @@ def test_node_faults_cannot_promise_to_spare_pods(
     valid_yaml: str, extra: dict[str, Any], radius: dict[str, Any]
 ) -> None:
     """They hit whatever runs on the node, so accepting either field would mislead."""
-    with pytest.raises(ValidationError, match="does not apply to node or control-plane faults"):
+    with pytest.raises(ValidationError, match="Tremor does not pick its pods"):
         _exp(valid_yaml, radius, **extra)
 
 
