@@ -21,7 +21,9 @@ switch, dry run) is ``inconclusive``.
 
 With ``observe`` another tool injects the fault, and steps 2 and 4 are left out. A
 tripped abort condition refutes the hypothesis there too, but Tremor has nothing to halt,
-so it watches to the end and records whether the service came back.
+so it watches to the end and records whether the service came back. The exception is a
+tool whose run Tremor can follow and stop (:mod:`tremor.external`). There Tremor waits for the
+fault to start, and an abort halts it as in step 3.
 """
 
 from __future__ import annotations
@@ -53,6 +55,7 @@ from tremor.engines.base import (
     TargetSnapshot,
     UndoAction,
 )
+from tremor.external import ExternalRun, Watched
 from tremor.killswitch import HaltWatch, KillSwitch, KillSwitchEngaged
 from tremor.ledger import Ledger, OpenFault, entry_name
 from tremor.lifecycle import LifecycleState
@@ -168,6 +171,8 @@ class RunResult(BaseModel):
     #: The experiment file's contract state after this run; see :mod:`tremor.lifecycle`.
     lifecycle_state: LifecycleState | None = level(PUBLIC, default=None)
     ledger: LedgerNote | None = level(PUBLIC, default=None)
+    #: The other tool's own run, when it injected the fault and Tremor could follow it.
+    external_run: ExternalRun | None = level(PUBLIC, default=None)
 
 
 class RunObserver(Protocol):
@@ -576,6 +581,7 @@ def run_experiment(
     prober: ProbeEvaluator | None = None,
     dry_run: bool = False,
     observe: bool = False,
+    external: Watched | None = None,
     on_result: Callable[[ProbeResult], None] | None = None,
     context: str | None = None,
     cluster_uid: str | None = None,
@@ -606,6 +612,10 @@ def run_experiment(
     ``kill_switch``, if given, is read just before a real injection or a watch and on a timer
     until the fault window ends. When it is on or unreadable the run aborts, halts and
     restores, and proves nothing about the hypothesis.
+
+    ``external``, only with ``observe``, is the other tool's run. Tremor waits for it to start
+    before it watches, stops it on an abort if it may, and needs it to have worked before it
+    calls the hypothesis held.
 
     ``observers`` are told as each phase starts and what was injected.
     """
@@ -650,6 +660,8 @@ def run_experiment(
 
     if engine is None and not observe:
         raise ValueError("an engine is required unless observe is set")
+    if external is not None and not observe:
+        raise ValueError("another tool's run is only for observe")
     if is_external_fault(experiment) and not observe:
         raise ValueError("an external fault is another tool's to inject: set observe")
     session = _Session(
@@ -657,7 +669,7 @@ def run_experiment(
         prober or Prober(),
         clock,
         sleep=sleep,
-        enforce_aborts=not observe,
+        enforce_aborts=not observe or (external is not None and external.stops),
         on_result=on_result,
     )
     status = RunStatus.COMPLETED
@@ -675,6 +687,8 @@ def run_experiment(
     open_fault: OpenFault | None = None
     ledger_note: LedgerNote | None = None
     bound = False
+    external_run: ExternalRun | None = None
+    doubt: str | None = None
     watch = (
         HaltWatch(
             kill_switch,
@@ -690,14 +704,22 @@ def run_experiment(
         watching.phase("steady-state")
         if engine is not None and not observe:
             before = engine.snapshot(experiment)
+        if external is not None:
+            external.prepare()
         if not session.check_all("before"):
             status = RunStatus.NOT_STEADY
-            error = "steady state not met before injection; no fault injected"
+            error = (
+                "steady state not met before injection; no fault injected"
+                if external is None
+                else "steady state not met before the fault, so Tremor did not watch it"
+            )
         elif observe:
             # An external tool injects the fault. Tremor only watches.
             if watch is not None:
                 watch.check()
                 session.poll_stop = watch.poll
+            if external is not None:
+                external.await_start()
             watching.phase("hold")
             _hold(
                 session,
@@ -796,6 +818,15 @@ def run_experiment(
             except EngineError as exc:
                 halt_note = f"halt failed: {exc}"
 
+        if external is not None:
+            if external.stops and status is not RunStatus.COMPLETED:
+                watching.phase("halt")
+                try:
+                    halt_note = external.halt(wait=not interrupted)
+                except EngineError as exc:
+                    halt_note = f"halt failed: {exc}"
+            external_run, doubt = external.settle(wait=not interrupted)
+
         if injected:
             # Also runs after an engine error mid-injection: pods may already be gone.
             if engine is None:
@@ -818,6 +849,18 @@ def run_experiment(
         if watch is not None and isinstance(engine, StopsEarly):
             engine.set_stop_check(None)
 
+    verdict = _verdict(
+        status,
+        dry_run,
+        interrupted,
+        restore,
+        final_ok,
+        refuted_so_far(experiment, session.results),
+        observe=observe,
+    )
+    if verdict is Verdict.HELD and doubt is not None:
+        # The service was fine, but perhaps only because there was no fault.
+        verdict, status, error = Verdict.INCONCLUSIVE, RunStatus.FAILED, doubt
     return RunResult(
         tremor_version=__version__,
         run_id=run_id,
@@ -832,15 +875,7 @@ def run_experiment(
         approved_by=approved_by,
         approval_signatures=list(approval_signatures),
         status=status,
-        verdict=_verdict(
-            status,
-            dry_run,
-            interrupted,
-            restore,
-            final_ok,
-            refuted_so_far(experiment, session.results),
-            observe=observe,
-        ),
+        verdict=verdict,
         symptoms=_symptoms(
             status=status,
             tripped=tripped,
@@ -862,4 +897,5 @@ def run_experiment(
         halt_note=halt_note,
         restore=restore,
         error=error,
+        external_run=external_run,
     )

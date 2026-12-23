@@ -48,7 +48,7 @@ A platform engineer or SRE on a small team that wants repeatable resilience chec
 
 Tremor does not try to out-feature Chaos Mesh, LitmusChaos, Gremlin or the cloud providers' fault injection services. Those tools are good at injecting faults. Tremor owns the part around the fault: the experiment definition, the safety limits, the steady-state checks, abort and restore, and the evidence.
 
-- **Bring your own fault injection tool.** The experiment file describes the fault, not the tool that injects it. Tremor injects through its own engines, Chaos Mesh or chaosd. For tools it does not drive, such as Gremlin or AWS Fault Injection Service, observe mode applies the same probes and verdict while the tool injects, but Tremor then cannot enforce the blast radius or restore.
+- **Bring your own fault injection tool.** The experiment file describes the fault, not the tool that injects it. Tremor injects through its own engines, Chaos Mesh or chaosd. For tools it does not drive, such as Gremlin, AWS Fault Injection Service or Azure Chaos Studio, observe mode applies the same probes and verdict while the tool injects, but Tremor then cannot enforce the blast radius or restore.
 - **Safe by construction.** System namespaces are refused, a label selector is mandatory, pod counts, node counts and durations are capped, and the run always tries to restore before it reports. If the run itself is killed, `tremor recover` undoes what it left behind. One [kill switch](#kill-switch) stops every run in a cluster, and in a cluster the API server itself refuses deletes outside namespaces labelled for chaos.
 - **A named person signs off.** An approval is bound to the exact bytes of the experiment, and `--approved` refuses to run anything else. In the cluster the approval must be [signed](docs/approvals.md) with the approver's SSH key or after signing in to the console, and can need two people. An AI agent can read, plan and request a run, but cannot approve one through Tremor's tools.
 - **Evidence as a first-class output.** Every run, including aborted and failed ones, leaves a report. Findings from those reports can become tracked work.
@@ -64,7 +64,7 @@ Whether this gap matters to enough teams is an open question we are testing, not
 - **In the cluster:** a [runner](#in-cluster-runner) that starts a Job for each approved `Experiment` resource, a [distroless image](#runner-image) and a Helm chart with separate permissions for each fault type and [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces) that limit where they apply. Experiments can [recur on a schedule](docs/runner.md#schedules).
 - **Results:** [findings](#findings), a signed [webhook](#webhook-sink), [incident.io, PagerDuty and Komodor](#platform-sinks), [GitHub and Jira issues](#trackers), and [draft pull requests](#remediation-proposals-and-draft-prs) that propose a fix for a person to review.
 - **Console:** a [web page](docs/console.md) of stored experiments, runs, findings and insights, with a PDF report of each run, on your machine or as an optional pod. With sign-in, approvers can approve experiments there.
-- **Agents and other tools:** an [MCP server](#mcp-server-read-tools) that incident tools such as [Resolve AI](docs/resolve-ai.md) can read runs and findings from, [GitHub-hosted runs](#github-hosted-runs), observe mode, an [AWS FIS](#aws-fis-integration) trigger, and a [verdict endpoint](docs/verdict-endpoint.md) that other chaos tools, such as [Gremlin](docs/gremlin.md), can poll during an in-cluster run, including one that only watches.
+- **Agents and other tools:** an [MCP server](#mcp-server-read-tools) that incident tools such as [Resolve AI](docs/resolve-ai.md) can read runs and findings from, [GitHub-hosted runs](#github-hosted-runs), observe mode, an [AWS FIS](#aws-fis-integration) trigger, an [Azure Chaos Studio](docs/azure-chaos-studio.md) watch, and a [verdict endpoint](docs/verdict-endpoint.md) that other chaos tools, such as [Gremlin](docs/gremlin.md), can poll during an in-cluster run, including one that only watches.
 
 ### Where it is going
 
@@ -284,7 +284,7 @@ kubectl -n tremor-system delete configmap tremor-halt
 
 **Where it lives.** In the same namespace as the [fault ledger](#fault-ledger-and-recovery), found by the same rules. It covers the runs whose ledger is there, so give every Tremor in a cluster the same `ledger.namespace`. `tremor halt` lists the runs it is stopping and warns if it finds none, which usually means the wrong namespace.
 
-**What it does not do.** It does not stop faults that another tool injects while Tremor observes them (`tremor observe`, `tremor fis`), and it does not reach a run whose process is already dead: that is what `tremor recover` is for, and the runner still recovers while the switch is on. If a run dies during a [runtime outage](#runtime-outage), the switch cannot reach the node, and the node's own timer ends the outage. An approval whose run was stopped is spent. Approvals that were waiting start when you resume, so delete any you no longer want first.
+**What it does not do.** It does not stop faults that another tool injects while Tremor observes them (`tremor observe`, or `tremor fis` and `tremor chaos-studio` without their flag to stop it), and it does not reach a run whose process is already dead: that is what `tremor recover` is for, and the runner still recovers while the switch is on. If a run dies during a [runtime outage](#runtime-outage), the switch cannot reach the node, and the node's own timer ends the outage. An approval whose run was stopped is spent. Approvals that were waiting start when you resume, so delete any you no longer want first.
 
 ## In-cluster runner
 
@@ -352,6 +352,7 @@ What it does not do yet:
 - `startedBy`: who or what started the run, from `--started-by` or `$TREMOR_STARTED_BY`. Null when neither is set. Tremor never fills it in from the operating system.
 - `abortCause`: what stopped a run early: `probe`, `kill-switch` or `interrupted`. Null if it was not stopped.
 - `runId`: names the run in the fault ledger and in markers Tremor leaves on what it changes, such as the `tremor/run-id` annotation on a cordoned node.
+- `externalRun`: the other tool's own run when Tremor could follow it, as with [Azure Chaos Studio](#azure-chaos-studio): tool, name, run id, status, start and stop times. Null otherwise.
 - `ledger`: the fault ledger entry and its state. `closed` after a full restore, `open` if `tremor recover` has work left, `not-written` if the entry could not be written and so nothing was injected.
 
 Probe failures are data, not crashes: timeouts, refused connections, wrong status codes, empty or multi-series Prometheus results, NaN and Kubernetes API errors all count as a failed check with the reason recorded. Kubernetes API calls have a 10 second request timeout, and restore keeps polling through transient API errors.
@@ -687,6 +688,12 @@ Limits:
 The AWS test resources for this (CloudFormation, Terraform and CDK builds of one tagged EC2 instance, an FIS experiment template, the FIS and runner roles, and an EventBridge rule into an SQS queue), their architecture diagram and how the event reaches Tremor are in [tremor-test-infrastructure](https://github.com/sjgmdcx/tremor-test-infrastructure).
 
 Verification status: the fake FIS and GitHub clients in the unit tests check Tremor's own logic. The event's shape is taken from the [AWS documentation](https://docs.aws.amazon.com/fis/latest/userguide/monitoring-eventbridge.html). Neither it nor the `StopExperiment` response has been checked against a live account. The `fis` [live suite](docs/live-tests.md) does that when someone runs it.
+
+## Azure Chaos Studio
+
+`tremor chaos-studio FILE --resource-id ID` watches the next execution of a Chaos Studio experiment (classic) or workspace scenario. It checks steady state, polls Azure until the execution runs, then observes it. With `--cancel-on-abort`, a tripped abort condition cancels the execution. Chaos Studio injects the fault and cannot start a Tremor run, so start Tremor first. It needs the `azure-identity` package.
+
+Verification status: tested against a fake built from Microsoft's documentation, never against Azure. See [Azure Chaos Studio](docs/azure-chaos-studio.md) for permissions, limits and what is untested.
 
 ## Workload faults
 
@@ -1034,7 +1041,7 @@ Tremor refuses a run that does not fit, touches nothing and records it:
 - `tremor run` exits 2 and writes a report with status `refused` and the reason. It is not sent to sinks, is not a finding and does not change the file's lifecycle state.
 - In the cluster, the approval becomes `Refused` with the reason and the next opening, and the Experiment shows it as `lastRefusal`. The Job checks again before it injects.
 
-Dry runs are not limited. Nor is `tremor observe` or an [AWS FIS](#aws-fis-integration) run, whose fault another tool injects. A [watch-only run](docs/runner.md#watch-only-runs) in the cluster is limited, so that a freeze also fails the health check of the tool it watches for. There is no flag to override a window, because whoever owns this file decides: change the file instead.
+Dry runs are not limited. Nor is `tremor observe`, an [AWS FIS](#aws-fis-integration) run or an [Azure Chaos Studio](#azure-chaos-studio) run, whose fault another tool injects. A [watch-only run](docs/runner.md#watch-only-runs) in the cluster is limited, so that a freeze also fails the health check of the tool it watches for. There is no flag to override a window, because whoever owns this file decides: change the file instead.
 
 To try node faults on kind:
 

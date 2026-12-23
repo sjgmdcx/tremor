@@ -341,6 +341,65 @@
       "title": "ExternalFault",
       "type": "object"
     },
+    "ExternalRun": {
+      "description": "The other tool's own run, as it last reported it.",
+      "properties": {
+        "tool": {
+          "title": "Tool",
+          "type": "string",
+          "x-tremor-sensitivity": "public"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string",
+          "x-tremor-sensitivity": "public"
+        },
+        "run": {
+          "title": "Run",
+          "type": "string",
+          "x-tremor-sensitivity": "public"
+        },
+        "status": {
+          "title": "Status",
+          "type": "string",
+          "x-tremor-sensitivity": "public"
+        },
+        "startedAt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Startedat",
+          "x-tremor-sensitivity": "public"
+        },
+        "stoppedAt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stoppedat",
+          "x-tremor-sensitivity": "public"
+        }
+      },
+      "required": [
+        "tool",
+        "name",
+        "run",
+        "status"
+      ],
+      "title": "ExternalRun",
+      "type": "object"
+    },
     "HostStressFault": {
       "additionalProperties": false,
       "description": "CPU or memory stress on the node's host, through chaosd's HTTPS API.",
@@ -2064,6 +2123,18 @@
       "anyOf": [
         {
           "$ref": "#/$defs/LedgerNote"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "x-tremor-sensitivity": "public"
+    },
+    "externalRun": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ExternalRun"
         },
         {
           "type": "null"

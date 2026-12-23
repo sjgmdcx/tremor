@@ -6,13 +6,20 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 
 **New**
 
-- Network faults take `peer: {apiServer: true}`, to cut chosen pods off from the Kubernetes API server or slow their calls to it. It works on managed clusters by design but has only been run on kind. See [Losing the API server](api-server-loss.md).
+- Network faults take `peer: {apiServer: true}`, to cut chosen pods off from the Kubernetes API server or slow their calls to it. It is meant for managed clusters, but has only been run on kind. See [Losing the API server](api-server-loss.md).
 - The chart's `faults.network.apiServer` gives run Jobs the extra rights it needs. It is off by default.
 
 **Changed behaviour**
 
 - Every network fault now refuses pods labelled as Chaos Mesh, Tremor or a konnectivity agent, because the fault is undone through them.
 - The JSON Schema of `report.json` marks `injection.details` as `internal`. It can now hold the API server's addresses.
+
+## Azure Chaos Studio
+
+**New**
+
+- `tremor chaos-studio` watches the next execution of an Azure Chaos Studio experiment or scenario, and can cancel it when an abort condition trips. It needs the `azure-identity` package. See [Azure Chaos Studio](azure-chaos-studio.md).
+- `report.json` has a new field, `externalRun`, null for every other kind of run. `schemaVersion` is unchanged.
 
 ## Reports for incident tools over MCP
 
