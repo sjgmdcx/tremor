@@ -409,3 +409,15 @@ def test_an_offset_that_is_not_one_is_refused(
     with pytest.raises(SystemExit):
         cli.main(["krkn-ai", str(results), "--watch", "x", f"--utc-offset={given}"])
     assert "offset" in capsys.readouterr().err
+
+
+# --- the example ----------------------------------------------------------------------
+
+
+def test_the_example_config_polls_the_example_watch() -> None:
+    example = Path(__file__).resolve().parents[2] / "examples" / "krkn-ai"
+    watch = yaml.safe_load((example / "watch-search.tremor.yaml").read_text(encoding="utf-8"))
+    config = yaml.safe_load((example / "krkn-ai.yaml").read_text(encoding="utf-8"))
+    (check,) = config["health_checks"]["applications"]
+    assert check["url"].endswith(f"/verdict/{watch['metadata']['name']}?require=steady")
+    assert watch["spec"]["fault"]["type"] == "external"
