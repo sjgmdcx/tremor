@@ -14,6 +14,13 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 
 - `faults.podDeleteChaosMesh` already lets run Jobs create any `PodChaos`, so it now allows `container-kill` in the same namespaces.
 
+## Console
+
+**New**
+
+- `tremor console` serves stored runs, findings and PDF reports, read-only, on localhost. The chart's `console.enabled: true` runs it as a pod, reached with `kubectl port-forward`. It is off by default. See [The console](console.md).
+- The image build now needs `make console` before `melange build`. The image workflow does this. If your fork builds the image another way, add the step: the build stops without it.
+
 ## Telemetry
 
 **New**

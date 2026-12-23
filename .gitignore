@@ -227,3 +227,6 @@ tremor-reports/
 
 tremor-findings/
 .chaosd/
+
+# Built by `make console`
+src/tremor/console/static/

@@ -340,6 +340,10 @@ def render_tremor(lock: Lock, closure: list[LockedPackage]) -> str:
         f'PYTHONPATH="/tmp/pytest:${{{{targets.destdir}}}}{SITE_PACKAGES}:." '
         f"{PYTHON_BIN} -m pytest -q -p no:cacheprovider tests/unit\n"
     )
+    console = (
+        "# The console's pages are built before this, by `make console`.\n"
+        "test -f src/tremor/console/static/index.html\n"
+    )
     recipe = {
         "package": {
             "name": "tremor",
@@ -352,9 +356,12 @@ def render_tremor(lock: Lock, closure: list[LockedPackage]) -> str:
         "environment": _environment(
             [*BASE_BUILD_PACKAGES, "bash", "openssl", *(_pin(p) for p in closure)]
         ),
-        "pipeline": [{"runs": _install_steps({})}, {"runs": tests}],
+        "pipeline": [{"runs": console}, {"runs": _install_steps({})}, {"runs": tests}],
     }
-    return _dump("# Built from this repository with `melange build --source-dir .`.\n", recipe)
+    return _dump(
+        "# Built from this repository with `make console` and `melange build --source-dir .`.\n",
+        recipe,
+    )
 
 
 def render_all(lock: Lock) -> dict[str, str]:
