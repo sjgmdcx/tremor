@@ -126,7 +126,9 @@
               "node-drain": "#/$defs/NodeDrainFault",
               "node-stop": "#/$defs/NodeStopFault",
               "pod-delete": "#/$defs/PodDeleteFault",
-              "runtime-outage": "#/$defs/RuntimeOutageFault"
+              "rollout-restart": "#/$defs/RolloutRestartFault",
+              "runtime-outage": "#/$defs/RuntimeOutageFault",
+              "scale-down": "#/$defs/ScaleDownFault"
             },
             "propertyName": "type"
           },
@@ -148,6 +150,12 @@
             },
             {
               "$ref": "#/$defs/RuntimeOutageFault"
+            },
+            {
+              "$ref": "#/$defs/ScaleDownFault"
+            },
+            {
+              "$ref": "#/$defs/RolloutRestartFault"
             },
             {
               "$ref": "#/$defs/ControlPlaneStopFault"
@@ -1023,6 +1031,26 @@
       "title": "RestoreResult",
       "type": "object"
     },
+    "RolloutRestartFault": {
+      "additionalProperties": false,
+      "description": "Replace every pod of a workload at the pace its update strategy sets.\n\nThe same change as ``kubectl rollout restart``. ``blastRadius.maxPods`` must cover\nevery replica.",
+      "properties": {
+        "type": {
+          "const": "rollout-restart",
+          "title": "Type",
+          "type": "string"
+        },
+        "workload": {
+          "$ref": "#/$defs/Workload"
+        }
+      },
+      "required": [
+        "type",
+        "workload"
+      ],
+      "title": "RolloutRestartFault",
+      "type": "object"
+    },
     "RunStatus": {
       "enum": [
         "in-progress",
@@ -1067,6 +1095,32 @@
         "runtime"
       ],
       "title": "RuntimeOutageFault",
+      "type": "object"
+    },
+    "ScaleDownFault": {
+      "additionalProperties": false,
+      "description": "Lower a workload's replica count, and put it back afterwards.\n\n``blastRadius.maxPods`` caps how many pods it may lose.",
+      "properties": {
+        "type": {
+          "const": "scale-down",
+          "title": "Type",
+          "type": "string"
+        },
+        "workload": {
+          "$ref": "#/$defs/Workload"
+        },
+        "replicas": {
+          "minimum": 0,
+          "title": "Replicas",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "workload",
+        "replicas"
+      ],
+      "title": "ScaleDownFault",
       "type": "object"
     },
     "Schedule": {
@@ -1285,6 +1339,32 @@
       ],
       "title": "Verdict",
       "type": "string"
+    },
+    "Workload": {
+      "additionalProperties": false,
+      "description": "One Deployment or StatefulSet in the blast radius's namespace, by name.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "Deployment",
+            "StatefulSet"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 253,
+          "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name"
+      ],
+      "title": "Workload",
+      "type": "object"
     }
   },
   "properties": {

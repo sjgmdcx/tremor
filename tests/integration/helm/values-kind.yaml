@@ -22,6 +22,10 @@ config:
 faults:
   podDelete:
     namespaces: [tremor-demo]
+  scaleDown:
+    namespaces: [tremor-demo]
+  rolloutRestart:
+    namespaces: [tremor-demo]
 
 networkPolicy:
   job:
