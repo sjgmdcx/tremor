@@ -27,7 +27,7 @@ Tremor then checks the system is healthy, injects the fault, watches the probes,
 | `pod-delete` | Deletes pods in the blast radius | Tremor, or Chaos Mesh with `--engine chaos-mesh` | On kind |
 | `scale-down` | Lowers a Deployment's or StatefulSet's replica count, then puts it back | Tremor | Deployment on kind |
 | `rollout-restart` | Replaces every pod of a Deployment or StatefulSet at its own rollout pace | Tremor | On kind |
-| `network-latency`, `network-loss`, `network-partition`, `network-bandwidth` | Delays, drops, cuts or caps pods' traffic | Chaos Mesh only | On kind |
+| `network-latency`, `network-loss`, `network-partition`, `network-bandwidth` | Delays, drops, cuts or caps pods' traffic, or only their traffic with [the API server](docs/api-server-loss.md) | Chaos Mesh only | On kind |
 | `pod-stress` | Uses up CPU or memory inside one container of a pod | Chaos Mesh only | On kind |
 | `container-kill` | Kills one container and leaves the pod in place | Chaos Mesh only | On kind |
 | `node-cordon` | Marks nodes unschedulable | Tremor | On kind |
@@ -746,7 +746,7 @@ blastRadius:
   maxPods: 2
 ```
 
-For something outside the cluster, name addresses instead: `peer: {cidrs: [203.0.113.0/24]}`. Rates are bits per second. `mbps` is refused because tools disagree on whether it means bits or bytes. Examples for each fault are in `examples/kind/network/`:
+For something outside the cluster, name addresses instead: `peer: {cidrs: [203.0.113.0/24]}`. For the Kubernetes API server, use `peer: {apiServer: true}` and Tremor finds the addresses. That is how to test the loss of a control plane you do not run, as on EKS, AKS, GKE, ROSA and ARO. See [Losing the API server](docs/api-server-loss.md). Rates are bits per second. `mbps` is refused because tools disagree on whether it means bits or bytes. Examples for each fault are in `examples/kind/network/`:
 
 ```sh
 make demo-up chaos-mesh-up
@@ -760,17 +760,19 @@ uv run tremor run examples/kind/network/latency.tremor.yaml --engine chaos-mesh 
 | Left out | Everything the pods send, including replies | Everything, both ways. The kubelet's probes fail too, so expect the pods to go unready and perhaps restart |
 | `labelSelector` | Traffic between the two sets of pods, applied as it leaves either side | Traffic between the two sets of pods |
 | `cidrs` | What the pods send to those addresses. Replies are untouched | Traffic to and from those addresses |
+| `apiServer` | What the pods send to the API server. Replies are untouched | Every call the pods make to the API server. Calls it makes to them, such as webhooks, still arrive |
 
 - **Peer pods are part of the fault.** With `labelSelector` the fault is applied on the peer pods as well, because a packet sent to a Service does not carry the pod's address when it leaves, and only the reply can be matched. The peers are checked before injection and listed in the report. They must be in the same namespace and must not overlap the target pods.
 - **A round trip can be slowed once or twice.** Between two sets of pods, a call through a Service is usually delayed on the reply only. A call straight to a pod's address, or through a CNI that resolves Services inside the pod, is delayed both ways.
 - **Pods created during the fault are not affected.** Chaos Mesh picks its pods once, at the start.
 - **Pods on the host network are refused**, because the fault would hit everything on their node.
+- **Pods that undo the fault are refused**: Chaos Mesh's, Tremor's own, and the konnectivity agents.
 
 **Only Chaos Mesh can inject them.** The native engine has no way to do this through the Kubernetes API, so it refuses the file before anything happens rather than approximating it. In the cluster, set `runner.engine: chaos-mesh` in the tool config. Chaos Mesh works inside each pod's own network namespace with `tc`, `ipset` and `iptables`, so the fault does not depend on the CNI. It does need Chaos Mesh's privileged daemon on the nodes, and the kernel modules for those tools (`sch_netem`, `sch_tbf`, `ip_set`, `xt_set`). If a module is missing, injection fails and the error carries Chaos Mesh's reason.
 
 **What ends the fault.** Restore deletes the `NetworkChaos` object and fails if Chaos Mesh does not confirm it is gone. Chaos Mesh keeps the object until it has cleaned up every pod. If Tremor is killed, `tremor recover` deletes it, and failing that Chaos Mesh ends the fault itself at a time set when it was created.
 
-**Tested.** CI runs all four on kind with Kubernetes 1.35, 1.36 and 1.37 and measures the traffic while each fault is on, for a peer reached through a Service as well. `cidrs` is covered by unit tests only, and only kind's default CNI has been tried.
+**Tested.** CI runs all four on kind with Kubernetes 1.35, 1.36 and 1.37 and measures the traffic while each fault is on, for a peer reached through a Service as well. `cidrs` is covered by unit tests only, and only kind's default CNI has been tried. `apiServer` runs in CI too, but not on any managed platform.
 
 ## Pod stress and container kill
 
@@ -909,7 +911,7 @@ What this cannot guarantee:
 
 ## Control-plane faults
 
-Control-plane faults stop one control-plane component for the fault window and start it again. They answer questions such as "do running workloads keep serving while the controller manager is down?" They are off unless the operator turns them on, and they only run on kind for now.
+Control-plane faults stop one control-plane component for the fault window and start it again. They answer questions such as "do running workloads keep serving while the controller manager is down?" They are off unless the operator turns them on, and they only run on kind for now. Nobody outside the provider can stop a managed control plane, but you can [cut chosen pods off from its API server](docs/api-server-loss.md).
 
 | Fault | What it does | Restore | Tested |
 | --- | --- | --- | --- |
@@ -1189,7 +1191,7 @@ Opt-in suites run Tremor against EKS, GKE, AKS and OpenShift clusters, a real EC
 - The [console](docs/console.md) cannot start or stop runs. Its sign-in has been tested against a stand-in identity provider only.
 - One cluster per run, and no custom fault agents.
 - Node faults: cordon, drain, chaosd host stress and containerd outages are tested against a kind cluster. VM stop (AWS only) and CRI-O outages are tested against fakes. See [Node faults](#node-faults).
-- Control-plane faults run on kind only, and only stop the scheduler or controller manager. See [Control-plane faults](#control-plane-faults).
+- Control-plane faults run on kind only, and only stop the scheduler or controller manager. See [Control-plane faults](#control-plane-faults). On a managed control plane, [cut chosen pods off from the API server](docs/api-server-loss.md) instead.
 - GitHub-hosted runs are tested against a fake GitHub API only. See [GitHub-hosted runs](#github-hosted-runs).
 
 ## Licence
