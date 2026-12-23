@@ -776,9 +776,14 @@ def test_events_may_be_created_only_where_faults_are(tmp_path: Path) -> None:
         "podDelete": {"namespaces": ["shop"]},
         "podDeleteChaosMesh": {"namespaces": ["cart"]},
         "network": {"namespaces": ["pay"]},
+        "scaleDown": {"namespaces": ["api"]},
+        "rolloutRestart": {"namespaces": ["web"]},
     }
+    # A new namespaced fault belongs in this test.
+    defaults = yaml.safe_load((CHART / "values.yaml").read_text(encoding="utf-8"))["faults"]
+    assert set(faults) == {name for name, fault in defaults.items() if "namespaces" in fault}
     rbac = Rbac(render(tmp_path, {"faults": faults}))
-    for ns in ("shop", "cart", "pay"):
+    for ns in ("shop", "cart", "pay", "api", "web"):
         assert rbac.can(JOB, "create", "events", namespace=ns)
         assert not rbac.can(JOB, "patch", "events", namespace=ns)
         assert not rbac.can(RUNNER, "create", "events", namespace=ns)

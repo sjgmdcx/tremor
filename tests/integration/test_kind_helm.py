@@ -808,6 +808,12 @@ def test_workload_faults_run_with_only_the_charts_permissions(
     assert status.get("restoreOk") is True, detail
     demo = json.loads(kubectl("-n", DEMO, "get", "deployment", "demo", "-o", "json"))
     assert demo["spec"]["replicas"] == demo["status"]["readyReplicas"] == 3
+    # The workload says who changed it.
+    events = _run_events(status["runId"])
+    assert set(events) == {"ChaosInjected", "ChaosRestored"}, detail
+    involved = events["ChaosInjected"]["involvedObject"]
+    assert (involved["kind"], involved["name"]) == ("Deployment", "demo")
+    assert involved["uid"] == demo["metadata"]["uid"]
 
 
 def test_the_kill_switch_stops_a_run_and_holds_the_next(

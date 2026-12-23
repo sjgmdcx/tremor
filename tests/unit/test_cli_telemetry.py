@@ -23,7 +23,7 @@ def api(monkeypatch: pytest.MonkeyPatch) -> FakeEventApi:
     monkeypatch.setattr(cli, "_clock", clock)
     monkeypatch.setattr(cli, "build_engine", lambda *a, **k: FakeEngine())
     monkeypatch.setattr(cli, "build_prober", lambda: FakeProber())
-    monkeypatch.setattr(cli, "build_event_api", lambda context: api)
+    monkeypatch.setattr(cli, "build_event_apis", lambda context: (api, api))
     return api
 
 
@@ -77,7 +77,7 @@ def test_a_client_that_cannot_be_built_does_not_fail_the_run(
     def broken(context: str | None) -> Any:
         raise RuntimeError("no kubeconfig")
 
-    monkeypatch.setattr(cli, "build_event_api", broken)
+    monkeypatch.setattr(cli, "build_event_apis", broken)
     assert _run(experiment_file, tmp_path) == 0
     assert "Kubernetes Events: none written: no kubeconfig" in capsys.readouterr().err
 

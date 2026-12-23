@@ -30,7 +30,7 @@ def memory_switch(monkeypatch: pytest.MonkeyPatch) -> MemorySwitch:
 @pytest.fixture(autouse=True)
 def no_event_api(monkeypatch: pytest.MonkeyPatch) -> None:
     """Unit tests never reach a cluster to write Events."""
-    monkeypatch.setattr(cli, "build_event_api", lambda context: MagicMock())
+    monkeypatch.setattr(cli, "build_event_apis", lambda context: (MagicMock(), MagicMock()))
 
 
 @pytest.fixture(autouse=True)

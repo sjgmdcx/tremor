@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import threading
 import time
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import yaml
 
+from tremor.engines.base import Injection
 from tremor.events import TargetEvents
 from tremor.resources import label_prefix
 from tremor.runner import RunResult, run_experiment
@@ -41,6 +43,13 @@ class FakeEventApi:
     def read_node(self, name: str, **_: Any) -> Any:
         return SimpleNamespace(metadata=SimpleNamespace(name=name, uid=f"uid-{name}"))
 
+    def read_namespaced_deployment(self, name: str, namespace: str, **_: Any) -> Any:
+        if self.forbid_reads:
+            raise ForbiddenError
+        return SimpleNamespace(metadata=SimpleNamespace(name=name, uid=f"uid-{name}"))
+
+    read_namespaced_stateful_set = read_namespaced_deployment
+
     def create_namespaced_event(self, namespace: str, body: dict[str, Any], **_: Any) -> Any:
         if self.forbid:
             raise ForbiddenError
@@ -56,7 +65,7 @@ def experiment(valid_yaml: str) -> Experiment:
 def _run(
     experiment: Experiment, api: FakeEventApi, engine: FakeEngine | None = None, **kw: Any
 ) -> tuple[RunResult, str | None]:
-    events = TargetEvents(api, experiment, "run1")
+    events = TargetEvents(api, api, experiment, "run1")
     clock = FakeClock()
     result = run_experiment(
         experiment,
@@ -150,7 +159,7 @@ def test_node_events_go_to_the_default_namespace(experiment: Experiment) -> None
 
     exp = parse_experiment(yaml.safe_dump(yaml.safe_load(NODE_DRAIN)))
     api = FakeEventApi()
-    events = TargetEvents(api, exp, "run1")
+    events = TargetEvents(api, api, exp, "run1")
     events.phase("steady-state")
     events.injected(
         Injection(
@@ -179,7 +188,7 @@ def test_a_hanging_api_server_does_not_hold_up_the_run(experiment: Experiment) -
             release.wait(10)
 
     before = time.monotonic()
-    events = TargetEvents(Hanging(), experiment, "run1")
+    events = TargetEvents(Hanging(), Hanging(), experiment, "run1")
     clock = FakeClock()
     run_experiment(
         experiment,
@@ -193,3 +202,37 @@ def test_a_hanging_api_server_does_not_hold_up_the_run(experiment: Experiment) -
     release.set()
     assert time.monotonic() - before < 2
     assert problem is not None
+
+
+@pytest.mark.parametrize("kind", ["Deployment", "StatefulSet"])
+@pytest.mark.parametrize(
+    "fault", [{"type": "scale-down", "replicas": 1}, {"type": "rollout-restart"}]
+)
+def test_a_workload_fault_is_reported_on_the_workload(
+    valid_yaml: str, kind: str, fault: dict[str, Any]
+) -> None:
+    data = yaml.safe_load(valid_yaml)
+    data["fault"] = {**fault, "workload": {"kind": kind, "name": "demo"}}
+    experiment = parse_experiment(yaml.safe_dump(data))
+    api = FakeEventApi()
+    events = TargetEvents(api, api, experiment, "run1")
+    events.phase("steady-state")
+    events.injected(
+        Injection(
+            engine="kubernetes",
+            fault_type=fault["type"],
+            targets=[f"{kind.lower()}/demo"],
+            started_at=datetime.now(timezone.utc),
+            dry_run=False,
+        )
+    )
+    assert events.close(5) is None
+    ((ns, event),) = api.events
+    assert ns == "tremor-demo"
+    assert event["involvedObject"] == {
+        "apiVersion": "apps/v1",
+        "kind": kind,
+        "name": "demo",
+        "namespace": "tremor-demo",
+        "uid": "uid-demo",
+    }
