@@ -87,6 +87,8 @@ spec:
             httpGet:
               path: /
               port: 80
+            # Without this a fast node replaces the pod between two probes, and nothing notices.
+            initialDelaySeconds: 5
             periodSeconds: 2
           resources:
             requests:
