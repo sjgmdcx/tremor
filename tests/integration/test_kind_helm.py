@@ -730,6 +730,7 @@ def _start(tmp_path: Path, duration: str | None = None, *, signed: bool = True, 
     if duration is not None:
         experiment["spec"]["duration"] = duration
     experiment["spec"].update(spec)
+    experiment["spec"] = {k: v for k, v in experiment["spec"].items() if v is not None}
     path = tmp_path / "experiment.yaml"
     path.write_text(yaml.safe_dump(experiment), encoding="utf-8")
     kubectl("apply", "-f", str(path))
@@ -928,7 +929,11 @@ def test_workload_faults_run_with_only_the_charts_permissions(
 
 
 def test_a_refutation_is_served_before_the_run_is_over(tmp_path: Path, demo_labelled: None) -> None:
-    """What lets another tool stop its own fault at once. The fragile app has one pod."""
+    """What lets another tool stop its own fault at once. The fragile app has one pod.
+
+    The first check comes as soon as the pod is deleted. If that one refuted the run, no poll
+    might ever see it pass. Three failures take two seconds, and the pod is gone for five.
+    """
     host = "fragile.tremor-demo.svc.cluster.local"
     probe = {"name": "fragile-responds", "type": "http", "url": f"http://{host}/"}
     name = _start(
@@ -936,10 +941,10 @@ def test_a_refutation_is_served_before_the_run_is_over(tmp_path: Path, demo_labe
         steadyState={
             "allowedHosts": [host],
             "intervalSeconds": 1,
-            "probes": [{**probe, "expectStatus": 200, "timeoutSeconds": 1}],
+            "probes": [{**probe, "expectStatus": 200, "timeoutSeconds": 1, "toleratedFailures": 2}],
         },
         blastRadius={"namespace": DEMO, "labelSelector": "app=fragile", "maxPods": 1},
-        abortConditions=[{"probe": "fragile-responds", "consecutiveFailures": 1}],
+        abortConditions=[{"probe": "fragile-responds", "consecutiveFailures": 3}],
     )
     deadline = time.monotonic() + 120
     seen: list[tuple[int, str]] = []
@@ -955,6 +960,57 @@ def test_a_refutation_is_served_before_the_run_is_over(tmp_path: Path, demo_labe
     assert status.get("verdict") == "refuted", f"{status}\n{_logs(status.get('job'))}"
     assert status.get("restoreOk") is True, status
     assert _poll_verdict(f"?approval={name}", by="demo")[0] == 503
+
+
+def test_another_tools_fault_is_watched_and_the_tool_told_to_stop(tmp_path: Path) -> None:
+    """What Gremlin's Health Check sees. Here kubectl plays Gremlin and scales the app away.
+
+    Tremor injects nothing, so the namespace needs no chaos label.
+    """
+    host = "fragile.tremor-demo.svc.cluster.local"
+    probe = {"name": "fragile-responds", "type": "http", "url": f"http://{host}/"}
+    name = _start(
+        tmp_path,
+        duration="60s",
+        steadyState={
+            "allowedHosts": [host],
+            "intervalSeconds": 1,
+            "probes": [{**probe, "expectStatus": 200, "timeoutSeconds": 1}],
+        },
+        fault={"type": "external", "tool": "kubectl", "description": "scale fragile to 0"},
+        blastRadius={"namespace": DEMO, "labelSelector": "app=fragile"},
+        abortConditions=[{"probe": "fragile-responds", "consecutiveFailures": 1}],
+        restore=None,
+    )
+    check = f"?approval={name}&require=running"
+
+    def wait_until(passes: bool) -> None:
+        deadline = time.monotonic() + 120
+        while ((polled := _poll_verdict(check, by="demo"))[0] == 200) is not passes:
+            assert time.monotonic() < deadline, f"{polled}\n{_approval_status(name)}"
+            time.sleep(1)
+
+    wait_until(True)
+    try:
+        kubectl("-n", DEMO, "scale", "deploy/fragile", "--replicas=0")
+        wait_until(False)
+        # wget shows no body with an error status, so read what the Job published.
+        published = "jsonpath={.data.verdict}"
+        live = kubectl(
+            "-n", NS, "get", "configmap", "tremor-verdict-demo-in-cluster", "-o", published
+        )
+        assert live == "refuted"
+        assert _approval_status(name)["phase"] in {"Starting", "Running"}
+    finally:
+        kubectl("-n", DEMO, "scale", "deploy/fragile", "--replicas=1")
+        kubectl("-n", DEMO, "rollout", "status", "deploy/fragile", "--timeout=120s")
+    status = _wait_for(name, FINISHED)
+    detail = f"{status}\n{_logs(status.get('job'))}"
+    # The service came back during the watch, and the refutation still stands.
+    assert (status["phase"], status.get("runStatus")) == ("Completed", "completed"), detail
+    assert status.get("verdict") == "refuted", detail
+    assert "restoreOk" not in status, detail
+    assert _poll_verdict(check, by="demo")[0] == 503
 
 
 def test_the_kill_switch_stops_a_run_and_holds_the_next(

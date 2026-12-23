@@ -140,6 +140,7 @@
             "mapping": {
               "container-kill": "#/$defs/ContainerKillFault",
               "control-plane-stop": "#/$defs/ControlPlaneStopFault",
+              "external": "#/$defs/ExternalFault",
               "host-stress": "#/$defs/HostStressFault",
               "network-bandwidth": "#/$defs/NetworkBandwidthFault",
               "network-latency": "#/$defs/NetworkLatencyFault",
@@ -201,6 +202,9 @@
             },
             {
               "$ref": "#/$defs/ContainerKillFault"
+            },
+            {
+              "$ref": "#/$defs/ExternalFault"
             }
           ],
           "title": "Fault"
@@ -255,6 +259,36 @@
         "duration"
       ],
       "title": "Experiment",
+      "type": "object"
+    },
+    "ExternalFault": {
+      "additionalProperties": false,
+      "description": "A fault that another tool injects. Tremor only watches and judges.\n\nTremor cannot limit, stop or undo it, and cannot tell whether it happened. The two\nfields say what is planned, for whoever approves the watch and for the report.",
+      "properties": {
+        "type": {
+          "const": "external",
+          "title": "Type",
+          "type": "string"
+        },
+        "tool": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Tool",
+          "type": "string"
+        },
+        "description": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "tool",
+        "description"
+      ],
+      "title": "ExternalFault",
       "type": "object"
     },
     "HostStressFault": {

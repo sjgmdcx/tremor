@@ -12,7 +12,8 @@
 A run may start only if its fault window and its restore timeout both fit before
 the window closes or a freeze begins. So a run never has to be cut short because
 of the clock, and one that has started is left to finish. Dry runs, which change
-nothing, and observe runs, whose fault another tool injects, are not limited.
+nothing, and ``tremor observe`` and ``tremor fis`` are not limited. An in-cluster run
+that only watches is: refusing it tells the tool that polls its verdict not to go ahead.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from pydantic.alias_generators import to_camel
 
 from tremor.localtime import Day, ZoneName, show, utc_of
-from tremor.schema import Experiment
+from tremor.schema import Experiment, is_external_fault
 
 Weekday = Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 WEEKDAYS: tuple[Weekday, ...] = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -206,6 +207,8 @@ class ChangeWindowSettings(_Model):
 
 def seconds_needed(experiment: Experiment) -> int:
     """The longest a run should change anything: its fault window, then its restore."""
+    if is_external_fault(experiment):
+        return experiment.duration_seconds
     return experiment.duration_seconds + experiment.restore.timeout_seconds
 
 

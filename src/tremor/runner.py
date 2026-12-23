@@ -18,6 +18,10 @@ every final probe passed. A probe-driven abort, a failed final probe or a
 failed restore is ``refuted``. Anything that stops the experiment from
 testing the hypothesis (not steady, engine error, operator interrupt, kill
 switch, dry run) is ``inconclusive``.
+
+With ``observe`` another tool injects the fault, and steps 2 and 4 are left out. A
+tripped abort condition refutes the hypothesis there too, but Tremor has nothing to halt,
+so it watches to the end and records whether the service came back.
 """
 
 from __future__ import annotations
@@ -54,7 +58,7 @@ from tremor.ledger import Ledger, OpenFault, entry_name
 from tremor.lifecycle import LifecycleState
 from tremor.platforms import PlatformDelivery
 from tremor.probes import ProbeEvaluator, ProbeOutcome, Prober
-from tremor.schema import Experiment, KubernetesProbe, Probe
+from tremor.schema import Experiment, KubernetesProbe, Probe, is_external_fault
 from tremor.sensitivity import CONDITIONAL, INTERNAL, PUBLIC, level
 from tremor.signed_approval import Proof
 from tremor.sink import SinkDelivery
@@ -418,17 +422,21 @@ def _tolerance_exceeded(experiment: Experiment, results: list[ProbeResult]) -> b
 
 
 def refuted_so_far(experiment: Experiment, results: list[ProbeResult]) -> bool:
-    """True once the probes alone rule out ``held`` for a run that injects its fault.
+    """True once the probes alone rule out ``held``.
 
-    Either one failed more often than it tolerates, or an abort condition has tripped.
+    Either one failed more often than it tolerates, or an abort condition has tripped,
+    even if the probe has recovered since.
     """
     if _tolerance_exceeded(experiment, results):
         return True
     for condition in experiment.abort_conditions:
-        during = [r.ok for r in results if r.name == condition.probe and r.phase == "during"]
-        latest = during[-condition.consecutive_failures :]
-        if len(latest) == condition.consecutive_failures and not any(latest):
-            return True
+        streak = 0
+        for r in results:
+            if r.name != condition.probe or r.phase != "during":
+                continue
+            streak = 0 if r.ok else streak + 1
+            if streak >= condition.consecutive_failures:
+                return True
     return False
 
 
@@ -438,7 +446,7 @@ def _verdict(
     interrupted: bool,
     restore: RestoreResult | None,
     final_ok: bool,
-    tolerance_exceeded: bool,
+    refuted: bool,
     *,
     observe: bool = False,
 ) -> Verdict:
@@ -446,10 +454,10 @@ def _verdict(
         return Verdict.INCONCLUSIVE
     if observe:
         # Nothing was restored by Tremor, so restore does not enter the rule.
-        return Verdict.HELD if final_ok and not tolerance_exceeded else Verdict.REFUTED
+        return Verdict.HELD if final_ok and not refuted else Verdict.REFUTED
     if status is RunStatus.ABORTED:
         return Verdict.REFUTED
-    if restore is not None and restore.ok and final_ok and not tolerance_exceeded:
+    if restore is not None and restore.ok and final_ok and not refuted:
         return Verdict.HELD
     return Verdict.REFUTED
 
@@ -595,7 +603,7 @@ def run_experiment(
     after a successful restore and left open otherwise, for ``tremor recover``. If
     the entry cannot be written, nothing is injected and the run fails.
 
-    ``kill_switch``, if given, is read just before a real injection and on a timer
+    ``kill_switch``, if given, is read just before a real injection or a watch and on a timer
     until the fault window ends. When it is on or unreadable the run aborts, halts and
     restores, and proves nothing about the hypothesis.
 
@@ -642,6 +650,8 @@ def run_experiment(
 
     if engine is None and not observe:
         raise ValueError("an engine is required unless observe is set")
+    if is_external_fault(experiment) and not observe:
+        raise ValueError("an external fault is another tool's to inject: set observe")
     session = _Session(
         experiment,
         prober or Prober(),
@@ -672,7 +682,7 @@ def run_experiment(
             sleep=sleep,
             clock=clock,
         )
-        if kill_switch is not None and not observe and not dry_run
+        if kill_switch is not None and not dry_run
         else None
     )
 
@@ -685,6 +695,9 @@ def run_experiment(
             error = "steady state not met before injection; no fault injected"
         elif observe:
             # An external tool injects the fault. Tremor only watches.
+            if watch is not None:
+                watch.check()
+                session.poll_stop = watch.poll
             watching.phase("hold")
             _hold(
                 session,
@@ -825,7 +838,7 @@ def run_experiment(
             interrupted,
             restore,
             final_ok,
-            _tolerance_exceeded(experiment, session.results),
+            refuted_so_far(experiment, session.results),
             observe=observe,
         ),
         symptoms=_symptoms(

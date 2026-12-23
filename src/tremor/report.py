@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from tremor.runner import ProbeResult, RunResult, RunStatus
-from tremor.schema import ContainerKillFault, InPodFault
+from tremor.schema import ContainerKillFault, ExternalFault, InPodFault
 
 #: Above this many probe results the Markdown timeline lists failures only.
 TIMELINE_FULL_LIMIT = 50
@@ -83,6 +83,13 @@ _VERBS = {
 }
 
 
+def _untouched(result: RunResult, otherwise: str) -> str:
+    """Why there is nothing to say about the fault or its restore."""
+    if result.blast_radius_enforced:
+        return otherwise
+    return "Another tool's to do. Tremor cannot tell whether it happened."
+
+
 def describe_approval(result: RunResult) -> str:
     if not result.approval_signatures:
         return f"{result.approved_by} (a name only, not authenticated)"
@@ -137,11 +144,11 @@ def render_markdown(result: RunResult) -> str:
         f"| Fault | {exp.fault.type} |",
         *(
             [f"| Effect | {_cell(exp.fault.summary())} |"]
-            if isinstance(exp.fault, InPodFault)
+            if isinstance(exp.fault, InPodFault | ExternalFault)
             else []
         ),
         f"| Blast radius | namespace `{br.namespace}`, selector `{_cell(br.label_selector)}`, "
-        f"max {br.max_pods} pod(s) |",
+        + (f"max {br.max_pods} pod(s) |" if result.blast_radius_enforced else "not enforced |"),
         *([f"| Nodes | {_code_list(exp.nodes.names)} |"] if exp.nodes is not None else []),
         f"| Duration | {exp.duration_seconds}s planned, {elapsed:.1f}s elapsed |",
         f"| Probe interval | {exp.steady_state.interval_seconds}s |",
@@ -163,7 +170,7 @@ def render_markdown(result: RunResult) -> str:
         "",
     ]
     if result.injection is None:
-        lines.append("No fault was injected.")
+        lines.append(_untouched(result, "No fault was injected."))
     else:
         done, planned = _VERBS.get(exp.fault.type, ("Deleted", "Would delete"))
         verb = planned if result.injection.dry_run else done
@@ -177,7 +184,7 @@ def render_markdown(result: RunResult) -> str:
 
     lines += ["", "## Restore", ""]
     if result.restore is None:
-        lines.append("Not needed: no fault was applied.")
+        lines.append(_untouched(result, "Not needed: no fault was applied."))
     else:
         word = "restored" if result.restore.ok else "NOT restored"
         lines.append(f"Blast radius {word}: {result.restore.detail}.")

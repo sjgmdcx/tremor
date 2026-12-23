@@ -36,6 +36,7 @@ Tremor then checks the system is healthy, injects the fault, watches the probes,
 | `host-stress` | CPU or memory stress on a node's host | chaosd | On kind |
 | `runtime-outage` | Stops or freezes containerd or CRI-O on a node | chaosd | containerd on kind. CRI-O not run |
 | `control-plane-stop` | Stops the scheduler or controller manager (kind only) | Tremor | On kind |
+| `external` | Nothing. Another tool injects, and Tremor [watches and judges](docs/runner.md#watch-only-runs) | Any other tool | On kind, with `kubectl` as the other tool |
 
 Network faults, pod stress and container kill need `--engine chaos-mesh`. See [Network faults](#network-faults) and [Pod stress and container kill](#pod-stress-and-container-kill). Node faults are refused until an operator allows the cluster, and control-plane faults also have to be switched on. See [Node faults](#node-faults) and [Control-plane faults](#control-plane-faults). For any other fault, an external tool can inject while Tremor watches and judges. See [Observe mode](#observe-mode).
 
@@ -62,7 +63,7 @@ Whether this gap matters to enough teams is an open question we are testing, not
 - **In the cluster:** a [runner](#in-cluster-runner) that starts a Job for each approved `Experiment` resource, a [distroless image](#runner-image) and a Helm chart with separate permissions for each fault type and [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces) that limit where they apply. Experiments can [recur on a schedule](docs/runner.md#schedules).
 - **Results:** [findings](#findings), a signed [webhook](#webhook-sink), [incident.io, PagerDuty and Komodor](#platform-sinks), [GitHub and Jira issues](#trackers), and [draft pull requests](#remediation-proposals-and-draft-prs) that propose a fix for a person to review.
 - **Console:** a [web page](docs/console.md) of stored experiments, runs, findings and insights, with a PDF report of each run, on your machine or as an optional pod. With sign-in, approvers can approve experiments there.
-- **Agents and other tools:** an [MCP server](#mcp-server-read-tools), [GitHub-hosted runs](#github-hosted-runs), observe mode, an [AWS FIS](#aws-fis-integration) trigger, and a [verdict endpoint](docs/verdict-endpoint.md) that other chaos tools can poll during an in-cluster run.
+- **Agents and other tools:** an [MCP server](#mcp-server-read-tools), [GitHub-hosted runs](#github-hosted-runs), observe mode, an [AWS FIS](#aws-fis-integration) trigger, and a [verdict endpoint](docs/verdict-endpoint.md) that other chaos tools, such as [Gremlin](docs/gremlin.md), can poll during an in-cluster run, including one that only watches.
 
 ### Where it is going
 
@@ -624,7 +625,7 @@ Limits:
 
 ## Observe mode
 
-`tremor observe FILE` watches the probes while an external tool injects the fault. Tremor does not inject, restore or abort. It applies the same verdict rule as a push run, so a probe failing during the fault beyond its `toleratedFailures` refutes the hypothesis. The report has `engine: external` and `blastRadiusEnforced: false`, and its Markdown carries a banner saying so. Exit code is 0 when held and 1 otherwise. A `kubernetes` probe reads the cluster `--context` names, or the current one, and only then does Tremor contact a cluster at all. `tremor fis` takes `--context` for the same purpose.
+`tremor observe FILE` watches the probes while an external tool injects the fault. Tremor does not inject, restore or abort. It applies the same verdict rule as a push run, so a probe failing during the fault beyond its `toleratedFailures`, or often enough in a row to trip an abort condition, refutes the hypothesis. The fault in the file can be any, or [`external`](docs/runner.md#watch-only-runs) to say which tool does what. The in-cluster runner can do the same for an `external` fault. The report has `engine: external` and `blastRadiusEnforced: false`, and its Markdown carries a banner saying so. Exit code is 0 when held and 1 otherwise. A `kubernetes` probe reads the cluster `--context` names, or the current one, and only then does Tremor contact a cluster at all. `tremor fis` takes `--context` for the same purpose.
 
 `--verdict-port PORT` serves `GET /verdict` while the run goes on. It returns 200 with `{"verdict": "running" | "held"}` until a refutation, then 503 with `"refuted"`. Health checks in tools such as Gremlin, Steadybit and Chaos Mesh's StatusCheck can poll it to stop a fault. The endpoint has no authentication and binds `127.0.0.1` by default. Tools that poll from outside the host need a protecting proxy in front of it. For runs started by the in-cluster runner, the [verdict endpoint](docs/verdict-endpoint.md) is a Service with token authentication.
 
@@ -981,7 +982,7 @@ Tremor refuses a run that does not fit, touches nothing and records it:
 - `tremor run` exits 2 and writes a report with status `refused` and the reason. It is not sent to sinks, is not a finding and does not change the file's lifecycle state.
 - In the cluster, the approval becomes `Refused` with the reason and the next opening, and the Experiment shows it as `lastRefusal`. The Job checks again before it injects.
 
-Dry runs are not limited. Nor is [observe mode](#observe-mode) or an [AWS FIS](#aws-fis-integration) run, whose fault another tool injects. There is no flag to override a window, because whoever owns this file decides: change the file instead.
+Dry runs are not limited. Nor is `tremor observe` or an [AWS FIS](#aws-fis-integration) run, whose fault another tool injects. A [watch-only run](docs/runner.md#watch-only-runs) in the cluster is limited, so that a freeze also fails the health check of the tool it watches for. There is no flag to override a window, because whoever owns this file decides: change the file instead.
 
 To try node faults on kind:
 

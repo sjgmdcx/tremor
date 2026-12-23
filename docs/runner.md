@@ -45,6 +45,27 @@ The schedule stops when:
 
 A refuted run does not stop it. A second approval of the same spec waits, and takes over if the first is deleted. Times that the clocks skip in spring do not run, and ones that happen twice in autumn run once. `tremor run` ignores the schedule and runs once.
 
+## Watch-only runs
+
+An Experiment with an `external` fault injects nothing. Another tool does, and Tremor runs the probes and judges:
+
+```yaml
+spec:
+  fault:
+    type: external
+    tool: Gremlin
+    description: Blackhole attack from the demo pods to the cache on port 6379 for 5 minutes
+```
+
+`tool` and `description` are required. They tell the approver and the report what is planned. Tremor cannot check them.
+
+- **Approval.** A watch needs the same signed approval as any run, because its verdict tells another tool to carry on. The approval covers the exact spec, so it can never start a fault: changing `fault` makes it `Stale`.
+- **What else still applies.** Change windows, the kill switch, schedules, reports and sinks. The watch also holds its namespace's blast-radius Lease, so none of Tremor's own faults start there meanwhile.
+- **What does not.** No engine is used, no fault ledger entry is written, and the namespace needs no chaos label or fault permissions. `restore` is refused, because Tremor could not do it. `blastRadius` records what the other tool aims at and is not enforced.
+- **Verdict.** A probe that fails more than its `toleratedFailures` or a tripped abort condition refutes the hypothesis at once. Tremor watches to the end of `duration` all the same, so the report shows whether the service came back. `held` does not prove that the other tool injected anything.
+
+Outside the cluster, `tremor observe` watches the same file. `tremor run` refuses it. For the other tool's side, see [Gremlin Health Checks](gremlin.md) and the [verdict endpoint](verdict-endpoint.md#polling-from-each-platform).
+
 ## Safety
 
 - The runner never injects. Jobs run as `tremor-job` with only the permissions their fault needs.

@@ -28,7 +28,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 from urllib.parse import parse_qsl, urlsplit
 
 from tremor.listen import serve_background
@@ -41,10 +41,10 @@ from tremor.resources import (
     api_version,
 )
 from tremor.runner import ProbeResult, Verdict, refuted_so_far
+from tremor.schema import Experiment, is_external_fault
 
 if TYPE_CHECKING:
     from tremor.engines.base import Injection
-    from tremor.schema import Experiment
 
 log = logging.getLogger("tremor.runner")
 
@@ -54,6 +54,7 @@ PATH = "/verdict/"
 READY_PATH = "/readyz"
 
 RUNNING = "running"
+STARTING = "starting"
 #: How often a Job repeats its verdict, and after how long a silent one is not believed.
 BEAT_SECONDS = 5.0
 STALE_SECONDS = 30.0
@@ -115,7 +116,9 @@ class VerdictFeed:
         self._beat = beat_seconds
         self._results: list[ProbeResult] = []
         self._run_id = ""
-        self._verdict = RUNNING
+        #: A watch says so once its first checks have passed: another tool takes "running"
+        #: as leave to inject.
+        self._verdict = STARTING if is_external_fault(experiment) else RUNNING
         self._final = False
         self._problem: str | None = None
         self._lock = threading.Lock()
@@ -129,7 +132,7 @@ class VerdictFeed:
 
     def _set(self, verdict: str, *, final: bool = False) -> None:
         with self._lock:
-            if not final and self._verdict != RUNNING:
+            if not final and self._verdict not in {STARTING, RUNNING}:
                 return
             self._verdict = verdict
             self._final = final
@@ -144,6 +147,8 @@ class VerdictFeed:
         if name == "halt":
             # Stopped early. If no probe refuted it, it has proved nothing.
             self._set(Verdict.INCONCLUSIVE.value)
+        elif name == "hold" and self.verdict == STARTING:
+            self._set(RUNNING)
 
     def injected(self, injection: Injection) -> None:
         """The verdict does not depend on what was injected."""
@@ -358,7 +363,9 @@ def _verdict_of(
     if _in_flight(run):
         live = store.read_live(experiment)
         if live is None or live.job != run.get("job"):
-            return "starting"
+            return STARTING
+        if live.verdict == STARTING:
+            return STARTING
         if live.verdict == RUNNING:
             fresh = now - live.at <= timedelta(seconds=STALE_SECONDS)
             return RUNNING if fresh else "unknown"
@@ -384,10 +391,13 @@ def judge(
     *,
     now: datetime,
     approval: str | None = None,
-    require_held: bool = False,
+    require: Literal["held", "running"] | None = None,
     max_age: float = DEFAULT_MAX_AGE_SECONDS,
 ) -> Answer:
-    """The verdict of an experiment's latest run, or of the run ``approval`` stands for."""
+    """The verdict of an experiment's latest run, or of the run ``approval`` stands for.
+
+    Both ``running`` and ``held`` pass, or only the one that ``require`` names.
+    """
     if approval is None:
         exp = store.get_experiment(experiment)
         if exp is None:
@@ -401,7 +411,7 @@ def judge(
     if run is None:
         return Answer(503, {"verdict": "none", "experiment": experiment})
     verdict = _verdict_of(store, experiment, run, now, max_age)
-    passes = verdict == Verdict.HELD.value or (verdict == RUNNING and not require_held)
+    passes = verdict in ({RUNNING, Verdict.HELD.value} if require is None else {require})
     body = {"verdict": verdict, "experiment": experiment}
     for key in ("approval", "runId", "startedAt", "finishedAt"):
         if run.get(key):
@@ -439,13 +449,14 @@ def _options(query: str) -> dict[str, Any]:
     for key, value in parse_qsl(query, keep_blank_values=True):
         if key == "approval" and _NAME.fullmatch(value):
             name, parsed = "approval", value
-        elif key == "require" and value == "held":
-            name, parsed = "require_held", True
+        elif key == "require" and value in {Verdict.HELD.value, RUNNING}:
+            name, parsed = "require", value
         elif key == "maxAge" and re.fullmatch(r"[1-9][0-9]{0,8}", value):
             name, parsed = "max_age", int(value)
         else:
             raise _BadQuery(
-                "options are approval=NAME, require=held and maxAge=SECONDS, each at most once"
+                "options are approval=NAME, require=held or require=running, and "
+                "maxAge=SECONDS, each at most once"
             )
         if name in options:
             raise _BadQuery(f"{key} is given twice")

@@ -660,6 +660,23 @@ class ContainerKillFault(_Model):
         return f"SIGKILL to container {self.container!r}"
 
 
+class ExternalFault(_Model):
+    """A fault that another tool injects. Tremor only watches and judges.
+
+    Tremor cannot limit, stop or undo it, and cannot tell whether it happened. The two
+    fields say what is planned, for whoever approves the watch and for the report.
+    """
+
+    type: Literal["external"]
+    #: The tool that injects it, such as Gremlin.
+    tool: Annotated[NonBlank, StringConstraints(max_length=100)]
+    #: What that tool will do.
+    description: Annotated[NonBlank, StringConstraints(max_length=500)]
+
+    def summary(self) -> str:
+        return f"{self.tool}: {self.description}"
+
+
 #: Faults that act inside running pods. The Kubernetes API has no way to make them.
 InPodFault = NetworkFault | PodStressFault | ContainerKillFault
 
@@ -678,7 +695,8 @@ Fault = Annotated[
     | NetworkPartitionFault
     | NetworkBandwidthFault
     | PodStressFault
-    | ContainerKillFault,
+    | ContainerKillFault
+    | ExternalFault,
     Field(discriminator="type"),
 ]
 
@@ -804,6 +822,20 @@ class Experiment(_Model):
         return self
 
     @model_validator(mode="after")
+    def _external_fault_is_only_watched(self) -> Experiment:
+        if not is_external_fault(self):
+            return self
+        if not self.steady_state.probes:
+            raise ValueError(
+                "an external fault needs at least one probe: watching is all Tremor does"
+            )
+        if self.restore != Restore():
+            raise ValueError(
+                "restore does not apply: Tremor cannot undo a fault another tool injects"
+            )
+        return self
+
+    @model_validator(mode="after")
     def _abort_conditions_reference_probes(self) -> Experiment:
         known = {p.name for p in self.steady_state.probes}
         for cond in self.abort_conditions:
@@ -834,6 +866,11 @@ def is_network_fault(experiment: Experiment) -> bool:
 
 def is_in_pod_fault(experiment: Experiment) -> bool:
     return experiment.fault.type in IN_POD_FAULT_TYPES
+
+
+def is_external_fault(experiment: Experiment) -> bool:
+    """Whether another tool injects the fault, so that Tremor must only watch."""
+    return isinstance(experiment.fault, ExternalFault)
 
 
 def parse_experiment(text: str) -> Experiment:
