@@ -11,9 +11,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-import yaml
-
-from tremor.console.index import RecordError
+from tremor.console.describe import RecordError, as_yaml, plural
 from tremor.console.pdfwriter import PAGE_HEIGHT, PAGE_WIDTH, Document, wrap
 from tremor.console.story import tell
 
@@ -122,37 +120,66 @@ class _Report:
             self.y += 4
 
 
-def _chip(report: _Report, outcome: str) -> None:
+def _chips(report: _Report, record: dict[str, Any], outcome: str) -> None:
     label, back, ink = OUTCOMES.get(outcome, OUTCOMES["inconclusive"])
-    size = 9.5
-    width = Document.width(label, "Helvetica-Bold", size) + 16
-    report.doc.box(MARGIN, report.y, width, 18, back)
-    report.doc.text(
-        MARGIN + 8, report.y + 12.5, label, font="Helvetica-Bold", size=size, colour=ink
-    )
+    chips = [(label, back, ink)]
+    if outcome in {"held", "expected", "refuted", "inconclusive"}:
+        chips.append((record["status"], *OUTCOMES["inconclusive"][1:]))
+    restore = record.get("restore")
+    if restore:
+        ok = restore["ok"]
+        colours = OUTCOMES["held" if ok else "refuted"][1:]
+        chips.append(("Restored" if ok else "Not restored", *colours))
+    size, x = 9.5, MARGIN
+    for text, fill, colour in chips:
+        width = Document.width(text, "Helvetica-Bold", size) + 16
+        report.doc.box(x, report.y, width, 18, fill)
+        report.doc.text(
+            x + 8, report.y + 12.5, text, font="Helvetica-Bold", size=size, colour=colour
+        )
+        x += width + 6
     report.y += 24
 
 
 def _summary(report: _Report, record: dict[str, Any], summary: dict[str, Any]) -> None:
-    checks = record.get("probeResults", [])
-    during = [c for c in checks if c["phase"] == "during"]
-    restore = record.get("restore")
+    experiment, restore = record["experiment"], record.get("restore")
+    probes = experiment.get("steadyState", {}).get("probes", [])
+    failed = summary["failedProbes"]
+    ran = datetime.fromisoformat(str(record["finishedAt"]).replace("Z", "+00:00"))
+    ran_for = ran - datetime.fromisoformat(str(record["startedAt"]).replace("Z", "+00:00"))
+    most = summary["restoreLimit"]
     tiles = [
-        ("Checks passed during the fault", f"{sum(c['ok'] for c in during)} of {len(during)}"),
-        ("Targets", str(summary["targets"])),
-        ("Blast radius restored", "-" if not restore else ("Yes" if restore["ok"] else "No")),
-        ("Restore time", "-" if not restore else f"{restore['waitedSeconds']:g}s"),
+        (
+            "Duration",
+            f"{ran_for.total_seconds():.0f}s",
+            f"of {experiment.get('duration')}s planned",
+            False,
+        ),
+        ("Fault", plural(summary["targets"], "target"), summary["faultType"], False),
+        (
+            "Restore",
+            f"{restore['waitedSeconds']:g}s" if restore else "-",
+            f"limit {most}s" if most else "",
+            restore is not None and not restore["ok"],
+        ),
+        (
+            "Probes",
+            f"{len(failed)} of {len(probes)} failed",
+            ", ".join(failed) or "none",
+            bool(failed),
+        ),
     ]
-    gap, height = 8.0, 40.0
+    gap, height = 8.0, 50.0
     width = (ROOM - gap * (len(tiles) - 1)) / len(tiles)
     report.need(height + 8)
-    for i, (label, value) in enumerate(tiles):
+    for i, (label, value, note, bad) in enumerate(tiles):
         x = MARGIN + i * (width + gap)
-        bad = value == "No"
+        ink, quiet = ("#7c1712", "#7c1712") if bad else (TEXT, MUTED)
         report.doc.box(x, report.y, width, height, "#fcdcd8" if bad else PANEL)
-        colour = "#7c1712" if bad else TEXT
-        report.doc.text(x + 8, report.y + 17, value, size=14, colour=colour)
-        report.doc.text(x + 8, report.y + 31, label, size=7, colour=colour if bad else MUTED)
+        report.doc.text(x + 8, report.y + 13, label, size=7.5, colour=quiet)
+        report.doc.text(x + 8, report.y + 29, value, size=13, colour=ink)
+        line = wrap(note, "Helvetica", 7.5, width - 16)[0] if note else ""
+        report.doc.text(x + 8, report.y + 42, line, size=7.5, colour=quiet)
     report.y += height + 8
 
 
@@ -184,7 +211,7 @@ def _chart(report: _Report, record: dict[str, Any], story: dict[str, Any]) -> No
                 )
         report.y += 18
 
-    lane = 30.0
+    lane, stopped = 30.0, story["stopped"]
     report.need(18 + lane + 20)
     bands()
     for probe in probes:
@@ -206,13 +233,19 @@ def _chart(report: _Report, record: dict[str, Any], story: dict[str, Any]) -> No
                 report.doc.line(x, base, x, base - 7, TICK, 1.1)
             else:
                 report.doc.line(x, base, x, base - lane + 4, FAIL, 1.8)
+        if stopped:
+            x = at(stopped["seconds"])
+            report.doc.line(x, base, x, base - lane, FAIL, 0.9)
         report.y = base + 4
     for share in (0, 0.25, 0.5, 0.75, 1):
         text = f"{total * share:.0f}s"
         offset = Document.width(text, "Helvetica", 7) * share
         report.doc.text(left + width * share - offset, report.y + 8, text, size=7, colour=MUTED)
     report.y += 14
-    report.lines("A short mark is a check that passed. A tall one failed.", size=7.5, colour=MUTED)
+    key = "A short mark is a check that passed. A tall one failed."
+    if stopped:
+        key += f" The line across is when the run stopped, at {stopped['seconds']:g}s."
+    report.lines(key, size=7.5, colour=MUTED)
 
 
 def _events(report: _Report, story: dict[str, Any]) -> None:
@@ -227,8 +260,11 @@ def _events(report: _Report, story: dict[str, Any]) -> None:
         report.y += 2
 
 
-def _manual_steps(report: _Report, record: dict[str, Any]) -> None:
+def _manual_steps(report: _Report, record: dict[str, Any], story: dict[str, Any]) -> None:
     steps = (record.get("restore") or {}).get("manualActions") or []
+    if story["recover"]:
+        report.heading("Fault not closed")
+        report.lines(story["recover"], colour=FAIL)
     if not steps:
         return
     report.heading("Manual restore needed")
@@ -238,17 +274,23 @@ def _manual_steps(report: _Report, record: dict[str, Any]) -> None:
         report.y += 2
 
 
-def _who_and_where(report: _Report, record: dict[str, Any], summary: dict[str, Any]) -> None:
+def _who_and_where(
+    report: _Report, record: dict[str, Any], summary: dict[str, Any], story: dict[str, Any]
+) -> None:
     report.heading("Blast radius and approval")
     radius = record["experiment"]["blastRadius"]
-    nodes = (record["experiment"].get("nodes") or {}).get("names")
-    size = f"at most {radius.get('maxPods', 1)} pod(s)"
     left = [
         ("Namespace", summary["namespace"]),
         ("Selector", radius["labelSelector"]),
-        ("Limit", f"nodes {', '.join(nodes)}" if nodes else size),
+        ("Limit", story["limit"]),
         ("Fault", f"{summary['faultType']}, {record['experiment'].get('duration')}s planned"),
     ]
+    if summary["effect"]:
+        left.append(("Effect", summary["effect"]))
+    if story["touched"]:
+        left.append(tuple(story["touched"].split(": ", 1)))
+    if story["schedule"]:
+        left.append(("Schedule", story["schedule"]))
     if record.get("blastRadiusEnforced") is False:
         left.append(("Observe mode", "Another tool injected the fault. Tremor enforced no limit."))
     right = [
@@ -267,6 +309,17 @@ def _who_and_where(report: _Report, record: dict[str, Any], summary: dict[str, A
     report.facts(right, MARGIN + ROOM / 2, ROOM / 2)
     if report.doc.page_count == page:
         report.y = max(report.y, end)
+
+
+def _sent(report: _Report, story: dict[str, Any]) -> None:
+    if not story["deliveries"]:
+        return
+    report.heading("Sent to")
+    report.table(
+        ["Tool", "What", "Result"],
+        [[d["to"], d["what"], d["text"]] for d in story["deliveries"]],
+        [0.25, 0.3, 0.45],
+    )
 
 
 def _probe_table(report: _Report, record: dict[str, Any]) -> None:
@@ -318,7 +371,9 @@ def _targets(report: _Report, record: dict[str, Any]) -> None:
         if not seen:
             rows.append([label, "not recorded", "-"])
         elif seen.get("nodes"):
-            rows.append([label, ", ".join(seen["nodes"]), str(len(seen["readyNodes"]))])
+            away = set(seen.get("cordonedNodes") or [])
+            nodes = [f"{n} (cordoned)" if n in away else n for n in seen["nodes"]]
+            rows.append([label, ", ".join(nodes), str(len(seen["readyNodes"]))])
         else:
             rows.append([label, ", ".join(seen["pods"]) or "none", str(len(seen["ready"]))])
     report.table(["When", "Names", "Ready"], rows, [0.12, 0.76, 0.12])
@@ -326,7 +381,7 @@ def _targets(report: _Report, record: dict[str, Any]) -> None:
 
 def _experiment(report: _Report, record: dict[str, Any]) -> None:
     report.heading("The experiment as it ran")
-    text = yaml.safe_dump(record["experiment"], sort_keys=False, allow_unicode=True, width=88)
+    text = as_yaml(record["experiment"])
     size, leading = 8.0, 10.5
     columns = int(ROOM / (0.6 * size))
     for line in text.splitlines():
@@ -379,16 +434,17 @@ def render_pdf(record: dict[str, Any], summary: dict[str, Any], sha256: str) -> 
         report.y += 4
         report.doc.line(MARGIN, report.y, RIGHT, report.y, TEXT, 1)
         report.y += 12
-        _chip(report, summary["outcome"])
+        _chips(report, record, summary["outcome"])
         report.lines(story["headline"], font="Helvetica-Bold", size=16, leading=1.25)
         report.y += 4
         report.lines(f"Hypothesis: {record['experiment']['hypothesis']}", colour=MUTED)
         report.y += 10
         _summary(report, record, summary)
-        _manual_steps(report, record)
+        _manual_steps(report, record, story)
         _chart(report, record, story)
         _events(report, story)
-        _who_and_where(report, record, summary)
+        _who_and_where(report, record, summary, story)
+        _sent(report, story)
         report.page()
         _probe_table(report, record)
         _targets(report, record)
