@@ -68,7 +68,8 @@ class Injection(BaseModel):
     targets: list[str]
     started_at: datetime
     dry_run: bool = False
-    details: dict[str, Any] = Field(default_factory=dict)
+    #: What else the engine recorded. May hold network addresses.
+    details: dict[str, Any] = level(INTERNAL, default_factory=dict)
 
 
 @runtime_checkable

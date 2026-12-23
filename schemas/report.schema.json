@@ -488,7 +488,8 @@
         "details": {
           "additionalProperties": true,
           "title": "Details",
-          "type": "object"
+          "type": "object",
+          "x-tremor-sensitivity": "internal"
         }
       },
       "required": [
