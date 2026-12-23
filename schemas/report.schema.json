@@ -998,6 +998,72 @@
       "title": "NodeTarget",
       "type": "object"
     },
+    "ObservedScenario": {
+      "description": "One of the faults another tool injected during a watch; see :mod:`tremor.krkn_ai`.",
+      "properties": {
+        "tool": {
+          "title": "Tool",
+          "type": "string",
+          "x-tremor-sensitivity": "public"
+        },
+        "run": {
+          "title": "Run",
+          "type": "string",
+          "x-tremor-sensitivity": "public"
+        },
+        "generation": {
+          "title": "Generation",
+          "type": "integer",
+          "x-tremor-sensitivity": "public"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string",
+          "x-tremor-sensitivity": "public"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string",
+          "x-tremor-sensitivity": "public"
+        },
+        "returnCode": {
+          "title": "Returncode",
+          "type": "integer",
+          "x-tremor-sensitivity": "public"
+        },
+        "watchRunId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Watchrunid",
+          "x-tremor-sensitivity": "public"
+        },
+        "parameters": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Parameters",
+          "type": "object",
+          "x-tremor-sensitivity": "internal"
+        }
+      },
+      "required": [
+        "tool",
+        "run",
+        "generation",
+        "id",
+        "name",
+        "returnCode"
+      ],
+      "title": "ObservedScenario",
+      "type": "object"
+    },
     "PlatformDelivery": {
       "description": "Outcome of one platform send, recorded on the run. Holds no URL or credential.",
       "properties": {
@@ -2033,6 +2099,18 @@
       "default": true,
       "title": "Blastradiusenforced",
       "type": "boolean",
+      "x-tremor-sensitivity": "public"
+    },
+    "scenario": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ObservedScenario"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
       "x-tremor-sensitivity": "public"
     },
     "lifecycleState": {

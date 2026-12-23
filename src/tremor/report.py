@@ -83,6 +83,10 @@ _VERBS = {
 }
 
 
+def _parameters(parameters: dict[str, str]) -> str:
+    return _code_list([f"{name}={value}" for name, value in parameters.items()])
+
+
 def _untouched(result: RunResult, otherwise: str) -> str:
     """Why there is nothing to say about the fault or its restore."""
     if result.blast_radius_enforced:
@@ -165,9 +169,20 @@ def render_markdown(result: RunResult) -> str:
             if isinstance(exp.fault, InPodFault | ExternalFault)
             else []
         ),
+        *(
+            [
+                f"| Scenario | {_cell(result.scenario.label)}, "
+                f"generation {result.scenario.generation} |",
+                f"| Aimed at | {_cell(_parameters(result.scenario.parameters))} |",
+            ]
+            if result.scenario is not None
+            else []
+        ),
         f"| Blast radius | {_blast_radius(br, result.blast_radius_enforced)} |",
         *([f"| Nodes | {_code_list(exp.nodes.names)} |"] if exp.nodes is not None else []),
-        f"| Duration | {exp.duration_seconds}s planned, {elapsed:.1f}s elapsed |",
+        f"| Duration | {elapsed:.1f}s, within a watch of {exp.duration_seconds}s |"
+        if result.scenario is not None
+        else f"| Duration | {exp.duration_seconds}s planned, {elapsed:.1f}s elapsed |",
         f"| Probe interval | {exp.steady_state.interval_seconds}s |",
         *(
             [f"| Approved by | {_cell(describe_approval(result))} |"]
@@ -225,6 +240,12 @@ def render_markdown(result: RunResult) -> str:
     return "\n".join(lines)
 
 
+def run_directory(result: RunResult, report_dir: Path | str) -> Path:
+    """Where a run's record goes, from its experiment and the moment it started."""
+    stamp = result.started_at.strftime("%Y%m%dT%H%M%S.%fZ")
+    return Path(report_dir) / result.experiment.metadata.name / stamp
+
+
 def write_report(
     result: RunResult, report_dir: Path | str, *, out_dir: Path | None = None
 ) -> tuple[Path, Path]:
@@ -235,12 +256,10 @@ def write_report(
     if out_dir is not None:
         out_dir.mkdir(parents=True, exist_ok=True)
         return _write_files(result, out_dir)
-    stamp = result.started_at.strftime("%Y%m%dT%H%M%S.%fZ")
-    base = Path(report_dir) / result.experiment.metadata.name
-    out = base / stamp
+    first = out = run_directory(result, report_dir)
     suffix = 1
     while out.exists():
-        out = base / f"{stamp}-{suffix}"
+        out = first.with_name(f"{first.name}-{suffix}")
         suffix += 1
     out.mkdir(parents=True)
     return _write_files(result, out)

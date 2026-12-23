@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import uuid
@@ -95,7 +96,7 @@ from tremor.readback import (
     verify_run,
     write_status,
 )
-from tremor.report import write_report
+from tremor.report import run_directory, write_report
 from tremor.resources import LEGACY_API_VERSION, api_version
 from tremor.runner import (
     EXTERNAL_ENGINE,
@@ -1675,6 +1676,55 @@ def _cmd_observe(args: argparse.Namespace) -> int:
     return EXIT_OK if result.verdict is Verdict.HELD else EXIT_RUN_FAILED
 
 
+def _utc_offset(value: str) -> timedelta:
+    """``+01:00``, ``-03:30`` or ``Z``, as at the end of a timestamp."""
+    match = re.fullmatch(r"([+-])([01]\d):([0-5]\d)", value)
+    if value == "Z":
+        return timedelta()
+    if match is None:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a UTC offset such as +01:00 or Z")
+    ahead = timedelta(hours=int(match[2]), minutes=int(match[3]))
+    return -ahead if match[1] == "-" else ahead
+
+
+def _cmd_krkn_ai(args: argparse.Namespace) -> int:
+    from tremor.krkn_ai import KrknAiError, load_run, load_watch, record_scenarios
+
+    try:
+        run = load_run(args.results, utc_offset=args.utc_offset)
+        records = record_scenarios(run, [load_watch(path) for path in args.watch])
+    except KrknAiError as exc:
+        print(f"krkn-ai: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    rows: list[dict[str, object]] = []
+    for record in records:
+        path, _ = write_report(
+            record, args.report_dir, out_dir=run_directory(record, args.report_dir)
+        )
+        if record.scenario is None:
+            raise RuntimeError("a scenario's record must name it")
+        rows.append(
+            {
+                "scenario": record.scenario.id,
+                "generation": record.scenario.generation,
+                "name": record.scenario.name,
+                "verdict": record.verdict.value,
+                "error": record.error,
+                "reportJson": str(path),
+            }
+        )
+    if args.json:
+        print(json.dumps({"run": run.run_id, "scenarios": rows, "reused": run.reused}))
+        return EXIT_OK
+    for row in rows:
+        why = f" ({row['error']})" if row["error"] else ""
+        print(f"scenario {row['scenario']} ({row['name']}): {row['verdict']}{why}")
+        print(f"  json: {row['reportJson']}")
+    for copy, original in run.reused.items():
+        print(f"scenario {copy}: reused the result of {original}, so nothing ran")
+    return EXIT_OK
+
+
 def _cmd_mcp(args: argparse.Namespace) -> int:
     if not args.http:
         used = [
@@ -2028,6 +2078,30 @@ def _parser() -> argparse.ArgumentParser:
         "No endpoint unless given",
     )
     observe.set_defaults(func=_cmd_observe)
+
+    krkn_ai = sub.add_parser(
+        "krkn-ai", help="record each scenario of a Krkn-AI run that Tremor watched"
+    )
+    krkn_ai.add_argument(
+        "results", help="the directory Krkn-AI wrote for the run: <its --output>/<run uuid>"
+    )
+    krkn_ai.add_argument(
+        "--watch",
+        action="append",
+        required=True,
+        metavar="REPORT_JSON",
+        help="report.json of the watch that covered the run. Repeat if several did",
+    )
+    krkn_ai.add_argument("--report-dir", default=DEFAULT_REPORT_DIR, help="default: %(default)s")
+    krkn_ai.add_argument(
+        "--utc-offset",
+        type=_utc_offset,
+        metavar="+HH:MM",
+        help="the time zone Krkn-AI ran in. Only needed if its run did not finish; write a "
+        "negative one as --utc-offset=-05:00",
+    )
+    krkn_ai.add_argument("--json", action="store_true", help="print a JSON summary")
+    krkn_ai.set_defaults(func=_cmd_krkn_ai)
 
     mcp = sub.add_parser(
         "mcp", help="serve tools to an agent over MCP: stdio, or read tools over --http"

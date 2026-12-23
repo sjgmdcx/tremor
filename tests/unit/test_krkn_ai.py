@@ -317,7 +317,7 @@ def test_several_watches_can_cover_one_long_search(results: Path, valid_yaml: st
 
 def test_the_watches_must_be_of_one_experiment(results: Path, valid_yaml: str) -> None:
     _scenario(results, 0, 1, 60)
-    other = _watch(valid_yaml.replace("intervalSeconds: 5", "intervalSeconds: 6"))
+    other = _watch(valid_yaml.replace("Deleting", "Removing"))
     assert other.experiment != _watch(valid_yaml).experiment
     with pytest.raises(KrknAiError, match="same experiment"):
         _record(results, _watch(valid_yaml), other)
