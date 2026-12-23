@@ -163,8 +163,21 @@ def test_a_time_missed_during_a_run_does_not_hide_the_run() -> None:
 def test_requiring_held_does_not_pass_a_run_in_progress() -> None:
     store = _store(_running())
     store.live[NAME] = _live("running")
-    assert _verdict(store, require_held=True) == (503, "running")
-    assert _verdict(_store(_finished("held")), require_held=True) == (200, "held")
+    assert _verdict(store, require="held") == (503, "running")
+    assert _verdict(_store(_finished("held")), require="held") == (200, "held")
+
+
+def test_requiring_running_passes_only_while_somebody_is_watching() -> None:
+    """For a tool that injects its own fault: a watch that is over protects nothing."""
+    store = _store(_running())
+    assert _verdict(store, require="running") == (503, "starting")
+    store.live[NAME] = _live("starting")
+    assert _verdict(store, require="running") == (503, "starting")
+    store.live[NAME] = _live("running")
+    assert _verdict(store, require="running") == (200, "running")
+    store.live[NAME] = _live("held")
+    assert _verdict(store, require="running") == (503, "held")
+    assert _verdict(_store(_finished("held")), require="running") == (503, "held")
 
 
 def _approve(store: FakeVerdictStore, name: str, status: dict[str, Any], of: str = NAME) -> None:
@@ -438,6 +451,8 @@ def test_a_token_in_the_url_does_not_count(url: str) -> None:
         ("/verdict/..%2F", 404),
         ("/", 404),
         (f"/verdict/{NAME}?require=held&maxAge=600", 200),
+        (f"/verdict/{NAME}?require=running", 503),
+        (f"/verdict/{NAME}?require=running&require=held", 400),
         (f"/verdict/{NAME}?requires=held", 400),
         (f"/verdict/{NAME}?require=passed", 400),
         (f"/verdict/{NAME}?maxAge=soon", 400),
