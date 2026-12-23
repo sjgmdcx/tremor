@@ -120,6 +120,58 @@ def test_endpoint_returns_200_then_503(valid_yaml: str) -> None:
         server.server_close()
 
 
+def test_steady_is_about_the_latest_checks_and_not_the_whole_run(valid_yaml: str) -> None:
+    exp = parse_experiment(valid_yaml)
+    state = VerdictState(exp)
+    assert state.status("steady")[0] == 503  # nothing checked yet
+    others = [p.name for p in exp.steady_state.probes if p.name != "demo-responds"]
+    for name in others:
+        state.add(_probe_result(True).model_copy(update={"name": name}))
+    state.add(_probe_result(True))
+    assert state.status("steady") == (
+        200,
+        {"verdict": "running", "experiment": exp.metadata.name, "steady": True},
+    )
+    for _ in range(3):
+        state.add(_probe_result(False))
+    code, body = state.status("steady")
+    assert (code, body["verdict"], body["steady"]) == (503, "refuted", False)
+    state.add(_probe_result(True))
+    code, body = state.status("steady")
+    assert (code, body["verdict"], body["steady"]) == (200, "refuted", True)
+    assert state.status()[0] == 503
+    state.finish("refuted")
+    assert state.status("steady")[0] == 503
+
+
+def test_the_endpoint_takes_steady_and_no_other_requirement(valid_yaml: str) -> None:
+    exp = parse_experiment(valid_yaml)
+    state = VerdictState(exp)
+    server = serve_verdict(state, "127.0.0.1", 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}/verdict"
+
+    def code(query: str) -> int:
+        try:
+            with urllib.request.urlopen(url + query, timeout=5) as answer:  # noqa: S310
+                return int(answer.status)
+        except urllib.error.HTTPError as exc:
+            return exc.code
+
+    try:
+        assert code("?require=steady") == 503
+        for probe in exp.steady_state.probes:
+            state.add(_probe_result(True).model_copy(update={"name": probe.name}))
+        assert code("?require=steady") == 200
+        assert code("") == 200
+        # Ignoring a mistyped requirement would pass where the check was meant to fail.
+        for wrong in ("?require=stedy", "?require=", "?require=steady&require=held"):
+            assert code(wrong) == 400
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_observe_report_says_the_blast_radius_is_unenforced(
     valid_yaml: str, tmp_path: Path
 ) -> None:

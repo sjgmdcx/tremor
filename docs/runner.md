@@ -64,7 +64,7 @@ spec:
 - **What does not.** No engine is used, no fault ledger entry is written, and the namespace needs no chaos label or fault permissions. `restore` is refused, because Tremor could not do it. `blastRadius` records what the other tool aims at and is not enforced, so `percent`, `excludeLabels` and `podDisruptionBudgets: ignore` are refused.
 - **Verdict.** A probe that fails more than its `toleratedFailures` or a tripped abort condition refutes the hypothesis at once. Tremor watches to the end of `duration` all the same, so the report shows whether the service came back. `held` does not prove that the other tool injected anything.
 
-Outside the cluster, `tremor observe` watches the same file. `tremor run` refuses it. For the other tool's side, see [Gremlin Health Checks](gremlin.md), [Azure Chaos Studio](azure-chaos-studio.md) and the [verdict endpoint](verdict-endpoint.md#polling-from-each-platform).
+Outside the cluster, `tremor observe` watches the same file. `tremor run` refuses it. For the other tool's side, see [Gremlin Health Checks](gremlin.md), [Azure Chaos Studio](azure-chaos-studio.md), [Krkn-AI](krkn-ai.md) and the [verdict endpoint](verdict-endpoint.md#polling-from-each-platform).
 
 ## Safety
 

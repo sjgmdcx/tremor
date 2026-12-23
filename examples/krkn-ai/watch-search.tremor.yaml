@@ -1,0 +1,38 @@
+# Krkn-AI searches for the faults that hurt the demo app most, and Tremor only watches.
+# Krkn-AI scores each scenario by polling Tremor, and `tremor krkn-ai` then writes one
+# record per scenario. See docs/krkn-ai.md.
+# Tremor injects nothing, but the run still needs a signed approval.
+apiVersion: tremor.sjgmdcx.github.io/v1alpha1
+kind: Experiment
+metadata:
+  name: demo-survives-a-krkn-ai-search
+  namespace: tremor-system
+spec:
+  description: Krkn-AI tries one fault after another on the demo app while Tremor checks that it answers.
+  hypothesis: No single fault that Krkn-AI finds stops the demo app from answering.
+  steadyState:
+    allowedHosts:
+      - demo.tremor-demo.svc.cluster.local
+    # Krkn-AI polls every 2 seconds. A slower check than that hides short outages.
+    intervalSeconds: 2
+    probes:
+      - name: demo-responds
+        type: http
+        url: http://demo.tremor-demo.svc.cluster.local/
+        expectStatus: 200
+        timeoutSeconds: 1
+        # Per scenario in the records. The watch as a whole counts every scenario together.
+        toleratedFailures: 2
+  fault:
+    type: external
+    tool: Krkn-AI
+    description: Pod and container scenarios on the demo pods, one after another, for up to 50 minutes
+  # What Krkn-AI is set to hit. Tremor cannot enforce it.
+  blastRadius:
+    namespace: tremor-demo
+    labelSelector: app=demo
+  abortConditions:
+    - probe: demo-responds
+      consecutiveFailures: 3
+  # The longest there is. A scenario that is not over by then is inconclusive.
+  duration: 1h

@@ -10,7 +10,8 @@ Two halves, both off unless the tool config has ``verdictEndpoint``:
 
 200 means one of two things: a run is being watched and nothing has refuted it, or the
 latest run held, not long ago. Everything else is an error status, whatever the reason, so a
-check that looks only at the status code fails safe.
+check that looks only at the status code fails safe. A caller can ask a third question with
+``require=steady``: whether every probe passes at this moment of a run being watched.
 
 A request needs a bearer token from ``$TREMOR_VERDICT_TOKEN``. The answer names the run and
 its verdict and nothing it saw. It is plain HTTP: see docs/verdict-endpoint.md for TLS.
@@ -40,7 +41,7 @@ from tremor.resources import (
     api_group,
     api_version,
 )
-from tremor.runner import ProbeResult, Verdict, refuted_so_far
+from tremor.runner import ProbeResult, Verdict, refuted_so_far, steady_now
 from tremor.schema import Experiment, is_external_fault
 
 if TYPE_CHECKING:
@@ -54,6 +55,8 @@ PATH = "/verdict/"
 READY_PATH = "/readyz"
 
 RUNNING = "running"
+#: Not a verdict: what ``require=steady`` asks for.
+STEADY = "steady"
 STARTING = "starting"
 #: How often a Job repeats its verdict, and after how long a silent one is not believed.
 BEAT_SECONDS = 5.0
@@ -82,6 +85,8 @@ class LiveVerdict:
     run_id: str
     verdict: str
     at: datetime
+    #: Whether every probe passed its latest check. None once nobody is watching.
+    steady: bool | None = None
 
 
 class VerdictStore(Protocol):
@@ -119,6 +124,7 @@ class VerdictFeed:
         #: A watch says so once its first checks have passed: another tool takes "running"
         #: as leave to inject.
         self._verdict = STARTING if is_external_fault(experiment) else RUNNING
+        self._steady = False
         self._final = False
         self._problem: str | None = None
         self._lock = threading.Lock()
@@ -155,6 +161,11 @@ class VerdictFeed:
 
     def probe(self, result: ProbeResult) -> None:
         self._results.append(result)
+        steady = steady_now(self._experiment, self._results)
+        with self._lock:
+            changed, self._steady = steady != self._steady, steady
+        if changed:
+            self._changed.set()
         if refuted_so_far(self._experiment, self._results):
             self._set(Verdict.REFUTED.value)
 
@@ -176,12 +187,14 @@ class VerdictFeed:
             self._changed.clear()
             with self._lock:
                 verdict, final = self._verdict, self._final
+                steady = None if final else self._steady
             live = LiveVerdict(
                 experiment=self._experiment.metadata.name,
                 job=self._job,
                 run_id=self._run_id,
                 verdict=verdict,
                 at=datetime.now(timezone.utc),
+                steady=steady,
             )
             try:
                 self._store.write_live(live, self._owner_uid)
@@ -262,6 +275,7 @@ class ConfigMapVerdictStore:
             run_id=data.get("runId", ""),
             verdict=data.get("verdict", ""),
             at=at,
+            steady={"true": True, "false": False}.get(data.get("steady", "")),
         )
 
     def write_live(self, live: LiveVerdict, owner_uid: str) -> None:
@@ -288,6 +302,8 @@ class ConfigMapVerdictStore:
                 "runId": live.run_id,
                 "verdict": live.verdict,
                 "at": live.at.isoformat(),
+                # Always there, because a patch keeps a key it does not name.
+                "steady": "" if live.steady is None else str(live.steady).lower(),
             },
         }
         try:
@@ -385,18 +401,37 @@ def _verdict_of(
     )
 
 
+def _steady_of(
+    store: VerdictStore, experiment: str, run: Mapping[str, Any], now: datetime
+) -> bool | None:
+    """Whether the app is steady at this moment. None if no Job is watching it."""
+    if not _in_flight(run):
+        return None
+    live = store.read_live(experiment)
+    if (
+        live is None
+        or live.job != run.get("job")
+        or live.verdict not in {RUNNING, Verdict.REFUTED.value}
+        or now - live.at > timedelta(seconds=STALE_SECONDS)
+    ):
+        return None
+    return live.steady
+
+
 def judge(
     store: VerdictStore,
     experiment: str,
     *,
     now: datetime,
     approval: str | None = None,
-    require: Literal["held", "running"] | None = None,
+    require: Literal["held", "running", "steady"] | None = None,
     max_age: float = DEFAULT_MAX_AGE_SECONDS,
 ) -> Answer:
     """The verdict of an experiment's latest run, or of the run ``approval`` stands for.
 
-    Both ``running`` and ``held`` pass, or only the one that ``require`` names.
+    Both ``running`` and ``held`` pass, or only the one that ``require`` names. ``steady``
+    asks about this moment instead: it passes while a Job is watching and every probe passed
+    its latest check, even in a run that an earlier failure has refuted.
     """
     if approval is None:
         exp = store.get_experiment(experiment)
@@ -412,7 +447,12 @@ def judge(
         return Answer(503, {"verdict": "none", "experiment": experiment})
     verdict = _verdict_of(store, experiment, run, now, max_age)
     passes = verdict in ({RUNNING, Verdict.HELD.value} if require is None else {require})
-    body = {"verdict": verdict, "experiment": experiment}
+    body: dict[str, Any] = {"verdict": verdict, "experiment": experiment}
+    if require == STEADY:
+        steady = _steady_of(store, experiment, run, now)
+        passes = steady is True
+        if steady is not None:
+            body["steady"] = steady
     for key in ("approval", "runId", "startedAt", "finishedAt"):
         if run.get(key):
             body[key] = run[key]
@@ -449,14 +489,14 @@ def _options(query: str) -> dict[str, Any]:
     for key, value in parse_qsl(query, keep_blank_values=True):
         if key == "approval" and _NAME.fullmatch(value):
             name, parsed = "approval", value
-        elif key == "require" and value in {Verdict.HELD.value, RUNNING}:
+        elif key == "require" and value in {Verdict.HELD.value, RUNNING, STEADY}:
             name, parsed = "require", value
         elif key == "maxAge" and re.fullmatch(r"[1-9][0-9]{0,8}", value):
             name, parsed = "max_age", int(value)
         else:
             raise _BadQuery(
-                "options are approval=NAME, require=held or require=running, and "
-                "maxAge=SECONDS, each at most once"
+                "options are approval=NAME, require=held, require=running or "
+                "require=steady, and maxAge=SECONDS, each at most once"
             )
         if name in options:
             raise _BadQuery(f"{key} is given twice")

@@ -14,6 +14,18 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 - Every network fault now refuses pods labelled as Chaos Mesh, Tremor or a konnectivity agent, because the fault is undone through them.
 - The JSON Schema of `report.json` marks `injection.details` as `internal`. It can now hold the API server's addresses.
 
+## Krkn-AI
+
+**New**
+
+- The verdict endpoint and `tremor observe --verdict-port` take `require=steady`: does every probe pass right now? During an upgrade, a run Job still on the old image gets a 503 for it.
+- `tremor krkn-ai` writes one record for each scenario of a Krkn-AI run that Tremor watched. See [Krkn-AI](krkn-ai.md).
+- `report.json` has a new field, `scenario`. It is null in every other record. The schema version stays 1.
+
+**Changed behaviour**
+
+- `tremor observe --verdict-port` answers 400 to any `require` other than `steady`. It used to ignore the query.
+
 ## Azure Chaos Studio
 
 **New**
