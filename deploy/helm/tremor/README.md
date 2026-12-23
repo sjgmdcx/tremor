@@ -106,17 +106,19 @@ Every fault ClusterRole is rendered whether or not it is used, so a cluster owne
 
 | Values key | ClusterRole | Bound by | Allows |
 | --- | --- | --- | --- |
-| `faults.podDelete.namespaces` | `tremor-fault-pod-delete` | RoleBinding per namespace | get, list, delete pods; create events |
-| `faults.podDeleteChaosMesh.namespaces` | `tremor-fault-pod-delete-chaos-mesh` | RoleBinding per namespace | get, list pods; get, create, delete PodChaos; create events. Covers `container-kill` too, because RBAC cannot tell the two apart |
-| `faults.scaleDown.namespaces` | `tremor-fault-scale-down` | RoleBinding per namespace | get, list pods; get Deployments and StatefulSets; get, patch their scale; list HorizontalPodAutoscalers; create events |
-| `faults.rolloutRestart.namespaces` | `tremor-fault-rollout-restart` | RoleBinding per namespace | get, list pods; get, patch Deployments and StatefulSets; create events. The restart guard limits the patch to the restart annotation, so keep `guardRails.enabled` on |
-| `faults.network.namespaces` | `tremor-fault-network` | RoleBinding per namespace | get, list pods; get, create, delete NetworkChaos; create events. Covers latency, loss, partition and bandwidth |
-| `faults.podStress.namespaces` | `tremor-fault-pod-stress` | RoleBinding per namespace | get, list pods; get, create, delete StressChaos; create events |
-| `faults.nodeCordon.enabled` | `tremor-fault-node-cordon` | ClusterRoleBinding | get, list, patch nodes; get, list pods |
+| `faults.podDelete.namespaces` | `tremor-fault-pod-delete` | RoleBinding per namespace | get, list, delete pods; get Deployments and StatefulSets; list PodDisruptionBudgets; create events |
+| `faults.podDeleteChaosMesh.namespaces` | `tremor-fault-pod-delete-chaos-mesh` | RoleBinding per namespace | get, list pods; get, create, delete PodChaos; get Deployments and StatefulSets; list PodDisruptionBudgets; create events. Covers `container-kill` too, because RBAC cannot tell the two apart |
+| `faults.scaleDown.namespaces` | `tremor-fault-scale-down` | RoleBinding per namespace | get, list pods; get Deployments and StatefulSets; get, patch their scale; list HorizontalPodAutoscalers; list PodDisruptionBudgets; create events |
+| `faults.rolloutRestart.namespaces` | `tremor-fault-rollout-restart` | RoleBinding per namespace | get, list pods; get, patch Deployments and StatefulSets; list PodDisruptionBudgets; create events. The restart guard limits the patch to the restart annotation, so keep `guardRails.enabled` on |
+| `faults.network.namespaces` | `tremor-fault-network` | RoleBinding per namespace | get, list pods; get, create, delete NetworkChaos; get Deployments and StatefulSets; list PodDisruptionBudgets; create events. Covers latency, loss, partition and bandwidth |
+| `faults.podStress.namespaces` | `tremor-fault-pod-stress` | RoleBinding per namespace | get, list pods; get, create, delete StressChaos; get Deployments and StatefulSets; create events |
+| `faults.nodeCordon.enabled` | `tremor-fault-node-cordon` | ClusterRoleBinding | get, list, patch nodes; get, list pods; get Deployments and StatefulSets |
 | `faults.nodeDrain.enabled` | `tremor-fault-node-drain` | ClusterRoleBinding | node-cordon plus create pod evictions |
-| `faults.nodeStop.enabled` | `tremor-fault-node-stop` | ClusterRoleBinding | get, list nodes and pods. The stop itself uses cloud credentials |
-| `faults.hostStress.enabled` | `tremor-fault-host-stress` | ClusterRoleBinding | get, list nodes and pods. The stress itself is a chaosd call |
-| `faults.runtimeOutage.enabled` | `tremor-fault-runtime-outage` | ClusterRoleBinding | get, list nodes and pods. The outage itself is a chaosd call |
+| `faults.nodeStop.enabled` | `tremor-fault-node-stop` | ClusterRoleBinding | get, list nodes and pods; get Deployments and StatefulSets. The stop itself uses cloud credentials |
+| `faults.hostStress.enabled` | `tremor-fault-host-stress` | ClusterRoleBinding | get, list nodes and pods; get Deployments and StatefulSets. The stress itself is a chaosd call |
+| `faults.runtimeOutage.enabled` | `tremor-fault-runtime-outage` | ClusterRoleBinding | get, list nodes and pods; get Deployments and StatefulSets. The outage itself is a chaosd call |
+
+Reading workloads is for `blastRadius.workloadRef`. Listing PodDisruptionBudgets is for refusing a run that would break one. See [Targeting](../../../README.md#targeting).
 
 `kube-system`, `kube-public`, `kube-node-lease` and the release namespace are refused as fault namespaces. Control-plane faults cannot be enabled: they stop components through `docker exec` on a kind node, which no pod can do.
 
