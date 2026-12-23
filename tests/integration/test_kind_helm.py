@@ -23,6 +23,7 @@ import pytest
 import yaml
 
 from tremor import cli
+from tremor.engines.workloads import RESTART_ANNOTATION
 from tremor.killswitch import KILL_SWITCH_NAME
 from tremor.resources import APPROVAL_PLURAL, api_group, api_version, label_prefix
 
@@ -62,6 +63,9 @@ def kubectl(*args: str, stdin: str | None = None, check: bool = True) -> str:
 
 def can_i(who: str, verb: str, resource: str, namespace: str | None = None) -> bool:
     ns = ["--namespace", namespace] if namespace else []
+    if resource.endswith("/scale"):  # kubectl reads type/name, so name the subresource apart
+        resource = resource.removesuffix("/scale")
+        ns.append("--subresource=scale")
     out = kubectl("auth", "can-i", verb, resource, f"--as={who}", *ns, check=False)
     return out.strip().splitlines()[0] == "yes"
 
@@ -88,6 +92,12 @@ def test_crds_are_in_the_group_the_values_chose() -> None:
         (JOB, "delete", "pods", "default", False),
         (JOB, "delete", "pods", "kube-system", False),
         (JOB, "delete", "pods", NS, False),
+        # Scale-down and rollout restart are bound in the demo namespace only.
+        (JOB, "patch", "deployments.apps/scale", "tremor-demo", True),
+        (JOB, "patch", "deployments.apps/scale", "default", False),
+        (JOB, "patch", "deployments.apps", "tremor-demo", True),
+        (JOB, "patch", "deployments.apps", "default", False),
+        (JOB, "delete", "deployments.apps", "tremor-demo", False),
         (JOB, "patch", "nodes", None, False),
         (JOB, "get", "secrets", NS, False),
         (JOB, "create", "pods", "tremor-demo", False),
@@ -202,6 +212,11 @@ def widened() -> Iterator[str]:
                 {"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list", "delete"]},
                 {"apiGroups": [""], "resources": ["pods/eviction"], "verbs": ["create"]},
                 {
+                    "apiGroups": ["apps"],
+                    "resources": ["deployments", "deployments/scale"],
+                    "verbs": ["get", "patch"],
+                },
+                {
                     "apiGroups": ["chaos-mesh.org"],
                     "resources": ["podchaos", "networkchaos"],
                     "verbs": ["get", "create", "delete"],
@@ -217,7 +232,26 @@ def widened() -> Iterator[str]:
                 "kind": "ClusterRole",
                 "name": role,
             },
-            "subjects": [{"kind": "ServiceAccount", "name": "tremor-job", "namespace": NS}],
+            "subjects": [
+                {"kind": "ServiceAccount", "name": name, "namespace": NS}
+                for name in ("tremor-job", "tremor-runner")
+            ],
+        },
+        {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "metadata": {"name": "bystander", "namespace": UNLABELLED},
+            "spec": {
+                "replicas": 1,
+                "selector": {"matchLabels": {"app": "bystander"}},
+                "template": {
+                    "metadata": {"labels": {"app": "bystander"}},
+                    "spec": {
+                        "automountServiceAccountToken": False,
+                        "containers": [{"name": "c", "image": "localhost/none:none"}],
+                    },
+                },
+            },
         },
     ]
     installed = kubectl("get", "crd", "-o", "name")
@@ -308,6 +342,89 @@ def test_faults_need_the_namespaces_label_even_where_rbac_allows_them(
     assert "deleted" in _delete_pod(DEMO, _demo_pod())
     assert '"status":"Success"' in _evict_pod(DEMO, _demo_pod())
     assert "created" in _pod_chaos(DEMO, DEMO)
+
+
+def _patch_deployment(
+    namespace: str, name: str, patch: dict[str, Any], *extra: str, who: str = JOB
+) -> str:
+    return kubectl(
+        "-n",
+        namespace,
+        "patch",
+        "deployment",
+        name,
+        "--type=merge",
+        "-p",
+        json.dumps(patch),
+        f"--as={who}",
+        "--dry-run=server",
+        *extra,
+        check=False,
+    )
+
+
+def _scale(namespace: str, name: str, replicas: int, who: str = JOB) -> str:
+    patch = {"spec": {"replicas": replicas}}
+    return _patch_deployment(namespace, name, patch, "--subresource=scale", who=who)
+
+
+def _annotate(value: str | None) -> dict[str, Any]:
+    return {"spec": {"template": {"metadata": {"annotations": {RESTART_ANNOTATION: value}}}}}
+
+
+NOW, LATER, EARLIER = "2026-06-01T00:00:00Z", "2026-06-02T00:00:00Z", "2026-05-01T00:00:00Z"
+
+
+def test_lowering_replicas_needs_the_label_but_raising_them_never_does(
+    widened: str, demo_labelled: None
+) -> None:
+    """Raising them is the undo, which must work even after consent is withdrawn."""
+    assert "is not labelled" in _scale(UNLABELLED, "bystander", 0)
+    assert "patched" in _scale(UNLABELLED, "bystander", 2)
+    assert "patched" in _scale(DEMO, "demo", 1)
+    # The runner only ever undoes.
+    assert "only undoes" in _scale(DEMO, "demo", 1, who=RUNNER)
+    assert "patched" in _scale(DEMO, "demo", 4, who=RUNNER)
+
+
+def test_a_restart_needs_the_label_but_undoing_one_never_does(
+    widened: str, demo_labelled: None
+) -> None:
+    assert "is not labelled" in _patch_deployment(UNLABELLED, "bystander", _annotate(NOW))
+    assert "patched" in _patch_deployment(DEMO, "demo", _annotate(LATER))
+    assert "only undoes" in _patch_deployment(DEMO, "demo", _annotate(LATER), who=RUNNER)
+    kubectl("-n", UNLABELLED, "patch", "deployment", "bystander", "-p", json.dumps(_annotate(NOW)))
+    try:
+        for value in (None, EARLIER):
+            for who in (JOB, RUNNER):
+                out = _patch_deployment(UNLABELLED, "bystander", _annotate(value), who=who)
+                assert "patched" in out, out
+        assert "is not labelled" in _patch_deployment(UNLABELLED, "bystander", _annotate(LATER))
+    finally:
+        patch = json.dumps(_annotate(None))
+        kubectl("-n", UNLABELLED, "patch", "deployment", "bystander", "-p", patch)
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"spec": {"replicas": 1}},
+        {"spec": {"paused": True}},
+        {"spec": {"template": {"metadata": {"labels": {"extra": "yes"}}}}},
+        {"spec": {"template": {"metadata": {"annotations": {"extra": "yes"}}}}},
+        {"spec": {"template": {"spec": {"serviceAccountName": "other"}}}},
+        {"spec": {"template": {"spec": {"hostNetwork": True}}}},
+        {"spec": {"strategy": {"type": "Recreate", "rollingUpdate": None}}},
+        {"metadata": {"labels": {"extra": "yes"}}},
+        {"metadata": {"annotations": {"extra": "yes"}}},
+    ],
+)
+def test_the_right_to_restart_is_not_a_right_to_change_the_workload(
+    demo_labelled: None, patch: dict[str, Any]
+) -> None:
+    for who in (JOB, RUNNER):
+        out = _patch_deployment(DEMO, "demo", patch, who=who)
+        assert "may change only the restart annotation" in out, out
 
 
 def test_the_label_must_say_allowed(widened: str) -> None:
@@ -534,12 +651,13 @@ def _read_stored_report(location: str, reader: dict[str, Any]) -> dict[str, Any]
     return report
 
 
-def _start(tmp_path: Path, duration: str | None = None) -> str:
+def _start(tmp_path: Path, duration: str | None = None, **spec: Any) -> str:
     """Apply the demo experiment and approve it. Returns the approval's name."""
     experiment = yaml.safe_load((HERE / "demo-in-cluster.yaml").read_text(encoding="utf-8"))
     experiment["apiVersion"] = api_version()
     if duration is not None:
         experiment["spec"]["duration"] = duration
+    experiment["spec"].update(spec)
     path = tmp_path / "experiment.yaml"
     path.write_text(yaml.safe_dump(experiment), encoding="utf-8")
     kubectl("apply", "-f", str(path))
@@ -617,6 +735,30 @@ def test_a_basic_run_with_only_the_charts_permissions(
     # Read with the Job account's own permission.
     uid = kubectl("get", "namespace", "kube-system", "-o", "jsonpath={.metadata.uid}")
     assert report["clusterUid"] == uid
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        pytest.param({"type": "scale-down", "replicas": 1}, id="scale-down"),
+        pytest.param({"type": "rollout-restart"}, id="rollout-restart"),
+    ],
+)
+def test_workload_faults_run_with_only_the_charts_permissions(
+    tmp_path: Path, demo_labelled: None, reports_reader: dict[str, Any], fault: dict[str, Any]
+) -> None:
+    name = _start(
+        tmp_path,
+        fault={**fault, "workload": {"kind": "Deployment", "name": "demo"}},
+        blastRadius={"namespace": DEMO, "labelSelector": "app=demo", "maxPods": 3},
+    )
+    status = _wait_for(name, FINISHED)
+    detail = f"{status}\n{_logs(status.get('job'))}"
+    assert status.get("phase") == "Completed", detail
+    assert status.get("verdict") == "held", detail
+    assert status.get("restoreOk") is True, detail
+    demo = json.loads(kubectl("-n", DEMO, "get", "deployment", "demo", "-o", "json"))
+    assert demo["spec"]["replicas"] == demo["status"]["readyReplicas"] == 3
 
 
 def test_the_kill_switch_stops_a_run_and_holds_the_next(

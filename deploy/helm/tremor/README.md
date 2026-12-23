@@ -70,6 +70,8 @@ RBAC says which verbs an account has. These ValidatingAdmissionPolicies say wher
 | Policy | Refuses |
 | --- | --- |
 | Fault guard | Deleting or evicting a pod in a namespace not labelled for chaos, and always in `kube-system`, `kube-public`, `kube-node-lease` and the release namespace |
+| Scale guard | Lowering a replica count under the same rule, and any lowering by the runner. Raising one is always allowed, as that undoes the fault |
+| Restart guard | Restarting a workload under the same rule, any restart by the runner, and any other change to a Deployment or StatefulSet. Undoing a restart is always allowed |
 | Chaos Mesh guard | Creating or changing a Chaos Mesh object under the same rule, or one that selects pods outside its own namespace, at either end of a network fault. Deleting one is always allowed, as that undoes the fault |
 | Job guard | Any Job from the runner other than a run Job: this chart's image (or `runner.jobImage`), the `run-resource` command, the `tremor-job` account, and no volume or Secret beyond the tool config, scratch space, the configured credentials and the claim in `reports.volume.claim` |
 | Config guard | Changing the tool config ConfigMap or the kill switch |
@@ -102,6 +104,8 @@ Every fault ClusterRole is rendered whether or not it is used, so a cluster owne
 | --- | --- | --- | --- |
 | `faults.podDelete.namespaces` | `tremor-fault-pod-delete` | RoleBinding per namespace | get, list, delete pods |
 | `faults.podDeleteChaosMesh.namespaces` | `tremor-fault-pod-delete-chaos-mesh` | RoleBinding per namespace | get, list pods; get, create, delete PodChaos |
+| `faults.scaleDown.namespaces` | `tremor-fault-scale-down` | RoleBinding per namespace | get, list pods; get Deployments and StatefulSets; get, patch their scale; list HorizontalPodAutoscalers |
+| `faults.rolloutRestart.namespaces` | `tremor-fault-rollout-restart` | RoleBinding per namespace | get, list pods; get, patch Deployments and StatefulSets. The restart guard limits the patch to the restart annotation, so keep `guardRails.enabled` on |
 | `faults.network.namespaces` | `tremor-fault-network` | RoleBinding per namespace | get, list pods; get, create, delete NetworkChaos. Covers latency, loss, partition and bandwidth |
 | `faults.nodeCordon.enabled` | `tremor-fault-node-cordon` | ClusterRoleBinding | get, list, patch nodes; get, list pods |
 | `faults.nodeDrain.enabled` | `tremor-fault-node-drain` | ClusterRoleBinding | node-cordon plus create pod evictions |
@@ -111,7 +115,7 @@ Every fault ClusterRole is rendered whether or not it is used, so a cluster owne
 
 `kube-system`, `kube-public`, `kube-node-lease` and the release namespace are refused as fault namespaces. Control-plane faults cannot be enabled: they stop components through `docker exec` on a kind node, which no pod can do.
 
-`tremor recover` runs inside the runner, so some faults give the runner an undo right as well: `tremor-recover-chaos-mesh` (delete PodChaos, in the Chaos Mesh namespaces), `tremor-recover-network` (delete NetworkChaos, in the network fault namespaces) and `tremor-recover-nodes` (get and patch nodes, to uncordon, when node-cordon or node-drain is on).
+`tremor recover` runs inside the runner, so some faults give the runner an undo right as well: `tremor-recover-chaos-mesh` (delete PodChaos, in the Chaos Mesh namespaces), `tremor-recover-network` (delete NetworkChaos, in the network fault namespaces), `tremor-recover-scale-down` (get and patch scale) and `tremor-recover-rollout-restart` (get and patch workloads), each in that fault's namespaces, and `tremor-recover-nodes` (get and patch nodes, to uncordon, when node-cordon or node-drain is on).
 
 Node faults also need `allowedContexts: [in-cluster]` in the tool config, or an entry with the cluster's UID (see [Naming a cluster by its UID](../../../README.md#naming-a-cluster-by-its-uid)). For `node-stop`, give the Job account workload identity through `serviceAccounts.job.annotations` (EKS IRSA or Pod Identity, GKE Workload Identity, AKS Workload Identity). Recovering a stopped VM runs in the runner, so it needs the same identity on `serviceAccounts.runner.annotations`. `host-stress` and `runtime-outage` need chaosd on the nodes, which Talos does not allow.
 
@@ -133,4 +137,4 @@ See `values.yaml` for every key, and `values.schema.json` for what is accepted.
 
 - `make helm-lint` lints the chart.
 - `uv run pytest tests/unit/test_helm_chart.py` renders it and checks Pod Security, RBAC (who can do what, where), network policy and the tool config.
-- `make kind-up helm-image helm-up e2e-helm` installs it on kind with a local image, runs `kubectl auth can-i` checks for both accounts, tries requests each policy must refuse, runs one real experiment that deletes a demo pod with only the chart's permissions, and stops another with the kill switch. CI does this in the image workflow with the image built for the commit.
+- `make kind-up helm-image helm-up e2e-helm` installs it on kind with a local image, runs `kubectl auth can-i` checks for both accounts, tries requests each policy must refuse, runs real experiments that delete a demo pod, scale the demo down and restart it with only the chart's permissions, and stops another with the kill switch. CI does this in the image workflow with the image built for the commit.
