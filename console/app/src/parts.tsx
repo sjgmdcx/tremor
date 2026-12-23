@@ -14,6 +14,7 @@ const TONES: Record<Outcome, "held" | "refuted" | "neutral" | "fault"> = {
   expected: "held",
   refuted: "refuted",
   inconclusive: "neutral",
+  refused: "neutral",
   "dry-run": "neutral",
   "in-progress": "fault",
 };

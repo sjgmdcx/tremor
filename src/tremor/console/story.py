@@ -76,6 +76,8 @@ def headline(record: dict[str, Any], outcome: str) -> str:
     status = record["status"]
     if outcome == "in-progress":
         return "This record was written before the fault and never finished"
+    if outcome == "refused":
+        return f"Refused, so nothing was run: {record.get('error') or 'no reason was recorded'}"
     if outcome == "dry-run":
         return "Dry run: nothing was changed"
     if status == RunStatus.FAILED.value:
@@ -215,7 +217,8 @@ def events(record: dict[str, Any]) -> list[dict[str, Any]]:
         )
     found.append(_steady(record, "after", "after the fault"))
     if record.get("error"):
-        found.append({"seconds": total, "kind": "failure", "text": f"Error: {record['error']}"})
+        word = "Refused" if record["status"] == RunStatus.REFUSED.value else "Error"
+        found.append({"seconds": total, "kind": "failure", "text": f"{word}: {record['error']}"})
     return sorted((e for e in found if e is not None), key=lambda e: float(e["seconds"]))
 
 

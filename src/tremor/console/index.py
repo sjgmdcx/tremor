@@ -65,6 +65,8 @@ def outcome(record: dict[str, Any]) -> str:
     """The verdict as a person reads it: an abort that was expected is not a failure."""
     if record["status"] == RunStatus.IN_PROGRESS.value:
         return "in-progress"
+    if record["status"] == RunStatus.REFUSED.value:
+        return "refused"
     if record["dryRun"]:
         return "dry-run"
     if (

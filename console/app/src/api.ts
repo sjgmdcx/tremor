@@ -5,6 +5,7 @@ export type Outcome =
   | "refuted"
   | "expected"
   | "inconclusive"
+  | "refused"
   | "dry-run"
   | "in-progress";
 

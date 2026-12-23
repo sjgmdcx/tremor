@@ -31,6 +31,7 @@ OUTCOMES = {
     "expected": ("Aborted, as expected", "#c9efd3", "#0e4d2b"),
     "refuted": ("Refuted", "#fcdcd8", "#7c1712"),
     "inconclusive": ("Inconclusive", "#e2e4e9", "#383c43"),
+    "refused": ("Refused", "#e2e4e9", "#383c43"),
     "dry-run": ("Dry run", "#e2e4e9", "#383c43"),
     "in-progress": ("Not finished", "#ffdbc8", "#6b2c06"),
 }

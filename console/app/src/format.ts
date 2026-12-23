@@ -5,6 +5,7 @@ export const OUTCOMES: Record<Outcome, string> = {
   refuted: "Refuted",
   expected: "Aborted, as expected",
   inconclusive: "Inconclusive",
+  refused: "Refused",
   "dry-run": "Dry run",
   "in-progress": "Not finished",
 };
