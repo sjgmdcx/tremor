@@ -487,7 +487,7 @@ def cmd_console(args: Any) -> int:
 def add_parser(sub: Any, default_report_dir: str) -> None:
     p = sub.add_parser(
         "console",
-        help="serve a read-only web page of stored runs, findings and PDF reports on localhost",
+        help="serve a web page of stored runs, findings and PDF reports on localhost",
     )
     where = p.add_mutually_exclusive_group()
     where.add_argument(

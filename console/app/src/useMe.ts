@@ -1,10 +1,14 @@
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { get, type Me, SIGNED_OUT } from "./api";
 
 const RETURN = "tremor-return";
 const NOBODY: Me = { signIn: false, user: null, approver: null, approvals: false };
 
-export type Session = { state: "loading" } | { state: "signed-out" } | { state: "ready"; me: Me };
+/** Who is using the console, for the pages inside. */
+export const MeContext = createContext(NOBODY);
+export const useMe = (): Me => useContext(MeContext);
+
+type Session = { state: "loading" } | { state: "signed-out" } | { state: "ready"; me: Me };
 
 /** The provider sends people back to the front page, so keep the page they wanted. */
 export const rememberPage = () => window.sessionStorage.setItem(RETURN, window.location.hash);
@@ -15,8 +19,8 @@ function returnToPage(): void {
   if (page?.startsWith("#/")) window.location.replace(page);
 }
 
-/** Who is using the console, for as long as the server agrees. */
-export function useMe(): Session {
+/** Whether someone is signed in, for as long as the server agrees. */
+export function useSession(): Session {
   const [session, setSession] = useState<Session>({ state: "loading" });
   useEffect(() => {
     const stop = new AbortController();

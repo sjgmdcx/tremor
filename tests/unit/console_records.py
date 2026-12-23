@@ -16,7 +16,8 @@ from tremor.symptoms import Symptom
 START = datetime(2026, 12, 21, 10, 0, tzinfo=timezone.utc)
 
 
-def experiment(name: str = "demo") -> Experiment:
+def experiment(name: str = "demo", **changes: Any) -> Experiment:
+    """The usual experiment, with ``changes`` to its top-level blocks as YAML gives them."""
     return Experiment.model_validate(
         {
             "apiVersion": "tremor/v1alpha1",
@@ -32,6 +33,7 @@ def experiment(name: str = "demo") -> Experiment:
             "blastRadius": {"namespace": "shop", "labelSelector": "app=web"},
             "abortConditions": [{"probe": "web", "consecutiveFailures": 3}],
             "duration": "20s",
+            **changes,
         }
     )
 

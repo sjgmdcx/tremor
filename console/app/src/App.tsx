@@ -3,19 +3,24 @@ import { CacheProvider } from "@emotion/react";
 import Box from "@mui/material/Box";
 import CssBaseline from "@mui/material/CssBaseline";
 import { ThemeProvider } from "@mui/material/styles";
-import SvgIcon from "@mui/material/SvgIcon";
 import { useEffect, useMemo } from "react";
-import type { Me } from "./api";
 import { Approvals } from "./Approvals";
+import { Events } from "./Events";
+import { ExperimentPage } from "./ExperimentPage";
+import { Experiments } from "./Experiments";
+import { FindingPage } from "./FindingPage";
 import { Findings } from "./Findings";
 import icon from "./icon.svg";
-import { NO_FILTERS, type Route, useRoute } from "./routes";
+import { Insights } from "./Insights";
+import { Icon } from "./parts";
+import { type Route, useRoute } from "./routes";
 import { RunPage } from "./RunPage";
 import { Runs } from "./Runs";
 import { Settings } from "./Settings";
 import { SignIn } from "./SignIn";
 import { theme } from "./theme";
-import { useMe } from "./useMe";
+import { MeContext, useMe, useSession } from "./useMe";
+import { RunsProvider } from "./useRuns";
 
 /** The page's styles carry the nonce, or the security policy would drop them. */
 export function App({ nonce }: { nonce: string }) {
@@ -31,15 +36,21 @@ export function App({ nonce }: { nonce: string }) {
 }
 
 function Shell() {
-  const session = useMe();
+  const session = useSession();
   if (session.state === "loading") return null;
   if (session.state === "signed-out") return <SignIn />;
-  return <Pages me={session.me} />;
+  return (
+    <MeContext value={session.me}>
+      <RunsProvider>
+        <Pages />
+      </RunsProvider>
+    </MeContext>
+  );
 }
 
-function Pages({ me }: { me: Me }) {
+function Pages() {
   const route = useRoute();
-  const place = route.page === "run" ? route.id : route.page;
+  const place = JSON.stringify(route.page === "runs" ? route.page : route);
   // A new page starts at the top.
   useEffect(() => {
     // Some browsers return a promise here, which React would take for a clean-up.
@@ -47,48 +58,67 @@ function Pages({ me }: { me: Me }) {
   }, [place]);
   return (
     <Box sx={{ display: "flex", flexDirection: { xs: "column-reverse", md: "row" }, minHeight: "100vh" }}>
-      <Nav page={route.page} me={me} />
-      <Current route={route} me={me} />
+      <Nav page={route.page} />
+      <Current route={route} />
     </Box>
   );
 }
 
-function Current({ route, me }: { route: Route; me: Me }) {
+function Current({ route }: { route: Route }) {
+  const me = useMe();
+  if (route.page === "runs") return <Runs filters={route.filters} />;
   if (route.page === "run") return <RunPage id={route.id} key={route.id} />;
+  if (route.page === "experiment") return <ExperimentPage name={route.name} cluster={route.cluster} />;
   if (route.page === "findings") return <Findings />;
-  if (route.page === "settings") return <Settings me={me} />;
-  if (route.page === "approvals" && me.approvals) return <Approvals me={me} />;
-  return <Runs filters={route.page === "runs" ? route.filters : NO_FILTERS} />;
+  if (route.page === "finding") return <FindingPage id={route.id} cluster={route.cluster} />;
+  if (route.page === "events") return <Events />;
+  if (route.page === "insights") return <Insights />;
+  if (route.page === "approvals" && me.approvals) return <Approvals />;
+  if (route.page === "settings") return <Settings />;
+  return <Experiments />;
 }
 
 const LINKS = [
   {
+    href: "#/experiments",
+    label: "Experiments",
+    pages: ["experiments", "experiment"],
+    icon: "M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3",
+  },
+  {
     href: "#/runs",
     label: "Runs",
     pages: ["runs", "run"],
-    icon: "M4 6h2v2H4zm4 0h12v2H8zM4 11h2v2H4zm4 0h12v2H8zM4 16h2v2H4zm4 0h12v2H8z",
+    icon: "M3 12h4l2-6 4 12 2-6h6",
   },
   {
     href: "#/findings",
     label: "Findings",
-    pages: ["findings"],
-    icon: "M12 3 1.5 21h21zm0 4.2L19 19H5zM11 11h2v4h-2zm0 5h2v2h-2z",
+    pages: ["findings", "finding", "events"],
+    icon: "M5 21V4M5 4h11l-2 4 2 4H5",
+  },
+  {
+    href: "#/insights",
+    label: "Insights",
+    pages: ["insights"],
+    icon: "M4 19V9M10 19V5M16 19v-7M22 19H2",
   },
   {
     href: "#/approvals",
     label: "Approvals",
     pages: ["approvals"],
-    icon: "M12 1 3 5v6c0 5.550 3.840 10.740 9 12 5.160-1.260 9-6.450 9-12V5zm-2 16-4-4 1.410-1.410L10 14.170l6.590-6.590L18 9z",
+    icon: "M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6zM8.5 12l2.5 2.5 4.5-5",
   },
   {
     href: "#/settings",
     label: "Settings",
     pages: ["settings"],
-    icon: "M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.3 7.3 0 0 0-1.7-1L15 3.3h-4l-.4 2.6a7.3 7.3 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.6 7.6 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.3 7.3 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7.3 7.3 0 0 0 1.7-1l2.5 1 2-3.5zM13 15.500a3.500 3.500 0 1 1 0-7 3.500 3.500 0 0 1 0 7z",
+    icon: "M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z",
   },
 ];
 
-function Nav({ page, me }: { page: Route["page"]; me: Me }) {
+function Nav({ page }: { page: Route["page"] }) {
+  const me = useMe();
   const links = LINKS.filter((link) => me.approvals || link.label !== "Approvals");
   return (
     <Box
@@ -107,17 +137,14 @@ function Nav({ page, me }: { page: Route["page"]; me: Me }) {
         justifyContent: { xs: "space-around", md: "flex-start" },
         gap: { md: 1.5 },
         py: { xs: 0.75, md: 2.5 },
-        bgcolor: "background.paper",
-        borderColor: "divider",
-        borderStyle: "solid",
-        borderWidth: { xs: "1px 0 0", md: "0 1px 0 0" },
+        bgcolor: "var(--rail)",
       }}
     >
       <Box
         component="img"
         src={icon}
         alt="Tremor"
-        sx={{ display: { xs: "none", md: "block" }, width: 36, mx: "auto", mb: 1.5 }}
+        sx={{ display: { xs: "none", md: "block" }, width: 40, mx: "auto", mb: 1.5 }}
       />
       {links.map((link) => {
         const here = link.pages.includes(page);
@@ -132,11 +159,11 @@ function Nav({ page, me }: { page: Route["page"]; me: Me }) {
               flexDirection: "column",
               alignItems: "center",
               gap: 0.5,
-              px: 1,
+              px: { xs: 0, md: 1 },
               fontSize: 12,
               fontWeight: here ? 600 : 500,
               textDecoration: "none",
-              color: here ? "text.primary" : "text.secondary",
+              color: here ? "var(--restore)" : "text.secondary",
               // Settings sits apart, at the foot of the rail.
               mt: link.label === "Settings" ? { md: "auto" } : 0,
             }}
@@ -147,15 +174,13 @@ function Nav({ page, me }: { page: Route["page"]; me: Me }) {
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
-                width: 56,
+                width: { xs: 48, md: 56 },
                 height: 32,
-                borderRadius: 4,
+                borderRadius: "16px",
                 ...(here && { bgcolor: "var(--restore-bg)", color: "var(--restore)" }),
               }}
             >
-              <SvgIcon fontSize="small">
-                <path d={link.icon} fillRule="evenodd" />
-              </SvgIcon>
+              <Icon path={link.icon} />
             </Box>
             {link.label}
           </Box>

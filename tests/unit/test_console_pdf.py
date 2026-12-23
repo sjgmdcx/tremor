@@ -11,6 +11,7 @@ from tremor.console.pdf import render_pdf
 from tremor.console.pdfwriter import Document, wrap
 from tremor.engines.base import RestoreResult
 from tremor.runner import refused_run
+from tremor.sink import SinkDelivery
 
 from .console_records import experiment, record, result
 
@@ -110,3 +111,21 @@ def test_a_refused_run_says_why_and_that_nothing_ran() -> None:
     data = record(run)
     text = "\n".join(pages(render_pdf(data, summarise("demo/1", data), SHA)))
     assert "Refused, so nothing was run: outside the change windows" in text
+
+
+def test_the_first_page_has_the_fault_and_how_long_it_ran() -> None:
+    workload = {"kind": "Deployment", "name": "web"}
+    fault = {"type": "scale-down", "workload": workload, "replicas": 0}
+    first = pages(_render(experiment=experiment(fault=fault)))[0]
+    assert "deployment/web down to 0 replicas" in first
+    assert "of 20s planned" in first
+    assert "0 of 1 failed" in first
+    assert "Restored" in first
+
+
+def test_the_report_says_where_the_result_was_sent() -> None:
+    sent = SinkDelivery(format="json", attempts=3, delivered=False, http_status=503)
+    text = "\n".join(pages(_render(sink=sent)))
+    assert "Sent to" in text
+    assert "Not delivered after 3 attempts, HTTP 503" in text
+    assert "Sent to" not in "\n".join(pages(_render()))

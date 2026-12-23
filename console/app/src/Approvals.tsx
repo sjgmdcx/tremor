@@ -9,12 +9,14 @@ import Paper from "@mui/material/Paper";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
 import { useState } from "react";
-import { type ApprovalItem, type ApprovalList, approve, type Me } from "./api";
+import { type ApprovalItem, type ApprovalList, approve } from "./api";
 import { Empty, Page, Problem, RefreshButton } from "./parts";
 import { MONO } from "./theme";
 import { useLoad } from "./useLoad";
+import { useMe } from "./useMe";
 
-export function Approvals({ me }: { me: Me }) {
+export function Approvals() {
+  const me = useMe();
   const loaded = useLoad<ApprovalList>("approvals");
   const [open, setOpen] = useState<ApprovalItem | null>(null);
   const list = loaded.data;
@@ -41,7 +43,6 @@ export function Approvals({ me }: { me: Me }) {
       {open && (
         <Review
           item={open}
-          me={me}
           close={() => setOpen(null)}
           done={() => {
             setOpen(null);
@@ -114,12 +115,12 @@ function Card({ item, review }: { item: ApprovalItem; review: () => void }) {
   );
 }
 
-function Review({ item, me, close, done }: {
+function Review({ item, close, done }: {
   item: ApprovalItem;
-  me: Me;
   close: () => void;
   done: () => void;
 }) {
+  const me = useMe();
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);

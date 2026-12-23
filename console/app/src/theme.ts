@@ -1,7 +1,7 @@
 import { createTheme } from "@mui/material/styles";
 
-const SANS = "system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif";
-export const MONO = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+const SANS = "'Roboto Flex', Roboto, system-ui, -apple-system, 'Segoe UI', sans-serif";
+export const MONO = "'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
 
 /** Meaning, not decoration: each has a background and the text colour that reads on it. */
 const LIGHT = {
@@ -15,9 +15,16 @@ const LIGHT = {
   "--fault": "#6b2c06",
   "--restore-bg": "#d2e4ff",
   "--restore": "#0b3456",
-  "--mark-ok": "#46698a",
+  "--mark-ok": "#6b8fb0",
   "--mark-fail": "#c43b30",
-  "--mark-fault": "#c05a1a",
+  "--mark-fault": "#e07a3a",
+  "--rail": "#f1f3f8",
+  "--high": "#ebeef4",
+  "--code": "#fbfcfe",
+  "--grid": "#eef0f4",
+  "--line2": "#c4c9d2",
+  "--line3": "#8a9099",
+  "--danger": "#a3221b",
 };
 
 const DARK = {
@@ -26,14 +33,21 @@ const DARK = {
   "--refuted-bg": "#5c1a15",
   "--refuted": "#ffb4ab",
   "--neutral-bg": "#3a3d43",
-  "--neutral": "#d4d8e0",
+  "--neutral": "#c3c7cf",
   "--fault-bg": "#5a2a10",
   "--fault": "#ffc8a6",
   "--restore-bg": "#1b4b73",
   "--restore": "#d2e4ff",
   "--mark-ok": "#8fb4d8",
-  "--mark-fail": "#ff7a6e",
+  "--mark-fail": "#e5584c",
   "--mark-fault": "#ff9a5c",
+  "--rail": "#1d2024",
+  "--high": "#272a2f",
+  "--code": "#15181c",
+  "--grid": "#272a2f",
+  "--line2": "#44474e",
+  "--line3": "#8c9199",
+  "--danger": "#b3261e",
 };
 
 export const theme = createTheme({
@@ -46,7 +60,7 @@ export const theme = createTheme({
         error: { main: "#a3221b" },
         background: { default: "#f8f9fc", paper: "#ffffff" },
         text: { primary: "#191c21", secondary: "#43474f" },
-        divider: "#dfe2e8",
+        divider: "#e1e4ea",
       },
     },
     dark: {
@@ -63,8 +77,10 @@ export const theme = createTheme({
   shape: { borderRadius: 12 },
   typography: {
     fontFamily: SANS,
-    h1: { fontSize: "1.9rem", lineHeight: 1.25, fontWeight: 500, letterSpacing: "-0.2px" },
-    h2: { fontSize: "1.1rem", lineHeight: 1.4, fontWeight: 600 },
+    h1: { fontSize: 32, lineHeight: "40px", fontWeight: 500, letterSpacing: "-0.2px" },
+    h2: { fontSize: 18, lineHeight: "26px", fontWeight: 600 },
+    h3: { fontSize: 14, lineHeight: "20px", fontWeight: 600 },
+    body2: { fontSize: 13, lineHeight: "19px" },
     button: { textTransform: "none", fontWeight: 600 },
   },
   components: {
@@ -75,9 +91,33 @@ export const theme = createTheme({
         body: { overflowWrap: "anywhere" },
       },
     },
-    MuiButton: { defaultProps: { disableElevation: true }, styleOverrides: { root: { borderRadius: 20 } } },
-    MuiPaper: { defaultProps: { variant: "outlined" }, styleOverrides: { root: { backgroundImage: "none" } } },
-    MuiTableCell: { styleOverrides: { head: { fontWeight: 500, whiteSpace: "nowrap" } } },
+    MuiButton: {
+      defaultProps: { disableElevation: true },
+      styleOverrides: {
+        root: { borderRadius: 22, minHeight: 44, padding: "0 22px", fontSize: 14 },
+        sizeSmall: { minHeight: 40, padding: "0 18px" },
+      },
+    },
+    MuiPaper: {
+      defaultProps: { variant: "outlined" },
+      styleOverrides: { root: { backgroundImage: "none", borderRadius: 20 } },
+    },
+    MuiTableContainer: { styleOverrides: { root: { borderRadius: 16 } } },
+    MuiTableCell: {
+      styleOverrides: {
+        root: {
+          padding: "14px 12px",
+          fontSize: 14,
+          overflowWrap: "break-word",
+          borderColor: "var(--mui-palette-divider)",
+          "&:first-of-type": { paddingLeft: 24 },
+          "&:last-of-type": { paddingRight: 24 },
+        },
+        head: { fontWeight: 500, whiteSpace: "nowrap", color: "var(--mui-palette-text-secondary)" },
+      },
+    },
+    MuiTableRow: { styleOverrides: { root: { "&:last-child td": { borderBottom: 0 } } } },
     MuiLink: { defaultProps: { underline: "hover" } },
+    MuiAlert: { styleOverrides: { root: { borderRadius: 16 } } },
   },
 });
