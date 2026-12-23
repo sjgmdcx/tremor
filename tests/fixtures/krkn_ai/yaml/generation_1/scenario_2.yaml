@@ -1,0 +1,89 @@
+generation_id: 1
+scenario_id: 2
+scenario:
+  id: 9b54559f-e04e-450c-844a-a9d4057ccad5
+  name: container-scenarios
+  krknctl_name: container-scenarios
+  krknhub_image: containers.krkn-chaos.dev/krkn-chaos/krkn-hub:container-scenarios
+  parent_ids:
+  - 30bf87ec-c589-4b79-9f33-4310ff31e99a
+  - 30bf87ec-c589-4b79-9f33-4310ff31e99a
+  origin: parameter_mutation
+  parameters:
+  - name: namespace
+    value: shop
+  - name: label-selector
+    value: app=web
+  - name: disruption-count
+    value: 1
+  - name: container-name
+    value: web
+  - name: action
+    value: '1'
+  - name: expected-recovery-time
+    value: 60
+cmd: krknctl run container-scenarios --telemetry-prometheus-backup False --wait-duration 1 --kubeconfig ./kubeconfig --namespace shop --label-selector app=web --disruption-count 1 --container-name web --action 1 --expected-recovery-time 60
+log: out0/de90c9b2-3e4b-48bb-8657-4cad7501d568/logs/scenario_2.log
+returncode: 0
+start_time: '2026-12-23T19:25:44.966923'
+end_time: '2026-12-23T19:25:58.011883'
+duration_seconds: 13.044960972000013
+fitness_result:
+  scores:
+  - id: 0
+    fitness_score: 0.03568027877359614
+    weighted_score: 0.0
+    normalized_score: 0.0
+    query: sum(up)
+    query_type: point
+  health_check_failure_score: 1.0
+  health_check_response_time_score: 0.0
+  krkn_failure_score: 0.0
+  fitness_score: 50.0
+health_check_results:
+  http://127.0.0.1:18081/verdict?require=steady:
+  - name: tremor
+    timestamp: '2026-12-23T19:25:44.969178'
+    response_time: -1.0
+    status_code: -1
+    success: false
+    error: 'HTTPConnectionPool(host=''127.0.0.1'', port=18081): Max retries exceeded with url: /verdict?require=steady (Caused by NewConnectionError("HTTPConnection(host=''127.0.0.1'', port=18081): Failed to establish a new connection: [Errno 111] Connection refused"))'
+  - name: tremor
+    timestamp: '2026-12-23T19:25:46.971911'
+    response_time: -1.0
+    status_code: -1
+    success: false
+    error: 'HTTPConnectionPool(host=''127.0.0.1'', port=18081): Max retries exceeded with url: /verdict?require=steady (Caused by NewConnectionError("HTTPConnection(host=''127.0.0.1'', port=18081): Failed to establish a new connection: [Errno 111] Connection refused"))'
+  - name: tremor
+    timestamp: '2026-12-23T19:25:48.973657'
+    response_time: -1.0
+    status_code: -1
+    success: false
+    error: 'HTTPConnectionPool(host=''127.0.0.1'', port=18081): Max retries exceeded with url: /verdict?require=steady (Caused by NewConnectionError("HTTPConnection(host=''127.0.0.1'', port=18081): Failed to establish a new connection: [Errno 111] Connection refused"))'
+  - name: tremor
+    timestamp: '2026-12-23T19:25:50.975097'
+    response_time: -1.0
+    status_code: -1
+    success: false
+    error: 'HTTPConnectionPool(host=''127.0.0.1'', port=18081): Max retries exceeded with url: /verdict?require=steady (Caused by NewConnectionError("HTTPConnection(host=''127.0.0.1'', port=18081): Failed to establish a new connection: [Errno 111] Connection refused"))'
+  - name: tremor
+    timestamp: '2026-12-23T19:25:52.977418'
+    response_time: -1.0
+    status_code: -1
+    success: false
+    error: 'HTTPConnectionPool(host=''127.0.0.1'', port=18081): Max retries exceeded with url: /verdict?require=steady (Caused by NewConnectionError("HTTPConnection(host=''127.0.0.1'', port=18081): Failed to establish a new connection: [Errno 111] Connection refused"))'
+  - name: tremor
+    timestamp: '2026-12-23T19:25:54.979052'
+    response_time: -1.0
+    status_code: -1
+    success: false
+    error: 'HTTPConnectionPool(host=''127.0.0.1'', port=18081): Max retries exceeded with url: /verdict?require=steady (Caused by NewConnectionError("HTTPConnection(host=''127.0.0.1'', port=18081): Failed to establish a new connection: [Errno 111] Connection refused"))'
+  - name: tremor
+    timestamp: '2026-12-23T19:25:56.980867'
+    response_time: -1.0
+    status_code: -1
+    success: false
+    error: 'HTTPConnectionPool(host=''127.0.0.1'', port=18081): Max retries exceeded with url: /verdict?require=steady (Caused by NewConnectionError("HTTPConnection(host=''127.0.0.1'', port=18081): Failed to establish a new connection: [Errno 111] Connection refused"))'
+run_uuid: stub
+resiliency_score: null
+job_id: 2
