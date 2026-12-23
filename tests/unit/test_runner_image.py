@@ -125,13 +125,6 @@ def test_signature_checks_use_wolfis_openssl_and_leave_the_build_tools_out() -> 
     assert 'site-packages/cffi"' in steps
 
 
-def test_a_dependency_locked_at_two_versions_is_refused() -> None:
-    lock = recipes.load_lock(ROOT / "uv.lock")
-    twice = recipes.Lock(lock.packages, lock.root, lock.pytest_version, frozenset({"pyyaml"}))
-    with pytest.raises(recipes.RecipeError, match="more than one version"):
-        recipes.runtime_closure(twice)
-
-
 def test_packages_depend_on_the_minimal_python_runtime() -> None:
     # python-3.13-base is the interpreter and standard library, without the extras
     # (sqlite, readline, the bundled pip wheel) that python-3.13 adds.

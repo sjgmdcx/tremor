@@ -10,8 +10,10 @@ package:
   dependencies:
     runtime:
     - python-3.13-base
+    - tremor-py-cryptography=51.0.1-r0
     - tremor-py-kubernetes=37.0.3-r0
     - tremor-py-pydantic=2.14.4-r0
+    - tremor-py-pyjwt=2.15.1-r0
     - tremor-py-pyyaml=6.0.5-r0
     - tremor-py-tzdata=2026.6-r0
 environment:
@@ -29,13 +31,16 @@ environment:
     - openssl
     - tremor-py-annotated-types=0.8.0-r0
     - tremor-py-certifi=2026.11.20-r0
+    - tremor-py-cffi=2.1.1-r0
     - tremor-py-charset-normalizer=3.5.3-r0
+    - tremor-py-cryptography=51.0.1-r0
     - tremor-py-durationpy=0.12-r0
     - tremor-py-idna=3.22-r0
     - tremor-py-kubernetes=37.0.3-r0
     - tremor-py-oauthlib=4.0.1-r0
     - tremor-py-pydantic=2.14.4-r0
     - tremor-py-pydantic-core=2.50.5-r0
+    - tremor-py-pyjwt=2.15.1-r0
     - tremor-py-python-dateutil=4.0.0-r0
     - tremor-py-pyyaml=6.0.5-r0
     - tremor-py-requests=2.34.2-r0
