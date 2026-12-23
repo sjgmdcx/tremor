@@ -7,7 +7,7 @@ import json
 import os
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -765,28 +765,18 @@ def _cmd_recover(args: argparse.Namespace) -> int:
     return EXIT_RUN_FAILED if failed else EXIT_OK
 
 
-def prepare_sinks(args: argparse.Namespace, tool_config: ToolConfig) -> bool:
-    """Fill sink options from the tool config and check them. Print why and return False
-    if the run must not start."""
+def sink_problem(args: argparse.Namespace, tool_config: ToolConfig) -> str | None:
+    """Fill sink options from the tool config. Return why the run must not start, if so."""
     if not args.no_config_sinks:
         _apply_config_sinks(args, tool_config)
     if args.sink:
         try:
             validate_sink_url(args.sink)
         except SinkError as exc:
-            print(f"sink: {exc}", file=sys.stderr)
-            return False
+            return f"sink: {exc}"
         if not os.environ.get(SINK_SECRET_ENV):
-            print(
-                f"{_sink_label(args, '--sink')} needs {SINK_SECRET_ENV} to be set; nothing was run",
-                file=sys.stderr,
-            )
-            return False
-    platform_problem = _check_platforms(args)
-    if platform_problem:
-        print(f"{platform_problem}; nothing was run", file=sys.stderr)
-        return False
-    return True
+            return f"{_sink_label(args, '--sink')} needs {SINK_SECRET_ENV} to be set"
+    return _check_platforms(args)
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
@@ -796,7 +786,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
     tool_config = _tool_config_or_none()
     if tool_config is None:
         return EXIT_USAGE
-    if not prepare_sinks(args, tool_config):
+    problem = sink_problem(args, tool_config)
+    if problem is not None:
+        print(f"{problem}; nothing was run", file=sys.stderr)
         return EXIT_USAGE
     approved_by: str | None = None
     if args.approved:
@@ -882,11 +874,15 @@ def execute_run(
     file_hash_value: str,
     approved_by: str | None,
     lifecycle_before: LifecycleState,
+    on_outcome: Callable[[dict[str, object]], None] | None = None,
 ) -> tuple[int, dict[str, object] | None]:
     """Run an experiment already loaded and approved; return the exit code and summary.
 
     The summary is None when the run was refused before it started, except by a change
     window: that refusal is written to a report, and its summary has status ``refused``.
+
+    ``on_outcome`` gets the summary of a finished run before anything is sent to sinks,
+    so a caller can record it first.
     """
     refusal = None if args.dry_run else refuse_now(tool_config.change_windows, exp)
     if refusal is not None:
@@ -979,17 +975,6 @@ def execute_run(
     json_path, md_path = write_report(
         result, args.report_dir, out_dir=report_out[0] if report_out else None
     )
-    if args.sink and secret:
-        delivery = deliver(
-            args.sink, build_event(result, args.sink_format), secret, args.sink_format
-        )
-        result.sink = delivery
-        json_path.write_text(
-            result.model_dump_json(indent=2, by_alias=True) + "\n", encoding="utf-8"
-        )
-        if not delivery.delivered:
-            print(f"sink: not delivered after {delivery.attempts} attempt(s)", file=sys.stderr)
-    _send_to_platforms(args, result, json_path)
     code = EXIT_OK if _succeeded(result, args.expect) else EXIT_RUN_FAILED
     if result.restore is not None and result.restore.manual_actions:
         print("MANUAL RESTORE NEEDED: Tremor could not undo the fault. Run:", file=sys.stderr)
@@ -1015,6 +1000,19 @@ def execute_run(
         "reportMd": str(md_path),
         "exitCode": code,
     }
+    if on_outcome is not None:
+        on_outcome(summary)
+    if args.sink and secret:
+        delivery = deliver(
+            args.sink, build_event(result, args.sink_format), secret, args.sink_format
+        )
+        result.sink = delivery
+        json_path.write_text(
+            result.model_dump_json(indent=2, by_alias=True) + "\n", encoding="utf-8"
+        )
+        if not delivery.delivered:
+            print(f"sink: not delivered after {delivery.attempts} attempt(s)", file=sys.stderr)
+    _send_to_platforms(args, result, json_path)
     if args.json:
         print(json.dumps(summary))
         return code, summary

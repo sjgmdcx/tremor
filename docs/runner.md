@@ -56,6 +56,14 @@ A refuted run does not stop it. A second approval of the same spec waits, and ta
 - Replicas elect a leader with a Lease. Only the leader starts Jobs.
 - Job pods are checked statically against Pod Security `restricted` (non-root, no capabilities, RuntimeDefault seccomp, read-only root filesystem). CI also installs the chart on kind in a namespace enforcing `restricted` and runs experiments there.
 
+## Sinks
+
+Each run Job sends its result to the `sinks` in the tool config, as `tremor run` does. See [Webhook sink](../README.md#webhook-sink) and [Platform sinks](../README.md#platform-sinks) for what is sent.
+
+- **Credentials** come from the Secret named in `runner.credentialsSecret`. If a configured sink's variable is missing from it, the run is `Refused` with the variable's name, and nothing is injected. The approval is spent, so approve again once the Secret is fixed.
+- **Network.** The chart's network policy blocks sinks until you add their hosts to `networkPolicy.job.extraEgress`.
+- **Failed sends** do not change the verdict. They are printed in the Job's log and recorded in `report.json` under `sink` and `platformSinks`.
+
 ## Reports
 
 A Job writes `report.json` and `report.md` to its pod's own disk, which goes with the pod. [Sinks](../README.md#webhook-sink) send only a sanitised event. Set `reports` in the tool config to keep the whole report in a volume, a bucket or both:
