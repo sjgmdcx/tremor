@@ -157,3 +157,48 @@ def test_a_run_that_is_not_indexed_cannot_be_read(tmp_path: Path) -> None:
     for other in ("../reports", "demo/..", "", f"{run}/.."):
         with pytest.raises(SourceError):
             index.read(other, "report.json")
+
+
+def test_the_list_says_what_an_experiment_page_needs(tmp_path: Path) -> None:
+    store(tmp_path, result(refuted=True, expect="aborted", file_hash="ab12", abort_cause="probe"))
+    first = _index(tmp_path).snapshot().runs[0]
+    assert first["hypothesis"].startswith("Deleting one pod")
+    assert first["selector"] == "app=web"
+    assert first["limit"] == "at most 1 pod"
+    assert first["maxPods"] == 1
+    assert first["readyBefore"] == 1
+    assert first["expect"] == "aborted"
+    assert first["abortCause"] == "probe"
+    assert first["fileHash"] == "ab12"
+    assert first["failedProbes"] == ["web"]
+    assert first["restoreLimit"] == 120
+    assert first["effect"] is None
+    assert first["schedule"] is None
+    assert first["deliveries"] == []
+
+
+def test_runs_of_two_clusters_with_one_context_name_are_told_apart(tmp_path: Path) -> None:
+    store(tmp_path, result(refuted=True, minutes=0, cluster_uid="aaaa"))
+    store(tmp_path, result(refuted=True, minutes=5, cluster_uid="bbbb"))
+    snapshot = _index(tmp_path).snapshot()
+    assert [r["cluster"] for r in snapshot.runs] == ["bbbb", "aaaa"]
+    refuted = [f for f in snapshot.findings if f["kind"] == "refuted"]
+    assert {(f["cluster"], f["occurrences"]) for f in refuted} == {("aaaa", 1), ("bbbb", 1)}
+    # Once in each of two clusters is not the same weakness twice.
+    assert not [f for f in snapshot.findings if f["kind"] == "repeated_refutation"]
+
+
+def test_runs_from_before_the_cluster_was_recorded_join_the_only_one_known(tmp_path: Path) -> None:
+    store(tmp_path, result(refuted=True, minutes=0))
+    store(tmp_path, result(refuted=True, minutes=5, cluster_uid="aaaa"))
+    snapshot = _index(tmp_path).snapshot()
+    assert [r["cluster"] for r in snapshot.runs] == ["aaaa", "aaaa"]
+    assert [f["kind"] for f in snapshot.findings if f["occurrences"] == 2]
+
+
+def test_runs_without_a_cluster_stay_apart_when_there_are_two_to_choose_from(
+    tmp_path: Path,
+) -> None:
+    for minutes, uid in enumerate((None, "aaaa", "bbbb")):
+        store(tmp_path, result(minutes=minutes, cluster_uid=uid))
+    assert [r["cluster"] for r in _index(tmp_path).snapshot().runs] == ["bbbb", "aaaa", None]
