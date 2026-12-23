@@ -531,11 +531,6 @@ def _with_radius(exp: Experiment, **radius: Any) -> Experiment:
     return Experiment.model_validate(data)
 
 
-def _restart(valid_yaml: str, kind: str = "Deployment", **kw: Any) -> Experiment:
-    fault = {"type": "rollout-restart", "workload": {"kind": kind, "name": "demo"}}
-    return _exp(valid_yaml, fault, **kw)
-
-
 def test_a_workload_ref_covers_the_faults_own_workload(valid_yaml: str) -> None:
     w = _world()
     own = {"labelSelector": None, "workloadRef": {"kind": "Deployment", "name": "demo"}}
@@ -585,7 +580,8 @@ def test_a_scale_down_within_the_budget_records_it(valid_yaml: str) -> None:
 def test_a_restart_is_judged_by_how_many_pods_its_strategy_takes_down(
     valid_yaml: str, kind: str, spec: dict[str, Any], down: int
 ) -> None:
-    exp = _restart(valid_yaml, dict((k, v) for v, k in [p.values for p in KINDS])[kind], max_pods=8)
+    name = "Deployment" if kind == "deployment" else "StatefulSet"
+    exp = _restart(valid_yaml, name, max_pods=8)
     w = _world(kind, **spec)
     w.budgets.budgets = [make_budget(allowed=down)]
     w.engine.inject(exp, dry_run=True)

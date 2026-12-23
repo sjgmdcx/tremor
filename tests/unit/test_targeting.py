@@ -7,11 +7,11 @@ from types import SimpleNamespace as NS
 from typing import Any
 
 import pytest
-from tremor.targeting import selector_terms
 
 from tremor.engines.base import EngineError
 from tremor.engines.kubernetes import KubernetesEngine
 from tremor.schema import Experiment
+from tremor.targeting import selector_terms
 
 from .fakes import FakeApiException, FakeCoreV1Api, FakePolicyApi, make_pod
 from .test_schema_targeting import DEMO, _exp

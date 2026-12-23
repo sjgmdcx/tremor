@@ -8,8 +8,16 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
-from tremor.engines.base import EngineError, Injection, RestoreResult, TargetSnapshot
-from tremor.schema import Experiment, PodDeleteFault, is_in_pod_fault
+from tremor.engines.base import (
+    EngineError,
+    Injection,
+    RestoreResult,
+    TargetSnapshot,
+    describe_error,
+)
+from tremor.engines.budgets import check_budgets
+from tremor.schema import BlastRadius, Experiment, PodDeleteFault, is_in_pod_fault, takes_pods_down
+from tremor.targeting import Selection, belongs_to, resolve
 
 #: Default per-request timeout for Kubernetes API calls, in seconds.
 DEFAULT_REQUEST_TIMEOUT = 10.0
@@ -28,19 +36,32 @@ def _is_eligible(pod: Any) -> bool:
     return pod.status.phase == "Running" and pod.metadata.deletion_timestamp is None
 
 
-def _describe(exc: Exception) -> str:
-    text = str(exc) or type(exc).__name__
-    if isinstance(exc, TimeoutError) or "timed out" in text.lower() or "timeout" in text.lower():
-        return f"timed out: {text}"
-    return text
+def pods_to_hit(radius: BlastRadius, running: int) -> int:
+    """How many of the ``running`` pods the fault hits.
+
+    Raises :class:`EngineError` if the share the file asks for cannot be hit as written.
+    """
+    if radius.percent is None:
+        return min(radius.max_pods, running)
+    share = f"{radius.percent}% of {running} running pod(s)"
+    hit = running * radius.percent // 100
+    if hit < 1:
+        raise EngineError(
+            f"{share} is less than one pod; percent has to be at least {-(-100 // running)}"
+        )
+    if hit > radius.max_pods:
+        raise EngineError(f"{share} is {hit}, but blastRadius.maxPods is {radius.max_pods}")
+    return hit
 
 
 class KubernetesEngine:
     """Pod deletion through ``CoreV1Api``.
 
-    ``core_v1`` is injected so tests can pass a fake; :meth:`from_kubeconfig`
-    builds the real client. Credentials come from the kubeconfig (or
-    ``KUBECONFIG``) on the machine running Tremor, never from the experiment file.
+    The clients are injected so tests can pass fakes; :meth:`from_kubeconfig` builds
+    the real ones. ``apps_v1`` is needed only for a blast radius that names a workload, and
+    ``policy_v1`` only to inject. Without one that is needed, the run is refused.
+    Credentials come from the kubeconfig (or ``KUBECONFIG``) on the machine running
+    Tremor, never from the experiment file.
 
     Restore for pod deletion means waiting for the owning controller to bring
     the ready count back to the baseline, within ``restore.timeoutSeconds``.
@@ -54,11 +75,16 @@ class KubernetesEngine:
         core_v1: Any,
         rng: random.Random | None = None,
         *,
+        apps_v1: Any = None,
+        policy_v1: Any = None,
         request_timeout: float = DEFAULT_REQUEST_TIMEOUT,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._api = core_v1
+        self._apps = apps_v1
+        self._policy = policy_v1
+        self._selections: dict[str, Selection] = {}
         # Random target selection is a chaos choice, not a security one.
         self._rng = rng or random.Random()  # noqa: S311
         self._timeout = request_timeout
@@ -72,7 +98,20 @@ class KubernetesEngine:
         from tremor.kube import load_config
 
         load_config(context)
-        return cls(core_v1=client.CoreV1Api())
+        return cls(
+            core_v1=client.CoreV1Api(),
+            apps_v1=client.AppsV1Api(),
+            policy_v1=client.PolicyV1Api(),
+        )
+
+    def selection(self, experiment: Experiment) -> Selection:
+        """The blast radius's selector. A workload is read once: its selector cannot change,
+        and restore must still work if it is gone."""
+        radius = experiment.blast_radius
+        key = radius.model_dump_json()
+        if key not in self._selections:
+            self._selections[key] = resolve(radius, self._apps, self._timeout)
+        return self._selections[key]
 
     def _list(self, namespace: str, label_selector: str) -> list[Any]:
         try:
@@ -80,29 +119,69 @@ class KubernetesEngine:
                 namespace, label_selector=label_selector, _request_timeout=self._timeout
             )
         except Exception as exc:
-            raise EngineError(f"listing pods in {namespace!r} failed: {_describe(exc)}") from exc
+            raise EngineError(
+                f"listing pods in {namespace!r} failed: {describe_error(exc)}"
+            ) from exc
         return sorted(resp.items, key=lambda p: p.metadata.name)
 
     def running_pods(self, namespace: str, label_selector: str) -> list[Any]:
         """Pods a fault can hit: running and not already being deleted."""
         return [p for p in self._list(namespace, label_selector) if _is_eligible(p)]
 
-    def choose(self, experiment: Experiment, eligible: list[Any]) -> list[str]:
-        """Names of up to ``maxPods`` of the eligible pods, at random."""
+    def eligible(self, experiment: Experiment) -> list[Any]:
+        """The blast radius's running pods, if there are any and all are the ones it means."""
         br = experiment.blast_radius
-        if not eligible:
-            raise EngineError(
-                f"no running pods match {br.label_selector!r} in namespace {br.namespace!r}"
-            )
+        pods = self.running_pods(br.namespace, str(self.selection(experiment)))
+        if not pods:
+            raise EngineError(f"no running pods {br.pods_text()} in namespace {br.namespace!r}")
+        if br.workload_ref is not None:
+            strays = [p.metadata.name for p in pods if not belongs_to(p, br.workload_ref)]
+            if strays:
+                raise EngineError(
+                    f"pod(s) {', '.join(strays)} match the selector of {br.workload_ref.ref} but "
+                    f"do not belong to {br.workload_ref.ref}; leave them out with excludeLabels"
+                )
+        return pods
+
+    def choose(self, experiment: Experiment, eligible: list[Any]) -> list[str]:
+        """Names of as many of the eligible pods as the blast radius allows, at random."""
         names = [p.metadata.name for p in eligible]
-        return sorted(self._rng.sample(names, k=min(br.max_pods, len(names))))
+        hit = pods_to_hit(experiment.blast_radius, len(names))
+        return sorted(self._rng.sample(names, k=hit))
+
+    def targeting_details(self, experiment: Experiment, eligible: list[Any]) -> dict[str, Any]:
+        """What the injection record says about the choice. Refuses one that breaks a budget."""
+        br = experiment.blast_radius
+        details: dict[str, Any] = {"eligible": len(eligible)}
+        if br.percent is not None:
+            details["percent"] = br.percent
+        if takes_pods_down(experiment.fault):
+            allowed = self.check_budgets(br, eligible, pods_to_hit(br, len(eligible)))
+            if allowed:
+                details["disruptionsAllowed"] = allowed
+        return details
+
+    def check_budgets(self, radius: BlastRadius, pods: list[Any], down: int) -> dict[str, int]:
+        """See :func:`tremor.engines.budgets.check_budgets`. Reads nothing if told to ignore."""
+        if radius.pod_disruption_budgets == "ignore":
+            return {}
+        return check_budgets(
+            self._policy,
+            radius.namespace,
+            pods,
+            down,
+            timeout=self._timeout,
+            sleep=self._sleep,
+            clock=self._clock,
+        )
 
     def snapshot(self, experiment: Experiment) -> TargetSnapshot:
         br = experiment.blast_radius
-        pods = self._list(br.namespace, br.label_selector)
+        selector = str(self.selection(experiment))
+        pods = self._list(br.namespace, selector)
         return TargetSnapshot(
             namespace=br.namespace,
-            label_selector=br.label_selector,
+            label_selector=selector,
             pods=[p.metadata.name for p in pods],
             ready=[p.metadata.name for p in pods if _is_ready(p) and _is_eligible(p)],
             taken_at=datetime.now(timezone.utc),
@@ -114,7 +193,8 @@ class KubernetesEngine:
             hint = "; it needs --engine chaos-mesh" if is_in_pod_fault(experiment) else ""
             raise EngineError(f"the {self.name} pod engine cannot run fault {fault.type!r}{hint}")
         br = experiment.blast_radius
-        eligible = self.running_pods(br.namespace, br.label_selector)
+        eligible = self.eligible(experiment)
+        details = self.targeting_details(experiment, eligible)
         targets = self.choose(experiment, eligible)
         started = datetime.now(timezone.utc)
         grace = fault.grace_period_seconds
@@ -128,14 +208,16 @@ class KubernetesEngine:
                         _request_timeout=self._timeout,
                     )
                 except Exception as exc:
-                    raise EngineError(f"deleting pod {name!r} failed: {_describe(exc)}") from exc
+                    raise EngineError(
+                        f"deleting pod {name!r} failed: {describe_error(exc)}"
+                    ) from exc
         return Injection(
             engine=self.name,
             fault_type=experiment.fault.type,
             targets=targets,
             started_at=started,
             dry_run=dry_run,
-            details={"eligible": len(eligible), "gracePeriodSeconds": grace},
+            details={**details, "gracePeriodSeconds": grace},
         )
 
     def halt(self, injection: Injection) -> str:

@@ -918,6 +918,19 @@ def is_network_fault(experiment: Experiment) -> bool:
     return experiment.fault.type in NETWORK_FAULT_TYPES
 
 
+def takes_pods_down(fault: Fault) -> bool:
+    """Whether the fault makes every pod it hits unavailable, as Kubernetes sees it.
+
+    A pod with no network at all fails its readiness probe. One that is only slow, or cut
+    off from one peer, need not. Workload faults are judged by the engine instead.
+    """
+    if isinstance(fault, NetworkPartitionFault):
+        return fault.peer is None
+    if isinstance(fault, NetworkLossFault):
+        return fault.peer is None and fault.percent == 100
+    return isinstance(fault, PodDeleteFault | ContainerKillFault)
+
+
 def is_in_pod_fault(experiment: Experiment) -> bool:
     return experiment.fault.type in IN_POD_FAULT_TYPES
 
