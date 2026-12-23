@@ -1,14 +1,15 @@
+import Button from "@mui/material/Button";
 import FormControlLabel from "@mui/material/FormControlLabel";
 import Link from "@mui/material/Link";
 import Radio from "@mui/material/Radio";
 import RadioGroup from "@mui/material/RadioGroup";
 import { useColorScheme } from "@mui/material/styles";
 import Typography from "@mui/material/Typography";
-import type { RunList } from "./api";
+import { type Me, type RunList, signOut } from "./api";
 import { Page, Section } from "./parts";
 import { useLoad } from "./useLoad";
 
-export function Settings() {
+export function Settings({ me }: { me: Me }) {
   const { mode, setMode } = useColorScheme();
   const { data } = useLoad<RunList>("runs");
   return (
@@ -27,6 +28,17 @@ export function Settings() {
           Kept in this browser. PDF reports are always light, for print.
         </Typography>
       </Section>
+      {me.signIn && (
+        <Section title="Account">
+          <Typography sx={{ mb: 1.5 }}>
+            Signed in as {me.user}
+            {me.approver ? `, who approves as ${me.approver}` : ", who can read reports"}
+          </Typography>
+          <Button variant="outlined" onClick={() => void signOut()}>
+            Sign out
+          </Button>
+        </Section>
+      )}
       <Section title="About">
         {data && (
           <Typography>

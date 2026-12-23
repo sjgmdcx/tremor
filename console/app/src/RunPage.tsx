@@ -86,7 +86,7 @@ function Detail({ run: { summary, story, report, sha256 } }: { run: RunDetail })
               ["Fault", `${summary.faultType}, ${seconds(report.experiment.duration)} planned`],
               ["Pods or nodes before", <Seen key="before" seen={report.before} />],
               ["After", <Seen key="after" seen={report.after} />],
-              ["Approved by", summary.approvedBy ?? "not recorded"],
+              ["Approved by", approval(summary.approvedBy, report)],
               ["Started by", summary.startedBy ?? "not recorded"],
               ["Cluster context", summary.context ?? "not recorded"],
               ["Cluster UID", report.clusterUid ?? "not recorded"],
@@ -107,6 +107,15 @@ function Detail({ run: { summary, story, report, sha256 } }: { run: RunDetail })
       </Section>
     </>
   );
+}
+
+function approval(name: string | null, report: Report): string {
+  if (!name) return "not recorded";
+  const signed = report.approvalSignatures ?? [];
+  if (signed.length === 0) return `${name} (a name only, not authenticated)`;
+  return signed
+    .map((s) => `${s.approver} (${s.method === "ssh" ? "signed with SSH key" : "signed in to the console, key"} ${s.keyFingerprint})`)
+    .join("; ");
 }
 
 function limit(report: Report): string {

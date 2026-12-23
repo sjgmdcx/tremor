@@ -84,7 +84,7 @@ _VERBS = {
 def describe_approval(result: RunResult) -> str:
     if not result.approval_signatures:
         return f"{result.approved_by} (a name only, not authenticated)"
-    how = {"ssh": "SSH key", "console": "signed in to the console, whose key is"}
+    how = {"ssh": "signed with SSH key", "console": "signed in to the console, key"}
     return "; ".join(
         f"{s.approver} ({how[s.method]} {s.key_fingerprint})" for s in result.approval_signatures
     )

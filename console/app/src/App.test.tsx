@@ -80,6 +80,7 @@ it("shows a run as text, with its evidence and downloads", async () => {
   expect(screen.getByText("kubectl -n shop rollout undo deploy/web")).toBeTruthy();
   expect(screen.getByRole("img", { name: /web: 3 checks, 2 failed/ })).toBeTruthy();
   expect(screen.getByText("1b2c3d4e-uid")).toBeTruthy();
+  expect(screen.getByText(/alice \(a name only, not authenticated\)/)).toBeTruthy();
   const pdf = screen.getByRole("link", { name: /PDF/ });
   expect(pdf.getAttribute("href")).toBe(`./api/v1/runs/${id}/report.pdf`);
 });

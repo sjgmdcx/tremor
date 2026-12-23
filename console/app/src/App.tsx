@@ -5,13 +5,17 @@ import CssBaseline from "@mui/material/CssBaseline";
 import { ThemeProvider } from "@mui/material/styles";
 import SvgIcon from "@mui/material/SvgIcon";
 import { useEffect, useMemo } from "react";
+import type { Me } from "./api";
+import { Approvals } from "./Approvals";
 import { Findings } from "./Findings";
 import icon from "./icon.svg";
-import { type Route, useRoute } from "./routes";
+import { NO_FILTERS, type Route, useRoute } from "./routes";
 import { RunPage } from "./RunPage";
 import { Runs } from "./Runs";
 import { Settings } from "./Settings";
+import { SignIn } from "./SignIn";
 import { theme } from "./theme";
+import { useMe } from "./useMe";
 
 /** The page's styles carry the nonce, or the security policy would drop them. */
 export function App({ nonce }: { nonce: string }) {
@@ -27,6 +31,13 @@ export function App({ nonce }: { nonce: string }) {
 }
 
 function Shell() {
+  const session = useMe();
+  if (session.state === "loading") return null;
+  if (session.state === "signed-out") return <SignIn />;
+  return <Pages me={session.me} />;
+}
+
+function Pages({ me }: { me: Me }) {
   const route = useRoute();
   const place = route.page === "run" ? route.id : route.page;
   // A new page starts at the top.
@@ -36,17 +47,18 @@ function Shell() {
   }, [place]);
   return (
     <Box sx={{ display: "flex", flexDirection: { xs: "column-reverse", md: "row" }, minHeight: "100vh" }}>
-      <Nav page={route.page} />
-      <Current route={route} />
+      <Nav page={route.page} me={me} />
+      <Current route={route} me={me} />
     </Box>
   );
 }
 
-function Current({ route }: { route: Route }) {
+function Current({ route, me }: { route: Route; me: Me }) {
   if (route.page === "run") return <RunPage id={route.id} key={route.id} />;
   if (route.page === "findings") return <Findings />;
-  if (route.page === "settings") return <Settings />;
-  return <Runs filters={route.filters} />;
+  if (route.page === "settings") return <Settings me={me} />;
+  if (route.page === "approvals" && me.approvals) return <Approvals me={me} />;
+  return <Runs filters={route.page === "runs" ? route.filters : NO_FILTERS} />;
 }
 
 const LINKS = [
@@ -63,6 +75,12 @@ const LINKS = [
     icon: "M12 3 1.5 21h21zm0 4.2L19 19H5zM11 11h2v4h-2zm0 5h2v2h-2z",
   },
   {
+    href: "#/approvals",
+    label: "Approvals",
+    pages: ["approvals"],
+    icon: "M12 1 3 5v6c0 5.550 3.840 10.740 9 12 5.160-1.260 9-6.450 9-12V5zm-2 16-4-4 1.410-1.410L10 14.170l6.590-6.590L18 9z",
+  },
+  {
     href: "#/settings",
     label: "Settings",
     pages: ["settings"],
@@ -70,7 +88,8 @@ const LINKS = [
   },
 ];
 
-function Nav({ page }: { page: Route["page"] }) {
+function Nav({ page, me }: { page: Route["page"]; me: Me }) {
+  const links = LINKS.filter((link) => me.approvals || link.label !== "Approvals");
   return (
     <Box
       component="nav"
@@ -100,7 +119,7 @@ function Nav({ page }: { page: Route["page"] }) {
         alt="Tremor"
         sx={{ display: { xs: "none", md: "block" }, width: 36, mx: "auto", mb: 1.5 }}
       />
-      {LINKS.map((link) => {
+      {links.map((link) => {
         const here = link.pages.includes(page);
         return (
           <Box

@@ -4,6 +4,7 @@ export type Route =
   | { page: "runs"; filters: Filters }
   | { page: "run"; id: string }
   | { page: "findings" }
+  | { page: "approvals" }
   | { page: "settings" };
 
 export interface Filters {
@@ -12,7 +13,7 @@ export interface Filters {
   view: "runs" | "experiments";
 }
 
-const NO_FILTERS: Filters = { text: "", outcome: "", view: "runs" };
+export const NO_FILTERS: Filters = { text: "", outcome: "", view: "runs" };
 
 function decode(part: string): string {
   try {
@@ -28,6 +29,7 @@ export function parseRoute(hash: string): Route {
   const parts = path.split("/").filter(Boolean).map(decode);
   if (parts[0] === "runs" && parts.length === 3) return { page: "run", id: `${parts[1]}/${parts[2]}` };
   if (parts[0] === "findings") return { page: "findings" };
+  if (parts[0] === "approvals") return { page: "approvals" };
   if (parts[0] === "settings") return { page: "settings" };
   const asked = new URLSearchParams(query);
   return {
