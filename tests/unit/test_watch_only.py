@@ -56,7 +56,7 @@ def watch(watch_yaml: str) -> Experiment:
 
 def test_an_external_fault_names_the_tool_and_what_it_will_do(watch: Experiment) -> None:
     assert watch.fault.type == "external"
-    assert watch.fault.summary() == "Gremlin: blackhole to the cache"  # type: ignore[union-attr]
+    assert watch.fault.summary() == "Gremlin: blackhole to the cache"
 
 
 @pytest.mark.parametrize("missing", ["tool", "description"])

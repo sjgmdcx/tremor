@@ -77,6 +77,8 @@ def _nodes(experiment: dict[str, Any]) -> list[str]:
 
 def limit(experiment: dict[str, Any]) -> str:
     """The most the experiment may touch."""
+    if experiment["fault"]["type"] == "external":
+        return f"set in {experiment['fault']['tool']}, not enforced by Tremor"
     nodes = _nodes(experiment)
     if nodes:
         return f"node{'' if len(nodes) == 1 else 's'} {', '.join(nodes)}"
@@ -119,6 +121,12 @@ def _head(experiment: dict[str, Any]) -> str:
         return f"Restarts every pod of {_workload(fault)} {space}"
     if kind == "control-plane-stop":
         return f"Stops {fault['component']}"
+    if kind == "external":
+        aim = f"pods matching {radius['labelSelector']} {space}"
+        return (
+            f"Watches while {fault['tool']} injects: {fault['description'].rstrip('.')}, "
+            f"aimed at {aim}"
+        )
     does = effect(experiment)
     if does is None:
         return f"{kind} on {nodes or pods}"
@@ -128,7 +136,8 @@ def _head(experiment: dict[str, Any]) -> str:
 def plan(experiment: dict[str, Any]) -> dict[str, Any]:
     """What the experiment does when it runs, written from its fields."""
     steady = experiment.get("steadyState") or {}
-    lines = [f"Holds the fault for {experiment.get('duration')}s"]
+    watches = experiment["fault"]["type"] == "external"
+    lines = [f"{'Watches' if watches else 'Holds the fault'} for {experiment.get('duration')}s"]
     if steady.get("intervalSeconds"):
         lines[0] += f", checking probes every {steady['intervalSeconds']}s"
     lines[0] += "."
@@ -137,12 +146,13 @@ def plan(experiment: dict[str, Any]) -> dict[str, Any]:
         lines.append(f"Also touches up to {peers}.")
     for condition in experiment.get("abortConditions") or []:
         failures = condition.get("consecutiveFailures", 1)
+        verb = "Refutes" if watches else "Aborts"
         lines.append(
-            f"Aborts if {condition['probe']} fails {plural(failures, 'check')}"
+            f"{verb} if {condition['probe']} fails {plural(failures, 'check')}"
             + (" in a row." if failures > 1 else ".")
         )
     timeout = (experiment.get("restore") or {}).get("timeoutSeconds")
-    if timeout:
+    if timeout and not watches:
         lines.append(f"Waits up to {timeout}s for the blast radius to be restored.")
     repeats = schedule(experiment)
     if repeats:

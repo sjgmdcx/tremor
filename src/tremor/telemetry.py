@@ -14,11 +14,11 @@ from typing import TYPE_CHECKING, Any
 from tremor.events import TargetEvents
 from tremor.kube import in_pod, pod_namespace
 from tremor.otlp import RunTrace
+from tremor.schema import Experiment, is_external_fault
 from tremor.toolconfig import OtlpSettings, ToolConfig
 
 if TYPE_CHECKING:
     from tremor.runner import ProbeResult, RunObserver, RunResult
-    from tremor.schema import Experiment
 
 #: How long a finished run waits, in all, for its last Events and exports.
 FLUSH_SECONDS = 5.0
@@ -49,7 +49,8 @@ class RunTelemetry:
         self.problems: list[str] = []
         self._events: TargetEvents | None = None
         self._trace: RunTrace | None = None
-        if config.telemetry.events and not dry_run:
+        # A watch injects nothing, so it has no targets to write Events on.
+        if config.telemetry.events and not dry_run and not is_external_fault(experiment):
             try:
                 self._events = TargetEvents(*event_apis(), experiment, run_id)
             except Exception as exc:

@@ -97,6 +97,7 @@ from tremor.readback import (
 from tremor.report import write_report
 from tremor.resources import LEGACY_API_VERSION, api_version
 from tremor.runner import (
+    EXTERNAL_ENGINE,
     ProbeResult,
     RunObserver,
     RunResult,
@@ -111,11 +112,13 @@ from tremor.schema import (
     ControlPlaneStopFault,
     Experiment,
     ExperimentLoadError,
+    ExternalFault,
     InPodFault,
     PodStressFault,
     RolloutRestartFault,
     ScaleDownFault,
     is_control_plane_fault,
+    is_external_fault,
     is_in_pod_fault,
     is_node_fault,
     is_workload_fault,
@@ -428,6 +431,11 @@ def _is_resource_file(path: str) -> bool:
 
 def _target_text(exp: Experiment) -> str:
     br = exp.blast_radius
+    if isinstance(exp.fault, ExternalFault):
+        return (
+            f"watch only, while {exp.fault.tool} injects: {exp.fault.description} (aimed at pods "
+            f"matching {br.label_selector!r} in namespace {br.namespace!r})"
+        )
     if isinstance(exp.fault, ControlPlaneStopFault):
         return (
             f"{exp.fault.type} of {exp.fault.component} on "
@@ -820,6 +828,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
     exp = _load(args.file)
     if exp is None:
         return EXIT_USAGE
+    if isinstance(exp.fault, ExternalFault):
+        print(
+            f"refused: {exp.fault.tool} injects this fault, not Tremor, so there is nothing to "
+            f"run. Watch it with: tremor observe {args.file}",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
     tool_config = _tool_config_or_none()
     if tool_config is None:
         return EXIT_USAGE
@@ -874,7 +889,7 @@ def _record_refusal(
     result = refused_run(
         exp,
         refusal.message,
-        engine=args.engine,
+        engine=EXTERNAL_ENGINE if is_external_fault(exp) else args.engine,
         context=args.context,
         expect=args.expect,
         started_by=_started_by(args),
@@ -919,6 +934,9 @@ def execute_run(
 ) -> tuple[int, dict[str, object] | None]:
     """Run an experiment already loaded and approved; return the exit code and summary.
 
+    An external fault is only watched: no engine and no fault ledger, but the same change
+    windows, cluster pin and kill switch as any other run.
+
     The summary is None when the run was refused before it started, except by a change
     window: that refusal is written to a report, and its summary has status ``refused``.
 
@@ -948,6 +966,7 @@ def execute_run(
     context: str | None = args.context
     node_config: ToolConfig | None = None
     control_plane = is_control_plane_fault(exp)
+    watches = is_external_fault(exp)
     cluster = ClusterIdentity(context, read_cluster_uid)
     if not _pin_preflight(args, tool_config, cluster):
         return EXIT_USAGE, None
@@ -971,9 +990,10 @@ def execute_run(
         kill_switch = _switch_preflight(context, args.ledger_namespace, tool_config)
         if kill_switch is None:
             return EXIT_USAGE, None
-        ledger = _ledger_preflight(context, args.ledger_namespace, tool_config)
-        if ledger is None:
-            return EXIT_USAGE, None
+        if not watches:
+            ledger = _ledger_preflight(context, args.ledger_namespace, tool_config)
+            if ledger is None:
+                return EXIT_USAGE, None
     cluster_uid = _cluster_uid_or_none(cluster)
     if not args.yes and not args.dry_run:
         if not sys.stdin.isatty():
@@ -982,8 +1002,11 @@ def execute_run(
         if not _confirm(exp, context, args.engine, cluster_uid):
             print("cancelled", file=sys.stderr)
             return EXIT_USAGE, None
+    engine: Engine | None = None
     try:
-        if node_config is not None and control_plane:
+        if watches:
+            pass
+        elif node_config is not None and control_plane:
             engine = build_control_plane_engine(context, exp, node_config)
         elif node_config is not None:
             engine = build_node_engine(context, exp, node_config)
@@ -1035,6 +1058,7 @@ def execute_run(
         result = run_experiment(
             exp,
             engine,
+            observe=watches,
             prober=build_prober(),
             dry_run=args.dry_run,
             context=context,
@@ -1179,6 +1203,16 @@ def build_plan(
                 }
             }
             if isinstance(exp.fault, InPodFault)
+            else {}
+        ),
+        **(
+            {
+                "external": {
+                    "summary": exp.fault.summary(),
+                    **exp.fault.model_dump(by_alias=True, exclude={"type"}),
+                }
+            }
+            if isinstance(exp.fault, ExternalFault)
             else {}
         ),
         "durationSeconds": exp.duration_seconds,
