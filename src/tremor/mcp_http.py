@@ -85,11 +85,13 @@ def is_loopback(host: str) -> bool:
 
 def check_settings(settings: HTTPSettings) -> None:
     """Refuse settings that would expose the server without its guard rails."""
-    if not settings.token:
+    # A Secret made from a file keeps the file's last newline, which no client can send.
+    token = (settings.token or "").strip()
+    if not token:
         raise HTTPConfigError(
             f"set {TOKEN_ENV} to a bearer token; there is no unauthenticated mode"
         )
-    if len(settings.token) < MIN_TOKEN_LENGTH:
+    if len(token) < MIN_TOKEN_LENGTH:
         raise HTTPConfigError(
             f"{TOKEN_ENV} must be at least {MIN_TOKEN_LENGTH} characters, "
             "for example from `python -c 'import secrets; print(secrets.token_urlsafe(32))'`"
@@ -235,7 +237,7 @@ def make_http_server(mcp: MCPServer, settings: HTTPSettings) -> ThreadingHTTPSer
     check_settings(settings)
     if not mcp.read_only:
         raise HTTPConfigError("the HTTP transport serves a read-only server only")
-    token = settings.token or ""
+    token = (settings.token or "").strip()
     hosts = {settings.host.lower(), *(h.lower() for h in settings.allowed_hosts)}
     if is_loopback(settings.host):
         hosts.update(_LOOPBACK_NAMES)
