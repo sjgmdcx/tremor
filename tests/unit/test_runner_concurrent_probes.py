@@ -102,18 +102,29 @@ def test_the_probes_of_a_round_overlap(valid_yaml: str) -> None:
     assert all(r.ok for r in result.probe_results)
 
 
-def test_results_keep_the_order_of_the_file(valid_yaml: str) -> None:
+def test_results_are_told_as_they_arrive_and_recorded_in_the_order_of_the_file(
+    valid_yaml: str,
+) -> None:
+    """The verdict endpoint must show a refutation without waiting for a slower probe."""
+    told = threading.Event()
+
     def slow() -> ProbeOutcome:
-        time.sleep(0.1)
-        return FAIL
+        assert told.wait(5), "the quick probe's result was held back"
+        return PASS
 
     seen: list[str] = []
-    prober = ScriptedProber(FakeEngine(), {"slow": slow})
-    result = _run(
-        _experiment(valid_yaml, ["slow", "quick"]), prober, on_result=lambda r: seen.append(r.name)
-    )
+
+    def tell(result: ProbeResult) -> None:
+        if result.phase == "during":
+            seen.append(result.name)
+            if result.name == "quick":
+                told.set()
+
+    prober = ScriptedProber(FakeEngine(), {"slow": slow, "quick": lambda: FAIL})
+    result = _run(_experiment(valid_yaml, ["slow", "quick"]), prober, on_result=tell)
+    assert seen == ["quick", "slow"]
     assert [r.name for r in result.probe_results] == ["slow", "quick"] * 3
-    assert seen == ["slow", "quick"] * 3
+    assert all(r.ok for r in result.probe_results if r.name == "slow")
 
 
 def test_a_tripped_abort_does_not_wait_for_a_stuck_probe(
