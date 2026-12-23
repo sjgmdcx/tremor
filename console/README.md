@@ -1,4 +1,8 @@
-# Tremor console prototype
+# Tremor console
+
+The console's pages are in `app/`, described in [docs/console.md](../docs/console.md). `prototype/` is the design it grew from, and also shows parts that are not built yet.
+
+## The prototype
 
 A clickable prototype of the Tremor web console. It is a design and review aid, not the console itself. Everything is simulated in the browser: the cluster, the agent, the runs, the pull requests, the boards and the SRE tools. It talks to nothing and sends nothing anywhere.
 

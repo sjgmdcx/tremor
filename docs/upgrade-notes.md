@@ -2,6 +2,13 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## Console
+
+**New**
+
+- `tremor console` serves stored runs, findings and PDF reports, read-only, on localhost. The chart's `console.enabled: true` runs it as a pod, reached with `kubectl port-forward`. It is off by default. See [The console](console.md).
+- The image build now needs `make console` before `melange build`. The image workflow does this. If your fork builds the image another way, add the step: the build stops without it.
+
 ## Telemetry
 
 **New**

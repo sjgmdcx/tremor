@@ -45,6 +45,8 @@ jobs:
       - run: node --check console/prototype/app.js
       - run: node --check console/prototype/sim.js
       - run: node console/tests/sim.test.js
+      - run: make console-check
+      - run: make console
 
   kind:
     # ubuntu-24.04 runners use cgroup v2. Kubernetes 1.35+ refuses cgroup v1 by default.

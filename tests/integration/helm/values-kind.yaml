@@ -19,6 +19,9 @@ config:
     telemetry:
       metrics: {}
 
+console:
+  enabled: true
+
 faults:
   podDelete:
     namespaces: [tremor-demo]

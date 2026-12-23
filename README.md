@@ -59,13 +59,14 @@ Whether this gap matters to enough teams is an open question we are testing, not
 - **Control:** [plan, approve and run](#staged-commands-and-approval) as separate steps, lifecycle states, [change windows and freeze dates](#change-windows), and one [tool config](#tool-config) for an organisation's settings.
 - **In the cluster:** a [runner](#in-cluster-runner) that starts a Job for each approved `Experiment` resource, a [distroless image](#runner-image) and a Helm chart with separate permissions for each fault type and [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces) that limit where they apply. Experiments can [recur on a schedule](docs/runner.md#schedules).
 - **Results:** [findings](#findings), a signed [webhook](#webhook-sink), [incident.io, PagerDuty and Komodor](#platform-sinks), [GitHub and Jira issues](#trackers), and [draft pull requests](#remediation-proposals-and-draft-prs) that propose a fix for a person to review.
+- **Console:** a read-only [web page](docs/console.md) of stored runs and findings, with a PDF report of each run, on your machine or as an optional pod.
 - **Agents and other tools:** an [MCP server](#mcp-server-read-tools), [GitHub-hosted runs](#github-hosted-runs), observe mode, and an [AWS FIS](#aws-fis-integration) trigger.
 
 ### Where it is going
 
 - Adapters that let Tremor start faults in more tools, such as Gremlin, LitmusChaos and Azure Chaos Studio. Each tool supports different faults, so an adapter rejects a file it cannot run rather than approximating it. A tool that must be installed in the cluster has to be installed by you.
 - More fault types, such as pod stress.
-- A web console. Only a [simulated prototype](console/README.md) exists so far.
+- Approving, starting and stopping runs from the [console](docs/console.md), with sign-in. A [simulated prototype](console/README.md) shows the idea.
 - A library of ready-made experiments, and a GitHub Actions workflow that runs them on kind for every pull request.
 
 ## Related repositories
@@ -1024,7 +1025,8 @@ Opt-in suites run Tremor against EKS, GKE, AKS and OpenShift clusters, a real EC
 - Pod deletion cannot be halted once issued. Restore waits for the owning controller to replace pods; Tremor does not recreate them, so a bare pod with no controller is never restored.
 - Prometheus probes use instant queries that must return one series or a scalar.
 - Probes run in sequence, so a slow probe delays the others in the same round.
-- One cluster per run, no web console yet, no custom fault agents, and no network faults.
+- The [console](docs/console.md) only reads, and has no sign-in: reach it on localhost or with `kubectl port-forward`.
+- One cluster per run, and no custom fault agents.
 - Node faults: cordon, drain, chaosd host stress and containerd outages are tested against a kind cluster. VM stop (AWS only) and CRI-O outages are tested against fakes. See [Node faults](#node-faults).
 - Control-plane faults run on kind only, and only stop the scheduler or controller manager. See [Control-plane faults](#control-plane-faults).
 - GitHub-hosted runs are tested against a fake GitHub API only. See [GitHub-hosted runs](#github-hosted-runs).

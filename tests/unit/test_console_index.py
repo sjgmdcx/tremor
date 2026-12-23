@@ -1,0 +1,159 @@
+"""The console's index of runs, and the findings it derives from them."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from tremor.console.index import RunIndex
+from tremor.console.sources import DirectorySource, SourceError
+from tremor.runner import RunStatus, Verdict
+
+from .console_records import result, store
+
+
+class Clock:
+    now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _index(root: Path, clock: Clock | None = None, **kw: int) -> RunIndex:
+    return RunIndex(DirectorySource(root), clock=clock or Clock(), **kw)
+
+
+def test_runs_are_newest_first_with_what_the_list_shows(tmp_path: Path) -> None:
+    store(tmp_path, result(minutes=0))
+    newest = store(tmp_path, result("checkout", minutes=5, refuted=True))
+    runs = _index(tmp_path).snapshot().runs
+    assert [r["experiment"] for r in runs] == ["checkout", "demo"]
+    first = runs[0]
+    assert first["id"] == newest
+    assert first["verdict"] == "refuted"
+    assert first["status"] == "aborted"
+    assert first["faultType"] == "pod-delete"
+    assert first["namespace"] == "shop"
+    assert first["approvedBy"] == "alice"
+    assert first["restoreOk"] is True
+    assert first["restoreSeconds"] == 8.5
+    assert first["symptoms"] == ["probe_http_status", "abort_tripped"]
+
+
+@pytest.mark.parametrize(
+    ("changes", "outcome"),
+    [
+        ({}, "held"),
+        ({"refuted": True}, "refuted"),
+        ({"refuted": True, "expect": "aborted"}, "expected"),
+        # A halt also aborts, but no abort condition tripped, so nothing was shown.
+        (
+            {
+                "refuted": True,
+                "expect": "aborted",
+                "verdict": Verdict.INCONCLUSIVE,
+                "symptoms": [],
+            },
+            "inconclusive",
+        ),
+        ({"dry_run": True, "verdict": Verdict.INCONCLUSIVE}, "dry-run"),
+        ({"status": RunStatus.IN_PROGRESS, "verdict": Verdict.INCONCLUSIVE}, "in-progress"),
+        ({"status": RunStatus.REFUSED, "verdict": Verdict.INCONCLUSIVE}, "refused"),
+    ],
+)
+def test_the_outcome_a_person_reads(
+    tmp_path: Path, changes: dict[str, object], outcome: str
+) -> None:
+    store(tmp_path, result(**changes))  # type: ignore[arg-type]
+    assert _index(tmp_path).snapshot().runs[0]["outcome"] == outcome
+
+
+def test_findings_point_at_a_run_the_console_can_open(tmp_path: Path) -> None:
+    store(tmp_path, result(refuted=True, minutes=0))
+    latest = store(tmp_path, result(refuted=True, minutes=5))
+    findings = _index(tmp_path).snapshot().findings
+    kinds = {f["kind"]: f for f in findings}
+    assert set(kinds) == {"refuted", "repeated_refutation", "abort_tripped"}
+    assert kinds["refuted"]["occurrences"] == 2
+    assert kinds["refuted"]["latestReport"] == latest
+
+
+def test_records_it_cannot_read_are_named_not_hidden(tmp_path: Path) -> None:
+    good = store(tmp_path, result())
+    for number, body in enumerate(
+        ["not json", "[]", json.dumps({"schemaVersion": 99}), json.dumps({"schemaVersion": 1})]
+    ):
+        out = tmp_path / "odd" / f"20261221T10000{number}.000000Z"
+        out.mkdir(parents=True)
+        (out / "report.json").write_text(body)
+    snapshot = _index(tmp_path).snapshot()
+    assert [r["id"] for r in snapshot.runs] == [good]
+    assert len(snapshot.skipped) == 4
+    reasons = {s["reason"] for s in snapshot.skipped}
+    assert "schemaVersion 99 is not one this console knows" in reasons
+
+
+def test_new_reports_appear_after_the_refresh_interval(tmp_path: Path) -> None:
+    clock = Clock()
+    store(tmp_path, result())
+    index = _index(tmp_path, clock)
+    assert len(index.snapshot().runs) == 1
+    store(tmp_path, result(minutes=1))
+    assert len(index.snapshot().runs) == 1
+    clock.now += 11
+    assert len(index.snapshot().runs) == 2
+
+
+def test_a_report_is_read_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = Clock()
+    store(tmp_path, result())
+    source = DirectorySource(tmp_path)
+    reads: list[str] = []
+    read = source.read
+
+    def counted(run: str, name: str) -> bytes:
+        reads.append(run)
+        return read(run, name)
+
+    monkeypatch.setattr(source, "read", counted)
+    index = RunIndex(source, clock=clock)
+    for _ in range(3):
+        index.snapshot()
+        clock.now += 60
+    assert len(reads) == 1
+
+
+def test_only_the_newest_runs_are_indexed(tmp_path: Path) -> None:
+    for minutes in range(4):
+        store(tmp_path, result(minutes=minutes))
+    snapshot = _index(tmp_path, max_runs=3).snapshot()
+    assert len(snapshot.runs) == 3
+    assert snapshot.not_shown == 1
+    assert snapshot.runs[-1]["startedAt"] == "2026-12-21T10:01:00Z"
+
+
+def test_a_store_that_fails_later_keeps_the_last_runs_and_says_so(tmp_path: Path) -> None:
+    clock = Clock()
+    root = tmp_path / "reports"
+    store(root, result())
+    index = _index(root, clock)
+    index.snapshot()
+    root.rename(tmp_path / "gone")
+    clock.now += 60
+    snapshot = index.snapshot()
+    assert len(snapshot.runs) == 1
+    assert snapshot.error is not None
+    assert "does not exist" in snapshot.error
+
+
+def test_a_run_that_is_not_indexed_cannot_be_read(tmp_path: Path) -> None:
+    root = tmp_path / "reports"
+    run = store(root, result())
+    (tmp_path / "report.json").write_text("{}")
+    index = _index(root)
+    assert index.read(run, "report.json").startswith(b"{")
+    for other in ("../reports", "demo/..", "", f"{run}/.."):
+        with pytest.raises(SourceError):
+            index.read(other, "report.json")
