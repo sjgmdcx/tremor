@@ -16,6 +16,12 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 - `list_findings` no longer returns the kubeconfig `context` of a finding, as the documentation already said.
 - When all 64 HTTP sessions are open, a new client replaces a session that has been unused for a minute or more, instead of getting a 503. The replaced client gets a 404 and has to initialise again.
 
+## Starter experiments
+
+**New**
+
+- `tremor init` writes starter experiments for a web, worker or stateful workload into `experiments/`. It changes nothing that is there. See [Starter experiments](starters.md).
+
 ## Targeting
 
 **Do this before you upgrade a cluster**

@@ -27,6 +27,7 @@ from tremor import (
     resources_cli,
     run_resource,
     runner_loop,
+    starters,
 )
 from tremor.approval import (
     Approval,
@@ -1944,6 +1945,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     approve.set_defaults(func=_cmd_approve)
 
+    starters.add_parser(sub)
     resources_cli.add_parsers(sub)
     run_resource.add_parser(sub)
     runner_loop.add_parser(sub)

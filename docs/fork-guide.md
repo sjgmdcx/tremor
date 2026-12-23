@@ -131,6 +131,10 @@ chmod go-w config/tremor.yaml
 
 Tremor refuses a config file that other users can write to, because anyone who can edit it can widen the allowlist.
 
+### Writing the first experiments
+
+`tremor init` writes starter experiments for a workload into `experiments/`, in the fork's API group. See [Starter experiments](starters.md), which also shows how to deliver them with Flux or Argo CD.
+
 ### Checking the config in the fork's CI
 
 Add a workflow such as `.github/workflows/fork-config.yml` with this step after installing uv:
