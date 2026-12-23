@@ -45,6 +45,11 @@ class Term:
         return {"key": self.key, "operator": self.operator, **values}
 
 
+def matches_labels(wanted: Mapping[str, str], labels: Mapping[str, str]) -> bool:
+    """Whether a Service with the selector ``wanted`` picks a pod with ``labels``."""
+    return all(labels.get(key) == value for key, value in wanted.items())
+
+
 def selector_terms(selector: Any) -> tuple[Term, ...]:
     """The conditions of a ``LabelSelector`` read from the API. None means every object."""
     labels = getattr(selector, "match_labels", None) or {}

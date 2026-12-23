@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+from tremor.engines.api_server import api_server_targets, check_not_undo_pods, check_webhooks
 from tremor.engines.base import (
     EngineError,
     Injection,
@@ -220,12 +221,17 @@ class ChaosMeshEngine:
         *,
         apps_v1: Any = None,
         policy_v1: Any = None,
+        discovery_v1: Any = None,
+        admission_v1: Any = None,
         request_timeout: float = DEFAULT_REQUEST_TIMEOUT,
         ready_timeout: float = DEFAULT_READY_TIMEOUT,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        self._api = core_v1
         self._custom = custom_objects
+        self._discovery = discovery_v1
+        self._admission = admission_v1
         self._timeout = request_timeout
         self._ready_timeout = ready_timeout
         self._sleep = sleep
@@ -265,6 +271,8 @@ class ChaosMeshEngine:
             custom_objects=client.CustomObjectsApi(),
             apps_v1=client.AppsV1Api(),
             policy_v1=client.PolicyV1Api(),
+            discovery_v1=client.DiscoveryV1Api(),
+            admission_v1=client.AdmissionregistrationV1Api(),
         )
 
     # --- observation stays native -------------------------------------------------
@@ -289,6 +297,10 @@ class ChaosMeshEngine:
             details["gracePeriodSeconds"] = experiment.fault.grace_period_seconds
         if peers:
             details["peers"] = peers
+        addresses = self._addresses(experiment, eligible)
+        peer = _peer(experiment)
+        if peer is not None and peer.api_server:
+            details["apiServer"] = addresses
         if dry_run:
             return Injection(
                 engine=self.name,
@@ -314,6 +326,7 @@ class ChaosMeshEngine:
             peers=_pods(br.namespace, self._peer_selection(experiment), len(peers))
             if peers
             else None,
+            addresses=addresses,
             container=container,
         )
         if self._run_id is not None:
@@ -396,6 +409,7 @@ class ChaosMeshEngine:
                 "the two selectors must not overlap"
             )
         # Chaos Mesh picks the targets, so every pod it could pick has to be safe.
+        check_not_undo_pods([*eligible, *pods])
         for pod in [*eligible, *pods]:
             if pod.spec.host_network:
                 raise EngineError(
@@ -403,6 +417,17 @@ class ChaosMeshEngine:
                     "would hit everything on its node"
                 )
         return names
+
+    def _addresses(self, experiment: Experiment, eligible: list[Any]) -> list[str]:
+        """The addresses at the other end of a network fault, if it names any."""
+        peer = _peer(experiment)
+        if peer is None:
+            return []
+        if not peer.api_server:
+            return list(peer.cidrs or [])
+        namespace = experiment.blast_radius.namespace
+        check_webhooks(self._api, self._admission, namespace, eligible, timeout=self._timeout)
+        return api_server_targets(self._api, self._discovery, eligible, timeout=self._timeout)
 
     @staticmethod
     def _object_name(experiment: Experiment) -> str:
@@ -416,6 +441,7 @@ class ChaosMeshEngine:
         *,
         targets: dict[str, Any],
         peers: dict[str, Any] | None,
+        addresses: list[str],
         container: str | None,
     ) -> dict[str, Any]:
         spec = dict(targets)
@@ -438,8 +464,8 @@ class ChaosMeshEngine:
             spec["duration"] = f"{backstop}s"
             if peers is not None:
                 spec["target"] = peers
-            elif fault.peer is not None:
-                spec["externalTargets"] = fault.peer.cidrs
+            elif addresses:
+                spec["externalTargets"] = addresses
         return {
             "apiVersion": f"{GROUP}/{VERSION}",
             "kind": chaos.kind,
@@ -564,9 +590,12 @@ class ChaosMeshEngine:
             try:
                 self._delete(chaos, namespace, name)
                 if not self._wait_gone(chaos, namespace, name):
-                    problems.append(
-                        f"{chaos.kind} {name!r} still present after {self._ready_timeout:.0f}s"
-                    )
+                    waited = f"{self._ready_timeout:.0f}s"
+                    problem = f"{chaos.kind} {name!r} still present after {waited}"
+                    if chaos == NETWORK_CHAOS:
+                        # The fault lives in the pod's own network, which goes with the pod.
+                        problem += "; deleting the affected pods also ends it"
+                    problems.append(problem)
             except EngineError as exc:
                 problems.append(str(exc))
         result = self._native.restore(

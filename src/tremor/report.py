@@ -196,6 +196,8 @@ def render_markdown(result: RunResult) -> str:
         lines.append(f"{verb}: {_code_list(result.injection.targets)}.")
         if peers := result.injection.details.get("peers"):
             lines += ["", f"Peer pods, also touched: {_code_list(peers)}."]
+        if addresses := result.injection.details.get("apiServer"):
+            lines += ["", f"API server addresses the fault covers: {_code_list(addresses)}."]
     if result.halt_note:
         lines += ["", f"Halt: {result.halt_note}."]
 

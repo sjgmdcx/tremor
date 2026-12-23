@@ -49,8 +49,9 @@ def _inject(
     discovery: FakeDiscoveryApi | None = None,
     admission: FakeAdmissionApi | None = None,
     dry_run: bool = False,
+    custom: FakeCustomObjectsApi | None = None,
 ) -> tuple[Injection, FakeCustomObjectsApi]:
-    custom = FakeCustomObjectsApi(core=core)
+    custom = custom or FakeCustomObjectsApi(core=core)
     clock = FakeClock()
     engine = ChaosMeshEngine(
         core,
@@ -66,9 +67,10 @@ def _inject(
 
 def _refused(exp: Experiment, core: ServicesCoreApi, match: str, **kw: Any) -> None:
     for dry_run in (True, False):
+        custom = FakeCustomObjectsApi(core=core)
         with pytest.raises(EngineError, match=match):
-            _, custom = _inject(exp, core, dry_run=dry_run, **kw)
-            assert custom.created == []
+            _inject(exp, core, dry_run=dry_run, custom=custom, **kw)
+        assert custom.created == []
 
 
 def _with_env(name: str, *env: tuple[str, str | None]) -> SimpleNamespace:
@@ -208,7 +210,8 @@ def test_a_webhook_that_could_block_the_clean_up_is_refused(
     """A controller that loses the API server often exits, and its webhook goes with it. With
     failurePolicy Fail the API server would then refuse the writes that end the fault."""
     hook = make_webhook(groups=groups, resources=resources, policy=policy)
-    admission = FakeAdmissionApi(**{kind: [hook]})
+    admission = FakeAdmissionApi()
+    getattr(admission, kind).append(hook)
     _refused(
         _exp(valid_yaml), _core(services=HOOK), "policy.example.com.*undo", admission=admission
     )
