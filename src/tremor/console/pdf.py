@@ -23,7 +23,7 @@ BOTTOM = PAGE_HEIGHT - 58
 MAX_FAILURES = 100
 
 TEXT, MUTED, RULE, PANEL = "#191c21", "#43474f", "#c4c9d2", "#f1f3f8"
-INK, FAIL, TICK = "#24527a", "#a3221b", "#46698a"
+INK, FAIL, TICK = "#2b303a", "#a3221b", "#46698a"
 OUTCOMES = {
     "held": ("Held", "#c9efd3", "#0e4d2b"),
     "expected": ("Aborted, as expected", "#c9efd3", "#0e4d2b"),

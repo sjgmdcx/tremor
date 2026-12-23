@@ -47,7 +47,7 @@ export function RunTable({ runs, skipped = [], label }: {
         {runs.slice(0, limit).map((run) => (
           <TableRow key={run.id} hover>
             <TableCell sx={{ whiteSpace: "nowrap" }}>
-              <Link href={runHref(run.id)} underline="none" sx={{ fontWeight: 600 }}>
+              <Link href={runHref(run.id)} sx={{ fontWeight: 600 }}>
                 <time dateTime={run.startedAt}>{when(run.startedAt)}</time>
               </Link>
               <Small>{ago(run.startedAt)}</Small>
