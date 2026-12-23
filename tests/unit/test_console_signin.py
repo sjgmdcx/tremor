@@ -14,11 +14,11 @@ from urllib.parse import urlencode
 import jwt
 import pytest
 from pydantic import ValidationError
-from tremor.console.signin import SignIn
 
 from tremor import cli
 from tremor.console.index import RunIndex
 from tremor.console.server import make_server
+from tremor.console.signin import SignIn
 from tremor.console.sources import DirectorySource
 from tremor.toolconfig import ToolConfig
 
