@@ -111,22 +111,6 @@ def test_an_unreadable_switch_stops_the_run(experiment: Experiment) -> None:
     assert "restore" in engine.calls
 
 
-def test_slow_probes_do_not_hide_the_switch(experiment: Experiment) -> None:
-    """Checked between probes too: the wait is one probe, not a whole slow round."""
-    clock = FakeClock()
-
-    @dataclass
-    class SlowProber(FakeProber):
-        def evaluate(self, probe):  # type: ignore[no-untyped-def]
-            clock.sleep(20)
-            return super().evaluate(probe)
-
-    # Two probes before injection take 40s, so the first check during is at 40s.
-    result, _ = _run(experiment, TimedSwitch(clock, on_at=41), prober=SlowProber())
-    assert result.status is RunStatus.ABORTED
-    assert [r.phase for r in result.probe_results].count("during") == 1
-
-
 def test_a_long_injection_can_be_stopped(experiment: Experiment) -> None:
     """An engine that waits while injecting, such as a drain, asks the runner as it goes."""
 

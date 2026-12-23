@@ -18,6 +18,7 @@ from pydantic import ValidationError
 from tremor import (
     __version__,
     github_runs_cli,
+    kubeprobes,
     mcp_http,
     mcp_server,
     remediation_cli,
@@ -112,6 +113,7 @@ from tremor.schema import (
     Experiment,
     ExperimentLoadError,
     InPodFault,
+    KubernetesProbe,
     PodStressFault,
     RolloutRestartFault,
     ScaleDownFault,
@@ -120,6 +122,7 @@ from tremor.schema import (
     is_node_fault,
     is_workload_fault,
     load_experiment,
+    uses_kubernetes_probes,
 )
 from tremor.signed_approval import Proof
 from tremor.sink import SINK_SECRET_ENV, SinkError, build_event, deliver, validate_sink_url
@@ -377,8 +380,27 @@ def _in_pod_preflight(exp: Experiment, engine: str) -> bool:
     return True
 
 
-def build_prober() -> ProbeEvaluator:
-    return Prober()
+def build_prober(exp: Experiment, context: str | None) -> ProbeEvaluator:
+    """A prober for one run. It reaches the cluster only for a kubernetes probe."""
+    radius = exp.blast_radius
+    return Prober(
+        kubernetes=kubeprobes.KubernetesReader(
+            namespace=radius.namespace,
+            label_selector=radius.label_selector,
+            connect=lambda: kubeprobes.connect(context),
+        )
+    )
+
+
+def _observed_cluster(args: argparse.Namespace, exp: Experiment) -> tuple[str | None, str | None]:
+    """The context and cluster UID to record for a run that only watches.
+
+    Both None unless a kubernetes probe makes Tremor contact a cluster at all.
+    """
+    if not uses_kubernetes_probes(exp):
+        return None, None
+    context = args.context or current_context()
+    return context, _cluster_uid_or_none(ClusterIdentity(context, read_cluster_uid))
 
 
 def _succeeded(result: RunResult, expect: str) -> bool:
@@ -1035,7 +1057,7 @@ def execute_run(
         result = run_experiment(
             exp,
             engine,
-            prober=build_prober(),
+            prober=build_prober(exp, args.context),
             dry_run=args.dry_run,
             context=context,
             cluster_uid=cluster_uid,
@@ -1182,7 +1204,18 @@ def build_plan(
             else {}
         ),
         "durationSeconds": exp.duration_seconds,
-        "probes": [{"name": p.name, "type": p.type, "url": p.url} for p in exp.steady_state.probes],
+        "probes": [
+            {
+                "name": p.name,
+                "type": p.type,
+                **(
+                    {"reads": p.summary(), "namespace": p.namespace or br.namespace}
+                    if isinstance(p, KubernetesProbe)
+                    else {"url": p.url}
+                ),
+            }
+            for p in exp.steady_state.probes
+        ],
         "probeHosts": hosts,
         "abortConditions": [
             {"probe": a.probe, "consecutiveFailures": a.consecutive_failures}
@@ -1213,9 +1246,14 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         print(json.dumps(plan))
         return EXIT_OK
     state = f"approved by {plan['approvedBy']}" if plan["approved"] else "not approved"
+    reads = "".join(
+        f"  reads:       {p.summary()}\n"
+        for p in exp.steady_state.probes
+        if isinstance(p, KubernetesProbe)
+    )
     print(
         f"{exp.metadata.name}: {_target_text(exp)} for {exp.duration_seconds}s\n"
-        f"  probe hosts: {', '.join(sorted(exp.steady_state.allowed_hosts)) or 'none'}\n"
+        f"  probe hosts: {', '.join(sorted(exp.steady_state.allowed_hosts)) or 'none'}\n{reads}"
         f"  file hash:   {plan['fileHash']}\n  status:      {state}\n"
         f"  lifecycle:   {plan['lifecycleState']}"
     )
@@ -1580,6 +1618,7 @@ def _cmd_observe(args: argparse.Namespace) -> int:
     exp = _load(args.file)
     if exp is None:
         return EXIT_USAGE
+    context, cluster_uid = _observed_cluster(args, exp)
     state = VerdictState(exp)
     server = None
     if args.verdict_port is not None:
@@ -1590,8 +1629,10 @@ def _cmd_observe(args: argparse.Namespace) -> int:
             result = run_experiment(
                 exp,
                 None,
-                prober=build_prober(),
+                prober=build_prober(exp, args.context),
                 observe=True,
+                context=context,
+                cluster_uid=cluster_uid,
                 started_by=args.started_by or os.environ.get("TREMOR_STARTED_BY") or None,
                 on_result=state.add,
                 sleep=_sleep,
@@ -1734,6 +1775,7 @@ def _cmd_fis(args: argparse.Namespace) -> int:
     if not isinstance(event, dict):
         print("event must be a JSON object", file=sys.stderr)
         return EXIT_USAGE
+    context, cluster_uid = _observed_cluster(args, exp)
     client = build_fis_client() if args.stop_on_refute else None
     try:
         with handle_sigterm():
@@ -1743,7 +1785,9 @@ def _cmd_fis(args: argparse.Namespace) -> int:
                 fis_experiment_id=args.fis_experiment_id,
                 client=client,
                 stop_on_refute=args.stop_on_refute,
-                prober=build_prober(),
+                prober=build_prober(exp, args.context),
+                context=context,
+                cluster_uid=cluster_uid,
                 sleep=_sleep,
                 clock=_clock,
             )
@@ -1924,6 +1968,11 @@ def _parser() -> argparse.ArgumentParser:
         "fis", help="handle an AWS FIS state-change event by observing the matching experiment"
     )
     fis.add_argument("file")
+    fis.add_argument(
+        "--context",
+        help="kubeconfig context for kubernetes probes. Default: the current one. Not used "
+        "without such a probe",
+    )
     fis.add_argument("--event", required=True, help="EventBridge event JSON file, or - for stdin")
     fis.add_argument("--fis-experiment-id", required=True, help="the FIS experiment id to match")
     fis.add_argument(
@@ -1938,6 +1987,11 @@ def _parser() -> argparse.ArgumentParser:
         "observe", help="watch probes while an external tool injects a fault; no abort"
     )
     observe.add_argument("file")
+    observe.add_argument(
+        "--context",
+        help="kubeconfig context for kubernetes probes. Default: the current one. Not used "
+        "without such a probe",
+    )
     observe.add_argument("--report-dir", default=DEFAULT_REPORT_DIR, help="default: %(default)s")
     observe.add_argument("--started-by", help="who or what started the run")
     observe.add_argument(

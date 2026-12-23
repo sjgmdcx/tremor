@@ -13,7 +13,7 @@ Tremor answers one question before a release: **does this service survive a give
 An experiment is a reviewable file in your repository, in the same spirit as infrastructure as code. It states:
 
 - a **hypothesis** in plain words, such as "losing one pod does not interrupt the service";
-- **steady-state probes**, HTTP checks and Prometheus queries that define "healthy";
+- **steady-state probes**, HTTP checks, Prometheus queries and Kubernetes status that define "healthy";
 - a bounded **fault** and its **blast radius**: the workload being judged, by namespace and label selector, with a hard cap on pods deleted, or on named nodes for node faults;
 - **abort conditions**: stop the moment a probe fails too many times in a row;
 - how long to hold the fault, and how long to wait for **restore**.
@@ -57,7 +57,7 @@ Whether this gap matters to enough teams is an open question we are testing, not
 
 ### What works today
 
-- **Running experiments:** the faults above, HTTP and Prometheus probes, abort, restore, and the [fault ledger](#fault-ledger-and-recovery) that lets `tremor recover` clean up after a killed run.
+- **Running experiments:** the faults above, [HTTP, Prometheus and Kubernetes probes](#probes), abort, restore, and the [fault ledger](#fault-ledger-and-recovery) that lets `tremor recover` clean up after a killed run.
 - **Control:** [plan, approve and run](#staged-commands-and-approval) as separate steps, lifecycle states, [change windows and freeze dates](#change-windows), and one [tool config](#tool-config) for an organisation's settings.
 - **In the cluster:** a [runner](#in-cluster-runner) that starts a Job for each approved `Experiment` resource, a [distroless image](#runner-image) and a Helm chart with separate permissions for each fault type and [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces) that limit where they apply. Experiments can [recur on a schedule](docs/runner.md#schedules).
 - **Results:** [findings](#findings), a signed [webhook](#webhook-sink), [incident.io, PagerDuty and Komodor](#platform-sinks), [GitHub and Jira issues](#trackers), and [draft pull requests](#remediation-proposals-and-draft-prs) that propose a fix for a person to review.
@@ -112,7 +112,7 @@ steadyState:
   intervalSeconds: 2        # how often probes run during the fault
   probes:
     - name: demo-responds
-      type: http            # or: prometheus (url, query, comparator, threshold)
+      type: http            # or prometheus, or kubernetes: see Probes below
       url: http://127.0.0.1:30080/
       expectStatus: 200
       toleratedFailures: 0      # failures allowed during the fault before the run is refuted
@@ -135,6 +135,62 @@ This is the short form, for `tremor run`. The in-cluster runner needs the same c
 
 The fault here is `pod-delete`. [Workload faults](#workload-faults), [Node faults](#node-faults) and [Control-plane faults](#control-plane-faults) show the fields those add.
 
+## Probes
+
+Every probe has a `name`, a `type`, `timeoutSeconds` (default 5) and `toleratedFailures` (default 0). The probes of a round run at the same time, up to 16 at once, so a slow one delays only the end of the round. When an abort condition trips, the run gives the probes still waiting one more second and stops.
+
+| Type | Passes when | Fields |
+| --- | --- | --- |
+| `http` | The URL answers with `expectStatus` (default 200) | `url`, `method`, `expectStatus` |
+| `prometheus` | A query's value satisfies `comparator` and `threshold` | `url`, `query`, `comparator`, `threshold`, optional `range` |
+| `kubernetes` | A number the Kubernetes API reports satisfies `comparator` and `threshold` | `check` and its fields below, `comparator`, `threshold`, optional `namespace` |
+
+### Prometheus ranges
+
+Without `range` the query is judged at one moment, so a spike between two checks goes unseen. With it, each check looks back over a window. To hold an experiment to an SLO, query the burn rate, which is the error ratio divided by the ratio the SLO allows. This one is for a 99.9% SLO:
+
+```yaml
+- name: error-budget-burn
+  type: prometheus
+  url: http://prometheus.monitoring.svc:9090
+  query: >-
+    (sum(rate(http_requests_total{job="shop",code=~"5.."}[1m])) or vector(0))
+    / sum(rate(http_requests_total{job="shop"}[1m])) / (1 - 0.999)
+  comparator: "<"
+  threshold: 14.4       # at this rate a 30-day budget is gone in about two days
+  range:
+    window: 5m          # at most 1h
+    step: 15s           # the default; at most 1000 samples per window
+    reduce: worst       # every sample must pass (the default), or: average
+```
+
+- The query must return one series. A gap in the window, no data, or NaN fails the check, so a scrape that stopped during the fault does not read as healthy. A service with no errors yet has no 5xx series, which is what `or vector(0)` is for. No traffic at all gives NaN.
+- The final check looks back too. If the window is longer than the recovery, it still sees the fault. With `worst`, a spike you tolerated during the fault then refutes the run at the end. Use a window shorter than the restore takes, or `average` to judge the burn over the whole window.
+- Tremor picks the window by its own clock, so keep it in step with Prometheus's.
+
+### Kubernetes probes
+
+| `check` | Reads | Needs |
+| --- | --- | --- |
+| `available-replicas` | How many replicas of a Deployment or StatefulSet are available | `workload` (`kind`, `name`) |
+| `disruptions-allowed` | How many more pods a PodDisruptionBudget lets go | `podDisruptionBudget`, its name |
+| `restart-count` | How many times containers have restarted since the run's first check, init containers and sidecars included | Nothing: it watches the blast radius's pods. `labelSelector` picks others |
+
+```yaml
+- name: enough-replicas
+  type: kubernetes
+  check: available-replicas
+  workload: {kind: Deployment, name: demo}
+  comparator: ">="
+  threshold: 2
+```
+
+`namespace` defaults to the blast radius's. Name another to watch a service that depends on the target. These probes call no URL, so `allowedHosts` does not apply. They only read, through the same context as the run. The in-cluster runner needs the right to read each namespace, granted by [`probes.kubernetes.namespaces`](deploy/helm/tremor/README.md#probes) in the chart. [demo-kubernetes-probes.tremor.yaml](examples/kind/demo-kubernetes-probes.tremor.yaml) uses all three.
+
+- Available replicas and disruptions allowed are what Kubernetes' own controllers last wrote. They lag real failures: when a node dies, its pods count as available until the node is marked not ready. They stand still while the controller manager is stopped. Use an HTTP or Prometheus probe for what users see.
+- The final check gives those two up to 5 seconds to pass, because their status is updated a moment after the pods are ready.
+- Pods that a run deletes keep the restarts they had, and new pods start from zero. A restart between the last check and the pod's deletion is missed.
+
 ## How a run works
 
 Push runs can be gated by an approval bound to the file hash, and inject the fault through an engine. Observe runs leave the fault to an external tool and only watch.
@@ -147,7 +203,7 @@ A push run follows these steps:
 
 1. Snapshot the blast radius and run every probe. If any fails, stop without injecting (`not-steady`).
 2. Inject the fault.
-3. Hold for `duration`, running probes every `intervalSeconds`. If a probe named in `abortConditions` fails `consecutiveFailures` times in a row, abort and halt the fault.
+3. Hold for `duration`, running all probes at once every `intervalSeconds`. If a probe named in `abortConditions` fails `consecutiveFailures` times in a row, abort and halt the fault.
 4. Restore: undo the fault where there is something to undo, such as a cordon or a stopped scheduler, then wait up to `restore.timeoutSeconds` for the ready pod count to return to the baseline. Deleted pods are replaced by their controller.
 5. Run every probe again and write the report.
 
@@ -172,7 +228,7 @@ kubectl -n tremor-system create configmap tremor-halt
 kubectl -n tremor-system delete configmap tremor-halt
 ```
 
-**How fast.** A run reads the switch just before it injects, then every `intervalSeconds`, and at least every 10 seconds if the interval is longer. A probe already waiting for an answer finishes first, so a probe whose `timeoutSeconds` is longer than the interval can add that much. Drains and Chaos Mesh injections check it while they wait, and the other node faults check it before each node. Restoring then takes as long as the fault needs.
+**How fast.** A run reads the switch just before it injects, then every `intervalSeconds`, and at least every 10 seconds if the interval is longer. A probe still waiting for an answer does not delay this: the run stops without it. Drains and Chaos Mesh injections check it while they wait, and the other node faults check it before each node. Restoring then takes as long as the fault needs.
 
 **It fails closed.** A run that cannot read the switch does not inject. If it can no longer read it during a fault, it tries three times in a few seconds, then stops and restores.
 
@@ -241,14 +297,14 @@ What it does not do yet:
 `report.json` is the machine-readable record of a run, with camelCase keys. Consumers should check `schemaVersion` (currently `1`) and treat a higher number as unknown. Besides the status, verdict, probe results, injection and restore details it records:
 
 - `context`: the kubeconfig context passed with `--context`, or null for the current context. Node and control-plane faults record the current context's name. A run started by the in-cluster runner records `in-cluster`.
-- `clusterUid`: the UID of the cluster's `kube-system` namespace, which says which cluster the run was on whatever its context was called. Null if Tremor could not read it (`tremor run` prints why) and in observe mode, where Tremor does not contact the cluster. A cluster restored from another's etcd snapshot has the same UID as the original.
+- `clusterUid`: the UID of the cluster's `kube-system` namespace, which says which cluster the run was on whatever its context was called. Null if Tremor could not read it (`tremor run` prints why) and in observe mode, unless a `kubernetes` probe makes Tremor contact the cluster. A cluster restored from another's etcd snapshot has the same UID as the original.
 - `expect`: the `--expect` value (`held` or `aborted`) the run was judged against.
 - `startedBy`: who or what started the run, from `--started-by` or `$TREMOR_STARTED_BY`. Null when neither is set. Tremor never fills it in from the operating system.
 - `abortCause`: what stopped a run early: `probe`, `kill-switch` or `interrupted`. Null if it was not stopped.
 - `runId`: names the run in the fault ledger and in markers Tremor leaves on what it changes, such as the `tremor/run-id` annotation on a cordoned node.
 - `ledger`: the fault ledger entry and its state. `closed` after a full restore, `open` if `tremor recover` has work left, `not-written` if the entry could not be written and so nothing was injected.
 
-Probe failures are data, not crashes: timeouts, refused connections, wrong status codes, empty or multi-series Prometheus results and NaN all count as a failed check with the reason recorded. Kubernetes API calls have a 10 second request timeout, and restore keeps polling through transient API errors.
+Probe failures are data, not crashes: timeouts, refused connections, wrong status codes, empty or multi-series Prometheus results, NaN and Kubernetes API errors all count as a failed check with the reason recorded. Kubernetes API calls have a 10 second request timeout, and restore keeps polling through transient API errors.
 
 Probe URLs are restricted. Each must be plain `http` or `https`, carry no credentials, and name a host listed in `steadyState.allowedHosts` (bare hostnames or IP addresses, no ports or wildcards). Loopback, private, link-local and cloud metadata addresses such as `169.254.169.254` are therefore refused unless you list them deliberately. Probes do not follow redirects, so a listed host cannot send a probe elsewhere; a redirect counts as a failed check. The list is checked as written: it does not resolve DNS, so a listed hostname that resolves to a sensitive address is not caught.
 
@@ -261,11 +317,12 @@ Guard rails enforced by the schema: unknown fields are rejected, `kube-system`, 
 | Tag | Observed when |
 | --- | --- |
 | `not_steady` | A probe failed before injection |
-| `probe_http_status` | A probe got an unexpected HTTP status |
+| `probe_http_status` | A probe got an unexpected HTTP status, or the Kubernetes API refused or did not find what it asked for |
 | `probe_timeout` | A probe timed out |
 | `probe_connection_error` | A probe could not connect |
-| `probe_invalid_result` | A Prometheus query returned no data, NaN, several series, an error or a non-JSON body |
+| `probe_invalid_result` | A Prometheus query returned no data, NaN, several series, a window with gaps, an error or a non-JSON body. Or a Kubernetes probe matched no pods or found an out-of-date status |
 | `prometheus_threshold` | A Prometheus value breached its threshold |
+| `kubernetes_threshold` | A number from the Kubernetes API breached its threshold |
 | `abort_tripped` | An abort condition stopped the run (not an operator interrupt) |
 | `restore_slow` | Restore succeeded but took at least half of `restore.timeoutSeconds` (a guess until there is run history) |
 | `restore_failed` | Restore did not return to baseline |
@@ -287,7 +344,7 @@ tremor approve experiment.yaml --by "Ada Lovelace" --note "reviewed in PR 42"
 tremor run experiment.yaml --approved --json    # refuses unless this exact file is approved
 ```
 
-`plan` reports the fault, blast radius, duration, probe hosts, abort conditions, the file's SHA-256 and whether a current approval exists. Use `--dry-run` to see which pods would be selected.
+`plan` reports the fault, blast radius, duration, probe hosts, what Kubernetes probes read, abort conditions, the file's SHA-256 and whether a current approval exists. Use `--dry-run` to see which pods would be selected.
 
 `approve` validates the file and writes `tremor-approvals/<experiment>.json` with the file hash, the approver's name and the time. `run --approved` recomputes the hash and exits 2 without touching the cluster if there is no approval or the file has changed by even one byte. The report records `fileHash` and `approvedBy`. Without `--approved`, `run` behaves as before and still records `fileHash`.
 
@@ -567,7 +624,7 @@ Limits:
 
 ## Observe mode
 
-`tremor observe FILE` watches the probes while an external tool injects the fault. Tremor does not inject, restore or abort. It applies the same verdict rule as a push run, so a probe failing during the fault beyond its `toleratedFailures` refutes the hypothesis. The report has `engine: external` and `blastRadiusEnforced: false`, and its Markdown carries a banner saying so. Exit code is 0 when held and 1 otherwise.
+`tremor observe FILE` watches the probes while an external tool injects the fault. Tremor does not inject, restore or abort. It applies the same verdict rule as a push run, so a probe failing during the fault beyond its `toleratedFailures` refutes the hypothesis. The report has `engine: external` and `blastRadiusEnforced: false`, and its Markdown carries a banner saying so. Exit code is 0 when held and 1 otherwise. A `kubernetes` probe reads the cluster `--context` names, or the current one, and only then does Tremor contact a cluster at all. `tremor fis` takes `--context` for the same purpose.
 
 `--verdict-port PORT` serves `GET /verdict` while the run goes on. It returns 200 with `{"verdict": "running" | "held"}` until a refutation, then 503 with `"refuted"`. Health checks in tools such as Gremlin, Steadybit and Chaos Mesh's StatusCheck can poll it to stop a fault. The endpoint has no authentication and binds `127.0.0.1` by default. Tools that poll from outside the host need a protecting proxy in front of it. For runs started by the in-cluster runner, the [verdict endpoint](docs/verdict-endpoint.md) is a Service with token authentication.
 
@@ -1075,8 +1132,9 @@ Opt-in suites run Tremor against EKS, GKE, AKS and OpenShift clusters, a real EC
 ## Limitations
 
 - Pod deletion cannot be halted once issued. Restore waits for the owning controller to replace pods; Tremor does not recreate them, so a bare pod with no controller is never restored.
-- Prometheus probes use instant queries that must return one series or a scalar.
-- Probes run in sequence, so a slow probe delays the others in the same round.
+- Prometheus queries must return one series or a scalar. Tremor does not work out burn rates from an SLO: write the burn rate as the query.
+- A round of probes that is slower than `intervalSeconds` delays the next one.
+- Kubernetes probes do not read DaemonSets.
 - The [console](docs/console.md) cannot start or stop runs. Its sign-in has been tested against a stand-in identity provider only.
 - One cluster per run, and no custom fault agents.
 - Node faults: cordon, drain, chaosd host stress and containerd outages are tested against a kind cluster. VM stop (AWS only) and CRI-O outages are tested against fakes. See [Node faults](#node-faults).

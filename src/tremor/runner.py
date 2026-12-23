@@ -5,7 +5,7 @@ Sequence:
 1. Snapshot the blast radius and check steady state. If any probe fails,
    stop without injecting (``not-steady``).
 2. Inject the fault.
-3. Hold for the duration, running every probe each ``intervalSeconds``.
+3. Hold for the duration, running every probe each ``intervalSeconds``, all at once.
    When a probe named in an abort condition fails that many times in a row,
    abort: halt the fault and move straight to restore. The cluster's kill switch
    (:mod:`tremor.killswitch`) is read before injection and at least as often as
@@ -22,7 +22,9 @@ switch, dry run) is ``inconclusive``.
 
 from __future__ import annotations
 
+import queue
 import signal
+import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator, Sequence
@@ -52,7 +54,7 @@ from tremor.ledger import Ledger, OpenFault, entry_name
 from tremor.lifecycle import LifecycleState
 from tremor.platforms import PlatformDelivery
 from tremor.probes import ProbeEvaluator, ProbeOutcome, Prober
-from tremor.schema import Experiment, HttpProbe, PrometheusProbe
+from tremor.schema import Experiment, KubernetesProbe, Probe
 from tremor.sensitivity import CONDITIONAL, INTERNAL, PUBLIC, level
 from tremor.signed_approval import Proof
 from tremor.sink import SinkDelivery
@@ -60,6 +62,14 @@ from tremor.symptoms import RESTORE_SLOW_FRACTION, Symptom
 
 #: Longest single sleep, so an interrupt is noticed promptly.
 _TICK_SECONDS = 1.0
+#: How many of a round's probes run at the same time. The rest wait for a free place.
+MAX_CONCURRENT_PROBES = 16
+#: How long a round that has to abort waits for the probes that have not answered yet.
+_ABORT_GRACE_SECONDS = 1.0
+#: How long the final check gives a workload's or budget's status to catch up. Kubernetes
+#: updates it a moment after the pods the restore waited for are ready.
+CONTROLLER_LAG_SECONDS = 5.0
+_LAG_POLL_SECONDS = 0.5
 
 
 class RunStatus(str, Enum):
@@ -218,6 +228,15 @@ def handle_sigterm() -> Iterator[None]:
         signal.signal(signal.SIGTERM, previous)
 
 
+def _lags(probe: Probe) -> bool:
+    """Whether a controller writes the number, some time after the pods have changed."""
+    return isinstance(probe, KubernetesProbe) and probe.check != "restart-count"
+
+
+#: A probe's place in the experiment file, and its result.
+_Answer = tuple[int, ProbeResult]
+
+
 class _Session:
     def __init__(
         self,
@@ -225,27 +244,34 @@ class _Session:
         prober: ProbeEvaluator,
         clock: Callable[[], float],
         *,
+        sleep: Callable[[float], None] = time.sleep,
         enforce_aborts: bool = True,
         on_result: Callable[[ProbeResult], None] | None = None,
     ) -> None:
         self.experiment = experiment
         self.prober = prober
         self.clock = clock
+        self.sleep = sleep
         self.enforce_aborts = enforce_aborts
         self.on_result = on_result
-        #: Called before each probe during the fault, so slow probes cannot delay a stop.
+        #: Called while probes run during the fault, so slow ones cannot delay a stop.
         self.poll_stop: Callable[[], None] | None = None
         self.t0 = clock()
         self.results: list[ProbeResult] = []
         self._streaks: dict[str, int] = {}
         self._limits = {c.probe: c.consecutive_failures for c in experiment.abort_conditions}
 
-    def _one(self, probe: HttpProbe | PrometheusProbe, phase: str) -> ProbeResult:
+    def _one(self, probe: Probe, phase: str) -> ProbeResult:
         try:
             outcome = self.prober.evaluate(probe)
+            if phase == "after" and _lags(probe):
+                deadline = self.clock() + CONTROLLER_LAG_SECONDS
+                while not outcome.ok and self.clock() < deadline:
+                    self.sleep(_LAG_POLL_SECONDS)
+                    outcome = self.prober.evaluate(probe)
         except Exception as exc:  # a bug in a probe must not stop the restore path
             outcome = ProbeOutcome(ok=False, detail=f"probe raised {type(exc).__name__}: {exc}")
-        result = ProbeResult(
+        return ProbeResult(
             name=probe.name,
             type=probe.type,
             phase=phase,
@@ -255,31 +281,102 @@ class _Session:
             at=datetime.now(timezone.utc),
             elapsed_seconds=round(self.clock() - self.t0, 3),
         )
-        self.results.append(result)
-        if self.on_result is not None:
-            self.on_result(result)
-        return result
+
+    def _start(self, phase: str, stop: threading.Event) -> queue.SimpleQueue[_Answer]:
+        """Run every probe once on daemon threads, and return where the answers arrive.
+
+        Daemon threads, because a probe that hangs must not keep the process alive. After
+        ``stop`` no further probe starts.
+        """
+        probes = self.experiment.steady_state.probes
+        waiting: queue.SimpleQueue[tuple[int, Probe]] = queue.SimpleQueue()
+        answers: queue.SimpleQueue[_Answer] = queue.SimpleQueue()
+        for item in enumerate(probes):
+            waiting.put(item)
+
+        def work() -> None:
+            while not stop.is_set():
+                try:
+                    index, probe = waiting.get_nowait()
+                except queue.Empty:
+                    return
+                answers.put((index, self._one(probe, phase)))
+
+        started = 0
+        for _ in range(min(len(probes), MAX_CONCURRENT_PROBES)):
+            try:
+                threading.Thread(target=work, name="tremor-probe", daemon=True).start()
+            except RuntimeError:  # the process may start no more threads
+                break
+            started += 1
+        if not started:
+            work()
+        return answers
+
+    def _round(self, phase: str, judge: Callable[[int, ProbeResult], bool] | None = None) -> bool:
+        """Run every probe once, at the same time. True if all of them passed.
+
+        ``judge`` sees each result as it arrives. Once it returns True the round waits only
+        :data:`_ABORT_GRACE_SECONDS` more. ``on_result`` hears of each result as it arrives.
+        However the round ends, those it has are recorded in the order of the experiment file.
+        """
+        expected = len(self.experiment.steady_state.probes)
+        done: dict[int, ProbeResult] = {}
+        stop = threading.Event()
+        answers = self._start(phase, stop)
+        give_up: float | None = None
+
+        def take(index: int, result: ProbeResult) -> None:
+            done[index] = result
+            if self.on_result is not None:
+                self.on_result(result)
+
+        try:
+            while len(done) < expected:
+                if phase == "during" and self.poll_stop is not None:
+                    self.poll_stop()
+                wait = _TICK_SECONDS
+                if give_up is not None:
+                    wait = min(wait, give_up - time.monotonic())
+                    if wait <= 0:
+                        break
+                try:
+                    index, result = answers.get(timeout=wait)
+                except queue.Empty:
+                    continue
+                take(index, result)
+                if judge is not None and judge(index, result) and give_up is None:
+                    give_up = time.monotonic() + _ABORT_GRACE_SECONDS
+        finally:
+            stop.set()
+            with suppress(queue.Empty):
+                while True:
+                    take(*answers.get_nowait())
+            self.results += [done[index] for index in sorted(done)]
+        return len(done) == expected and all(r.ok for r in done.values())
 
     def check_all(self, phase: str) -> bool:
-        return all([self._one(p, phase).ok for p in self.experiment.steady_state.probes])
+        return self._round(phase)
 
     def check_during(self) -> None:
         """Run all probes once; raise :class:`_Aborted` if an abort condition trips."""
-        tripped: str | None = None
-        for probe in self.experiment.steady_state.probes:
-            if self.poll_stop is not None:
-                self.poll_stop()
-            result = self._one(probe, "during")
-            streak = 0 if result.ok else self._streaks.get(probe.name, 0) + 1
-            self._streaks[probe.name] = streak
-            limit = self._limits.get(probe.name)
-            if tripped is None and limit is not None and streak >= limit:
-                tripped = (
-                    f"probe {probe.name!r} failed {streak} consecutive time(s) "
-                    f"(limit {limit}): {result.detail}"
-                )
+        tripped: dict[int, str] = {}
+
+        def judge(index: int, result: ProbeResult) -> bool:
+            streak = 0 if result.ok else self._streaks.get(result.name, 0) + 1
+            self._streaks[result.name] = streak
+            limit = self._limits.get(result.name)
+            if limit is None or streak < limit:
+                return False
+            tripped[index] = (
+                f"probe {result.name!r} failed {streak} consecutive time(s) "
+                f"(limit {limit}): {result.detail}"
+            )
+            return self.enforce_aborts
+
+        self._round("during", judge)
         if tripped and self.enforce_aborts:
-            raise _Aborted(tripped)
+            raise _Aborted(tripped[min(tripped)])
 
 
 def _hold(
@@ -549,6 +646,7 @@ def run_experiment(
         experiment,
         prober or Prober(),
         clock,
+        sleep=sleep,
         enforce_aborts=not observe,
         on_result=on_result,
     )

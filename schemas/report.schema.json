@@ -416,6 +416,121 @@
       "title": "Injection",
       "type": "object"
     },
+    "KubernetesProbe": {
+      "additionalProperties": false,
+      "description": "Compare one number the Kubernetes API reports with a threshold. Only reads.",
+      "properties": {
+        "type": {
+          "const": "kubernetes",
+          "title": "Type",
+          "type": "string"
+        },
+        "name": {
+          "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+          "title": "Name",
+          "type": "string"
+        },
+        "check": {
+          "enum": [
+            "available-replicas",
+            "disruptions-allowed",
+            "restart-count"
+          ],
+          "title": "Check",
+          "type": "string"
+        },
+        "namespace": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Namespace"
+        },
+        "workload": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Workload"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "podDisruptionBudget": {
+          "anyOf": [
+            {
+              "maxLength": 253,
+              "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Poddisruptionbudget"
+        },
+        "labelSelector": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Labelselector"
+        },
+        "comparator": {
+          "enum": [
+            "<",
+            "<=",
+            ">",
+            ">=",
+            "=="
+          ],
+          "title": "Comparator",
+          "type": "string"
+        },
+        "threshold": {
+          "minimum": 0,
+          "title": "Threshold",
+          "type": "integer"
+        },
+        "timeoutSeconds": {
+          "default": 5.0,
+          "exclusiveMinimum": 0,
+          "maximum": 60,
+          "title": "Timeoutseconds",
+          "type": "number"
+        },
+        "toleratedFailures": {
+          "default": 0,
+          "maximum": 1000,
+          "minimum": 0,
+          "title": "Toleratedfailures",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "check",
+        "comparator",
+        "threshold"
+      ],
+      "title": "KubernetesProbe",
+      "type": "object"
+    },
     "LedgerNote": {
       "description": "What happened to this run's fault ledger entry.",
       "properties": {
@@ -1059,6 +1174,17 @@
           "title": "Threshold",
           "type": "number"
         },
+        "range": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PrometheusRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "timeoutSeconds": {
           "default": 5.0,
           "exclusiveMinimum": 0,
@@ -1083,6 +1209,35 @@
         "threshold"
       ],
       "title": "PrometheusProbe",
+      "type": "object"
+    },
+    "PrometheusRange": {
+      "additionalProperties": false,
+      "description": "Judge a query over the last ``window`` instead of at one moment.",
+      "properties": {
+        "window": {
+          "title": "Window",
+          "type": "integer"
+        },
+        "step": {
+          "default": 15,
+          "title": "Step",
+          "type": "integer"
+        },
+        "reduce": {
+          "default": "worst",
+          "enum": [
+            "worst",
+            "average"
+          ],
+          "title": "Reduce",
+          "type": "string"
+        }
+      },
+      "required": [
+        "window"
+      ],
+      "title": "PrometheusRange",
       "type": "object"
     },
     "Proof": {
@@ -1358,6 +1513,7 @@
             "discriminator": {
               "mapping": {
                 "http": "#/$defs/HttpProbe",
+                "kubernetes": "#/$defs/KubernetesProbe",
                 "prometheus": "#/$defs/PrometheusProbe"
               },
               "propertyName": "type"
@@ -1368,6 +1524,9 @@
               },
               {
                 "$ref": "#/$defs/PrometheusProbe"
+              },
+              {
+                "$ref": "#/$defs/KubernetesProbe"
               }
             ]
           },
@@ -1393,6 +1552,7 @@
         "probe_connection_error",
         "probe_invalid_result",
         "prometheus_threshold",
+        "kubernetes_threshold",
         "abort_tripped",
         "restore_slow",
         "restore_failed",
@@ -1481,7 +1641,7 @@
     },
     "Workload": {
       "additionalProperties": false,
-      "description": "One Deployment or StatefulSet in the blast radius's namespace, by name.",
+      "description": "One Deployment or StatefulSet, by name.",
       "properties": {
         "kind": {
           "enum": [

@@ -9,8 +9,9 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from tremor.probes import Prober, ProbeTimeoutError, urllib_fetch
+from tremor.probes import ProbeOutcome, Prober, ProbeTimeoutError, urllib_fetch
 from tremor.schema import HttpProbe, PrometheusProbe
+from tremor.symptoms import Symptom
 
 
 def http_probe(**kw: object) -> HttpProbe:
@@ -231,8 +232,6 @@ def test_successful_probe_has_no_symptom() -> None:
 
 
 def test_http_symptoms() -> None:
-    from tremor.symptoms import Symptom
-
     assert Prober(Recorder(503)).evaluate(http_probe()).symptom is Symptom.PROBE_HTTP_STATUS
     timeout = Prober(Recorder(exc=ProbeTimeoutError("timed out after 5s")))
     assert timeout.evaluate(http_probe()).symptom is Symptom.PROBE_TIMEOUT
@@ -241,8 +240,6 @@ def test_http_symptoms() -> None:
 
 
 def test_prometheus_symptoms() -> None:
-    from tremor.symptoms import Symptom
-
     breach = prom_body("vector", [{"metric": {}, "value": [1, "0.9"]}])
     assert (
         Prober(Recorder(body=breach)).evaluate(prom_probe()).symptom is Symptom.PROMETHEUS_THRESHOLD
@@ -258,3 +255,84 @@ def test_prometheus_symptoms() -> None:
             is Symptom.PROBE_INVALID_RESULT
         )
     assert Prober(Recorder(status=500)).evaluate(prom_probe()).symptom is Symptom.PROBE_HTTP_STATUS
+
+
+# --- Prometheus range queries ---------------------------------------------------
+
+
+def burn_probe(comparator: str = "<", threshold: float = 14.4, **window: object) -> PrometheusProbe:
+    return PrometheusProbe.model_validate(
+        {
+            "type": "prometheus",
+            "name": "burn",
+            "url": "http://prom:9090/",
+            "query": "burn_rate",
+            "comparator": comparator,
+            "threshold": threshold,
+            "range": {"window": "1m", "step": "15s", **window},
+        }
+    )
+
+
+def matrix(*values: str) -> bytes:
+    return prom_body("matrix", [{"metric": {}, "values": [[n, v] for n, v in enumerate(values)]}])
+
+
+def range_outcome(body: bytes, probe: PrometheusProbe) -> ProbeOutcome:
+    return Prober(Recorder(body=body), now=lambda: 1_000_000.4).evaluate(probe)
+
+
+def test_a_range_asks_for_the_window_up_to_now() -> None:
+    fetch = Recorder(body=matrix("1", "1", "1", "1", "1"))
+    assert Prober(fetch, now=lambda: 1_000_000.4).evaluate(burn_probe()).ok
+    parsed = urlparse(fetch.calls[0][1])
+    assert parsed.path == "/api/v1/query_range"
+    assert parse_qs(parsed.query) == {
+        "query": ["burn_rate"],
+        "start": ["999940"],
+        "end": ["1000000"],
+        "step": ["15"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("comparator", "threshold", "ok", "detail"),
+    [
+        ("<", 14.4, False, "value 20 not < 14.4 (worst of 5 samples over 60s)"),
+        ("<=", 20, True, "value 20 <= 20 (worst of 5 samples over 60s)"),
+        (">", 1, False, "value 1 not > 1 (worst of 5 samples over 60s)"),
+        (">=", 1, True, "value 1 >= 1 (worst of 5 samples over 60s)"),
+        ("==", 1, False, "value 20 not == 1 (worst of 5 samples over 60s)"),
+    ],
+)
+def test_by_default_every_sample_must_pass(
+    comparator: str, threshold: float, ok: bool, detail: str
+) -> None:
+    outcome = range_outcome(matrix("1", "2", "20", "2", "1"), burn_probe(comparator, threshold))
+    assert (outcome.ok, outcome.detail) == (ok, detail)
+    assert outcome.symptom is (None if ok else Symptom.PROMETHEUS_THRESHOLD)
+
+
+def test_the_average_lets_a_short_spike_through() -> None:
+    outcome = range_outcome(matrix("1", "2", "20", "2", "0"), burn_probe(reduce="average"))
+    assert outcome.ok
+    assert outcome.detail == "value 5 < 14.4 (average of 5 samples over 60s)"
+
+
+@pytest.mark.parametrize(
+    ("body", "fragment"),
+    [
+        (matrix("1", "1", "1"), "3 of 5 samples"),
+        (matrix("1", "1", "NaN", "1", "1"), "NaN"),
+        (prom_body("matrix", []), "no data"),
+        (prom_body("matrix", [{"values": []}, {"values": []}]), "2 series"),
+        (prom_body("vector", [{"value": [1, "0"]}]), "vector"),
+        (prom_body("matrix", [{"values": "x"}]), "cannot read"),
+        (prom_body("matrix", [{"metric": {}}]), "cannot read"),
+    ],
+)
+def test_a_range_with_gaps_or_no_single_answer_fails(body: bytes, fragment: str) -> None:
+    outcome = range_outcome(body, burn_probe())
+    assert not outcome.ok
+    assert fragment in outcome.detail
+    assert outcome.symptom is Symptom.PROBE_INVALID_RESULT

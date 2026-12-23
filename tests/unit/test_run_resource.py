@@ -61,7 +61,7 @@ def engine(cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     monkeypatch.setattr(cli, "_sleep", clock.sleep)
     monkeypatch.setattr(cli, "_clock", clock)
     monkeypatch.setattr(cli, "build_engine", build_engine)
-    monkeypatch.setattr(cli, "build_prober", lambda: FakeProber())
+    monkeypatch.setattr(cli, "build_prober", lambda *_: FakeProber())
     from tremor.ledger import Ledger
 
     from .ledger_fakes import MemoryStore
@@ -288,7 +288,7 @@ def test_refuted_run_still_reports_a_verdict(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        cli, "build_prober", lambda: FakeProber(script={"demo-responds": [False, False, False]})
+        cli, "build_prober", lambda *_: FakeProber(script={"demo-responds": [False, False, False]})
     )
     code, summary = _run(tmp_path)
     assert code == 1

@@ -70,6 +70,36 @@ def test_replicated_app_survives_pod_loss(tmp_path: Path) -> None:
     assert data["clusterUid"] == _kube_system_uid()
 
 
+def test_kubernetes_probes_read_the_cluster(tmp_path: Path) -> None:
+    code, data = _run("demo-kubernetes-probes.tremor.yaml", tmp_path)
+
+    assert data["verdict"] == "held", data["probeResults"]
+    assert code == 0
+    before = {r["name"]: r["detail"] for r in data["probeResults"] if r["phase"] == "before"}
+    assert before == {
+        "enough-replicas": "value 3 >= 2 (3 replicas wanted)",
+        "budget-recovers": "value 1 >= 1",
+        "no-restarts": "value 0 <= 0",
+    }
+
+
+def test_a_probe_of_something_missing_stops_the_run_before_the_fault(tmp_path: Path) -> None:
+    data = yaml.safe_load(
+        (EXAMPLES / "demo-kubernetes-probes.tremor.yaml").read_text(encoding="utf-8")
+    )
+    data["spec"]["steadyState"]["probes"][1]["podDisruptionBudget"] = "missing"
+    path = tmp_path / "missing.tremor.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    code, report = _run(str(path), tmp_path / "reports")
+
+    assert code == 1
+    assert report["status"] == "not-steady"
+    assert report["injection"] is None
+    (failed,) = [r for r in report["probeResults"] if not r["ok"]]
+    assert "404" in failed["detail"]
+
+
 def test_failed_probe_aborts_and_restores(tmp_path: Path) -> None:
     """A failed probe aborts the run and the blast radius is restored."""
     code, data = _run("fragile-pod-delete.tremor.yaml", tmp_path, "--expect", "aborted")

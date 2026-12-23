@@ -91,7 +91,7 @@ def _patch(monkeypatch: pytest.MonkeyPatch, engine: Any) -> Built:
         return engine
 
     monkeypatch.setattr(cli, "build_control_plane_engine", fake_build)
-    monkeypatch.setattr(cli, "build_prober", lambda: FakeProber())
+    monkeypatch.setattr(cli, "build_prober", lambda *_: FakeProber())
     return built
 
 

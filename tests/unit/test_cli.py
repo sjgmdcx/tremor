@@ -32,7 +32,7 @@ def _patch(
     monkeypatch: pytest.MonkeyPatch, engine: FakeEngine, prober: FakeProber | None = None
 ) -> None:
     monkeypatch.setattr(cli, "build_engine", lambda context, name="kubernetes": engine)
-    monkeypatch.setattr(cli, "build_prober", lambda: prober or FakeProber())
+    monkeypatch.setattr(cli, "build_prober", lambda *_: prober or FakeProber())
 
 
 def test_run_writes_report_and_exits_zero_when_held(
@@ -108,7 +108,7 @@ def test_engine_flag_selects_engine(
         return FakeEngine()
 
     monkeypatch.setattr(cli, "build_engine", fake_build)
-    monkeypatch.setattr(cli, "build_prober", lambda: FakeProber())
+    monkeypatch.setattr(cli, "build_prober", lambda *_: FakeProber())
 
     code = cli.main(
         [
@@ -138,7 +138,7 @@ def test_engine_defaults_to_kubernetes(
         return FakeEngine()
 
     monkeypatch.setattr(cli, "build_engine", fake_build)
-    monkeypatch.setattr(cli, "build_prober", lambda: FakeProber())
+    monkeypatch.setattr(cli, "build_prober", lambda *_: FakeProber())
     cli.main(["run", str(experiment_file), "--report-dir", str(tmp_path), "--yes"])
     assert chosen == ["kubernetes"]
 
