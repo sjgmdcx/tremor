@@ -938,7 +938,8 @@ def test_a_refutation_is_served_before_the_run_is_over(tmp_path: Path, demo_labe
         seen.append(_poll_verdict(f"?approval={name}", by="demo"))
     assert seen[-1][0] == 503
     early = _approval_status(name)
-    assert early["phase"] == "Running", early
+    # The runner looks only every few seconds, so it may not have seen the Job start.
+    assert early["phase"] in {"Starting", "Running"}, early
     status = _wait_for(name, FINISHED)
     assert status.get("verdict") == "refuted", f"{status}\n{_logs(status.get('job'))}"
     assert status.get("restoreOk") is True, status
