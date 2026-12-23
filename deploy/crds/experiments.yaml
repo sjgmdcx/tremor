@@ -89,6 +89,8 @@ spec:
                     - node-stop
                     - host-stress
                     - runtime-outage
+                    - scale-down
+                    - rollout-restart
                     - control-plane-stop
                     - network-latency
                     - network-loss

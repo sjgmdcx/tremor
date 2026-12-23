@@ -9,6 +9,14 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 - `tremor console` serves stored runs, findings and PDF reports, read-only, on localhost. The chart's `console.enabled: true` runs it as a pod, reached with `kubectl port-forward`. It is off by default. See [The console](console.md).
 - The image build now needs `make console` before `melange build`. The image workflow does this. If your fork builds the image another way, add the step: the build stops without it.
 
+## Workload faults
+
+**New**
+
+- Two fault types, `scale-down` and `rollout-restart`, act on one Deployment or StatefulSet. See [Workload faults](../README.md#workload-faults). The chart grants neither until you list namespaces under `faults.scaleDown.namespaces` or `faults.rolloutRestart.namespaces`.
+- Two admission policies, the scale guard and the restart guard, limit what Tremor's accounts may change on a workload.
+- The Experiment CRD accepts the new types. If you manage CRDs outside the chart, apply `deploy/crds/` before using them.
+
 ## Schedules and change windows
 
 **Do this if you install the CRDs yourself**
