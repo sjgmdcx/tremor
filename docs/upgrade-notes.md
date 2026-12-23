@@ -2,6 +2,20 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## Reports for incident tools over MCP
+
+**New**
+
+- The chart's `mcp.enabled` runs a pod that serves stored runs and findings over MCP, read-only, with TLS and a bearer token. It is off by default. See [Resolve AI](resolve-ai.md).
+- `tremor mcp` has a `list_runs` tool, and takes `--bucket`, `--reports-only` and, with `--http`, `--health-port`. `--host ::` listens on every address, IPv4 too.
+- `tremor mcp --http` loads a renewed certificate without a restart.
+
+**Changed behaviour**
+
+- `list_findings` works the findings out from the stored reports if there is no findings file. It used to return none.
+- `list_findings` no longer returns the kubeconfig `context` of a finding, as the documentation already said.
+- When all 64 HTTP sessions are open, a new client replaces a session that has been unused for a minute or more, instead of getting a 503. The replaced client gets a 404 and has to initialise again.
+
 ## Targeting
 
 **Do this before you upgrade a cluster**

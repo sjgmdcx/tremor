@@ -63,7 +63,7 @@ Whether this gap matters to enough teams is an open question we are testing, not
 - **In the cluster:** a [runner](#in-cluster-runner) that starts a Job for each approved `Experiment` resource, a [distroless image](#runner-image) and a Helm chart with separate permissions for each fault type and [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces) that limit where they apply. Experiments can [recur on a schedule](docs/runner.md#schedules).
 - **Results:** [findings](#findings), a signed [webhook](#webhook-sink), [incident.io, PagerDuty and Komodor](#platform-sinks), [GitHub and Jira issues](#trackers), and [draft pull requests](#remediation-proposals-and-draft-prs) that propose a fix for a person to review.
 - **Console:** a [web page](docs/console.md) of stored experiments, runs, findings and insights, with a PDF report of each run, on your machine or as an optional pod. With sign-in, approvers can approve experiments there.
-- **Agents and other tools:** an [MCP server](#mcp-server-read-tools), [GitHub-hosted runs](#github-hosted-runs), observe mode, an [AWS FIS](#aws-fis-integration) trigger, and a [verdict endpoint](docs/verdict-endpoint.md) that other chaos tools, such as [Gremlin](docs/gremlin.md), can poll during an in-cluster run, including one that only watches.
+- **Agents and other tools:** an [MCP server](#mcp-server-read-tools) that incident tools such as [Resolve AI](docs/resolve-ai.md) can read runs and findings from, [GitHub-hosted runs](#github-hosted-runs), observe mode, an [AWS FIS](#aws-fis-integration) trigger, and a [verdict endpoint](docs/verdict-endpoint.md) that other chaos tools, such as [Gremlin](docs/gremlin.md), can poll during an in-cluster run, including one that only watches.
 
 ### Where it is going
 
@@ -557,7 +557,7 @@ What this does not guarantee:
 
 ## MCP server (read tools)
 
-`tremor mcp` serves read-only tools to an agent over stdio, using the Model Context Protocol. It has no dependency beyond Tremor itself. The tools are `validate`, `plan`, `list_findings`, `get_report` and `list_experiments`, and each is annotated read-only. Running always needs a person outside the agent's session, through the [gated run tool](#gated-run-tool) or a [GitHub-hosted run](#github-hosted-runs).
+`tremor mcp` serves read-only tools to an agent over stdio, using the Model Context Protocol. It has no dependency beyond Tremor itself. The tools are `validate`, `plan`, `list_experiments`, `list_runs`, `list_findings` and `get_report`, and each is annotated read-only. `list_runs` filters by time, namespace, experiment and outcome. `list_findings` returns the file `tremor findings` wrote, or works the findings out from the stored reports if there is none. `--bucket` reads reports from `reports.bucket` in the tool config, and `--reports-only` leaves just the last three tools. Running always needs a person outside the agent's session, through the [gated run tool](#gated-run-tool) or a [GitHub-hosted run](#github-hosted-runs).
 
 Outputs leave out internal fields: abort and halt notes, errors, the kubeconfig context, the cluster UID, probe URLs, queries, allowed hosts and probe detail. `get_report` accepts plain names only, so it cannot read outside the report directory.
 
@@ -647,19 +647,21 @@ export TREMOR_MCP_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsaf
 tremor mcp --http                 # http://127.0.0.1:8765/mcp
 ```
 
+In a cluster, the Helm chart's `mcp.enabled` runs it as a pod with the three report tools, TLS and a Service. [Resolve AI](docs/resolve-ai.md) walks through the set-up.
+
 The client sends `Authorization: Bearer <token>` on every request. Most MCP clients take this as a configured header.
 
 The guard rails are enforced by Tremor, not left to deployment:
 
 - There is no unauthenticated mode. Without `TREMOR_MCP_TOKEN`, or with a token under 32 characters, Tremor refuses to start. A wrong or missing token gets 401.
-- The default bind is `127.0.0.1`. Any other address needs `--allow-remote`, and also `--tls-cert` and `--tls-key`, so the token never crosses a network in clear text. To use a TLS-terminating proxy instead, keep Tremor on loopback behind it.
+- The default bind is `127.0.0.1`. Any other address needs `--allow-remote`, and also `--tls-cert` and `--tls-key`, so the token never crosses a network in clear text. To use a TLS-terminating proxy instead, keep Tremor on loopback behind it. A renewed certificate is loaded within a minute of its files changing.
 - The Host header must name the bind address, a loopback name, or a name given with `--allowed-host`. Requests with an Origin header are refused unless the origin is listed with `--allowed-origin`, so a web page cannot reach the server through DNS rebinding. Both checks run before the token check, and fail with 403.
 - `run_approved` is not offered over HTTP. It is left out of `tools/list` and refused if called, and `--allow-context` is a usage error with `--http`. `request_github_run` is not offered over HTTP either. The gated run tool works over stdio exactly as before. Its confirmation design assumes a person and an agent on the same machine, which HTTP does not guarantee.
 
 Protocol behaviour, following the [2025-11-25 transport spec](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports):
 
 - POST carries one JSON-RPC message. Requests get one `application/json` reply. Notifications and client responses get 202 with no body. Batches are refused.
-- `initialize` returns an `Mcp-Session-Id`. Later requests without it get 400, and with an unknown or expired one 404. DELETE ends a session. Sessions expire after an hour idle, and at most 64 are open at once.
+- `initialize` returns an `Mcp-Session-Id`. Later requests without it get 400, and with an unknown or expired one 404. DELETE ends a session. Sessions expire after an hour idle, and at most 64 are open at once. When all 64 are taken, a new one replaces the one unused longest, if that was for a minute or more.
 - GET returns 405, because the server has nothing to push. There is no SSE stream and no resumption.
 - The protocol version is negotiated at `initialize` (2025-11-25, 2025-06-18, 2025-03-26 or 2024-11-05). An unsupported `MCP-Protocol-Version` header gets 400. Stdio negotiates the same way.
 
