@@ -4,6 +4,7 @@ reports:
   volume:
     claim: tremor-reports
     retentionDays: 30
+verdictEndpoint: {}
 telemetry:
   metrics: {}
 approvals:

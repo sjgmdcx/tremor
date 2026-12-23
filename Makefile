@@ -146,13 +146,21 @@ helm-image:
 	mkdir -p .kind
 	ssh-keygen -q -t ed25519 -N "" -C kind-test -f $@
 
+# The bearer token the kind test polls run verdicts with.
+.kind/verdict-token:
+	mkdir -p .kind
+	openssl rand -hex 32 > $@
+
 # Installs into a namespace that enforces Pod Security "restricted", as a fork should.
-helm-up: demo-up .kind/approver
+helm-up: demo-up .kind/approver .kind/verdict-token
 	kubectl --context kind-$(CLUSTER) create namespace $(HELM_NAMESPACE) --dry-run=client -o yaml | \
 		kubectl --context kind-$(CLUSTER) apply -f -
 	kubectl --context kind-$(CLUSTER) label namespace $(HELM_NAMESPACE) --overwrite \
 		pod-security.kubernetes.io/enforce=restricted pod-security.kubernetes.io/enforce-version=latest
 	kubectl --context kind-$(CLUSTER) -n $(HELM_NAMESPACE) apply -f tests/integration/helm/reports-claim.yaml
+	kubectl --context kind-$(CLUSTER) -n $(HELM_NAMESPACE) create secret generic tremor-verdict \
+		--from-file=TREMOR_VERDICT_TOKEN=.kind/verdict-token --dry-run=client -o yaml | \
+		kubectl --context kind-$(CLUSTER) apply -f -
 	sed "s|APPROVER_PUBLIC_KEY|$$(cat .kind/approver.pub)|" \
 		tests/integration/helm/tool-config.yaml > .kind/tool-config.yaml
 	helm upgrade --install tremor deploy/helm/tremor --kube-context kind-$(CLUSTER) \
