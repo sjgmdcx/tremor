@@ -131,6 +131,10 @@ The bucket's lifecycle rule sets how long reports are kept, so a Job never needs
 
 Set `telemetry` in the tool config to serve Prometheus metrics from the runner and to send each run's trace to a collector. Events on targets are on by default. See [Telemetry](telemetry.md).
 
+## Verdict endpoint
+
+Set `verdictEndpoint` in the tool config to let Gremlin, Steadybit, Harness, LitmusChaos or Chaos Mesh poll the verdict of a run while it happens. See [Verdict endpoint](verdict-endpoint.md).
+
 ## Install
 
 The API group comes from `owner` or `apiGroup` in the tool config; set it before installing, see [Choosing the API group](fork-guide.md#choosing-the-api-group). Use the Helm chart in `deploy/helm/tremor/`. Its README explains the values a fork sets, the RBAC each fault type gets and the network policy defaults:
