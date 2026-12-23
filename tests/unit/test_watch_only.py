@@ -78,6 +78,39 @@ def test_a_restore_is_refused_because_tremor_could_not_do_it(valid_yaml: str) ->
         parse_experiment(yaml.safe_dump(doc))
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("percent", 50), ("excludeLabels", ["tier=canary"]), ("podDisruptionBudgets", "ignore")],
+)
+def test_targeting_that_only_the_other_tool_could_keep_is_refused(
+    valid_yaml: str, field: str, value: Any
+) -> None:
+    doc = _doc(valid_yaml)
+    doc["blastRadius"][field] = value
+    with pytest.raises(ValidationError, match=rf"{field}.*'external'"):
+        parse_experiment(yaml.safe_dump(doc))
+
+
+def test_a_watch_of_one_workload_names_it_everywhere(
+    valid_yaml: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    doc = _doc(valid_yaml)
+    del doc["blastRadius"]["labelSelector"]
+    doc["blastRadius"]["workloadRef"] = {"kind": "Deployment", "name": "demo"}
+    exp = parse_experiment(yaml.safe_dump(doc))
+
+    file = tmp_path / "watch.yaml"
+    file.write_text(yaml.safe_dump(doc))
+    assert cli.main(["plan", str(file)]) == 0
+    assert "aimed at pods of deployment/demo in namespace" in capsys.readouterr().out
+
+    head = plan(exp.model_dump(mode="json", by_alias=True))["head"]
+    assert "aimed at pods of deployment/demo in namespace" in head
+
+    row = next(x for x in render_markdown(_watch(exp)).splitlines() if "Blast radius |" in x)
+    assert "`deployment/demo`, not enforced |" in row
+
+
 def test_a_stored_record_of_a_watch_can_be_read_back(watch: Experiment) -> None:
     assert Experiment.model_validate(watch.model_dump(by_alias=True)) == watch
 
