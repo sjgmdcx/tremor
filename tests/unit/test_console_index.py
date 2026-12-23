@@ -163,6 +163,7 @@ def test_the_list_says_what_an_experiment_page_needs(tmp_path: Path) -> None:
     store(tmp_path, result(refuted=True, expect="aborted", file_hash="ab12", abort_cause="probe"))
     first = _index(tmp_path).snapshot().runs[0]
     assert first["hypothesis"].startswith("Deleting one pod")
+    assert first["headline"].endswith("so Tremor stopped the run, as expected")
     assert first["selector"] == "app=web"
     assert first["limit"] == "at most 1 pod"
     assert first["maxPods"] == 1

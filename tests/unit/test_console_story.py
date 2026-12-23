@@ -156,7 +156,7 @@ def test_pods_a_drain_evicted_are_named() -> None:
 
 def test_when_the_run_was_stopped_is_marked_on_the_chart() -> None:
     assert _tell(refuted=True, abort_cause="probe")["stopped"] == {"seconds": 6.0, "text": "Abort"}
-    halted = _tell(refuted=True, abort_cause="kill-switch")["stopped"]
+    halted = _tell(refuted=True, abort_cause="kill-switch", symptoms=[])["stopped"]
     assert halted == {"seconds": 6.0, "text": "Stopped"}
     assert _tell()["stopped"] is None
 
