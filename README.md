@@ -324,7 +324,7 @@ The event has the experiment name, engine, verdict, status, symptoms, dry-run fl
 
 ## Platform sinks
 
-`tremor run` can also tell incident.io, PagerDuty and Komodor how a run went. Each one is off unless you pass its option or set it under `sinks` in the [tool config](#tool-config), takes its credential from an environment variable only, and refuses to start the run if that variable is missing. They send the same sanitised fields as the webhook sink plus the blast-radius namespace, never the whole `report.json`. The kubeconfig context is used only inside a hashed deduplication key. Dry runs send nothing. Each send is recorded in the report under `platformSinks`, without URLs or credentials, and a failed send prints a warning without changing the exit code. Retries follow the webhook sink.
+`tremor run` can also tell incident.io, PagerDuty and Komodor how a run went. Each one is off unless you pass its option or set it under `sinks` in the [tool config](#tool-config), takes its credential from an environment variable only, and refuses to start the run if that variable is missing. They send the same sanitised fields as the webhook sink plus the blast-radius namespace, never the whole `report.json`. The kubeconfig context, or the cluster's UID for a run in a pod, is used only inside a hashed deduplication key. Dry runs send nothing. Each send is recorded in the report under `platformSinks`, without URLs or credentials, and a failed send prints a warning without changing the exit code. Retries follow the webhook sink.
 
 A run needs attention when it is refuted, aborted, or its restore failed.
 
@@ -877,7 +877,7 @@ chaosd:                                # host-stress and runtime-outage
 githubRuns:                            # GitHub-hosted runs from tremor mcp, off unless set
   repo: acme/chaos
   gate: label
-sinks:                                 # used by every tremor run unless a flag overrides them
+sinks:                                 # used by every run unless a flag overrides them
   webhook: {url: https://hooks.example.com/tremor, format: json}
   komodor: {url: https://api.komodor.com/mgmt/v1/events}
 trackers:                              # default for track, status and verify; github or jira

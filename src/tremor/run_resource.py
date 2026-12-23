@@ -5,10 +5,11 @@ before creating it. The Job checks everything again itself, because the runner
 is only a scheduler: the approval must still exist, name this experiment, name
 this Job, and match the Experiment's current spec hash. It must be signed by people on the
 approvers list (see :mod:`tremor.signed_approval`), a change window must allow it now, the
-kill switch must be off, its blast radius must be free, and every configured report store
-must accept a write. Only then does it inject.
+kill switch must be off, its blast radius must be free, every configured sink must have its
+credential, and every configured report store must accept a write. Only then does it inject.
 
-The pod's disk goes with the pod, so after the run the full report is handed to the
+After the run the ``sinks`` in the tool config get their event, as after ``tremor run``.
+The pod's disk goes with the pod, so the full report is handed to the
 stores under ``reports`` in the tool config (see :mod:`tremor.handoff`).
 
 Outcome is written to the pod's termination message as one JSON line, which the
@@ -257,6 +258,20 @@ def run(args: argparse.Namespace) -> int:
         _write_termination(termination, exc.outcome())
         return EXIT_REFUSED
 
+    # A minimal namespace of the options tremor run takes, for the shared run path.
+    run_args = cli._parser().parse_args(
+        ["run", "/dev/null", "--yes", "--report-dir", args.report_dir or DEFAULT_REPORT_DIR]
+    )
+    run_args.file = args.experiment
+    run_args.context = IN_CLUSTER
+    run_args.engine = config.runner.engine
+    run_args.ledger_namespace = args.namespace
+    run_args.started_by = f"tremor-runner (approval {args.approval})"
+    problem = cli.sink_problem(run_args, config)
+    if problem is not None:
+        _write_termination(termination, {"refused": f"{problem}; nothing was run"})
+        return EXIT_REFUSED
+
     stores = build_stores(config, volume_dir=VOLUME_DIR)
     try:
         check_stores(stores)
@@ -283,15 +298,6 @@ def run(args: argparse.Namespace) -> int:
         )
         return EXIT_REFUSED
 
-    # A minimal namespace of the options tremor run takes, for the shared run path.
-    run_args = cli._parser().parse_args(
-        ["run", "/dev/null", "--yes", "--report-dir", args.report_dir or DEFAULT_REPORT_DIR]
-    )
-    run_args.file = args.experiment
-    run_args.context = IN_CLUSTER
-    run_args.engine = config.runner.engine
-    run_args.ledger_namespace = args.namespace
-    run_args.started_by = f"tremor-runner (approval {args.approval})"
     lifecycle = LifecycleState.REVIEW
     try:
         code, summary = cli.execute_run(
@@ -302,6 +308,9 @@ def run(args: argparse.Namespace) -> int:
             approved_by=names(proofs),
             approval_signatures=proofs,
             lifecycle_before=lifecycle,
+            # Before the sinks and the hand-off, so the outcome stands even if the pod
+            # is killed during them.
+            on_outcome=lambda outcome: _write_termination(termination, outcome),
         )
     finally:
         release(leases, args.namespace, lease, holder=args.job_name)
@@ -315,8 +324,6 @@ def run(args: argparse.Namespace) -> int:
             termination, {"refused": summary["error"], "refusal": summary["refusal"]}
         )
         return EXIT_REFUSED
-    # Before the hand-off, so the outcome stands even if the pod is killed during it.
-    _write_termination(termination, summary)
     if stores:
         report = RunReport.from_dir(Path(str(summary["reportJson"])).parent)
         results = [r.to_json() for r in hand_off(stores, report)]
