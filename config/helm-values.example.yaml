@@ -34,6 +34,10 @@ faults:
     namespaces: []                # e.g. [shop, checkout]
   podDeleteChaosMesh:
     namespaces: []
+  scaleDown:
+    namespaces: []
+  rolloutRestart:
+    namespaces: []
   network:                        # needs Chaos Mesh, and runner.engine: chaos-mesh
     namespaces: []
   podStress:                      # needs Chaos Mesh, and runner.engine: chaos-mesh

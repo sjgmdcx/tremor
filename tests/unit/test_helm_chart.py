@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 from tremor import crds
@@ -39,6 +40,8 @@ FAULT_ROLES = {
     "node-stop",
     "host-stress",
     "runtime-outage",
+    "scale-down",
+    "rollout-restart",
     "network",
     "pod-stress",
 }
@@ -214,8 +217,10 @@ def test_no_wildcards_and_no_secrets_anywhere(tmp_path: Path) -> None:
         "faults": {
             "podDelete": {"namespaces": ["a"]},
             "podDeleteChaosMesh": {"namespaces": ["b"]},
-            "network": {"namespaces": ["c"]},
-            "podStress": {"namespaces": ["d"]},
+            "scaleDown": {"namespaces": ["c"]},
+            "rolloutRestart": {"namespaces": ["d"]},
+            "network": {"namespaces": ["e"]},
+            "podStress": {"namespaces": ["f"]},
             "nodeCordon": {"enabled": True},
             "nodeDrain": {"enabled": True},
             "nodeStop": {"enabled": True},
@@ -295,10 +300,11 @@ def test_pod_delete_is_granted_only_in_listed_namespaces(tmp_path: Path) -> None
 
 def test_protected_namespaces_are_refused(tmp_path: Path) -> None:
     for ns in ("kube-system", "kube-public", "kube-node-lease", NAMESPACE):
-        values = {**base_values(), "faults": {"podDelete": {"namespaces": [ns]}}}
-        result = render_raw(values, tmp_path)
-        assert result.returncode != 0, ns
-        assert ns in result.stderr
+        for fault in ("podDelete", "scaleDown", "rolloutRestart"):
+            values = {**base_values(), "faults": {fault: {"namespaces": [ns]}}}
+            result = render_raw(values, tmp_path)
+            assert result.returncode != 0, (fault, ns)
+            assert ns in result.stderr
 
 
 def test_chaos_mesh_pod_delete_and_its_recovery(tmp_path: Path) -> None:
@@ -310,6 +316,36 @@ def test_chaos_mesh_pod_delete_and_its_recovery(tmp_path: Path) -> None:
     # tremor recover runs in the runner, so it may delete a PodChaos a dead Job left.
     assert rbac.can(RUNNER, "delete", "podchaos", group=group, namespace="shop")
     assert not rbac.can(RUNNER, "create", "podchaos", group=group, namespace="shop")
+
+
+def test_scale_down_writes_only_the_scale_subresource(tmp_path: Path) -> None:
+    rbac = Rbac(render(tmp_path, {"faults": {"scaleDown": {"namespaces": ["shop"]}}}))
+    for kind in ("deployments", "statefulsets"):
+        assert rbac.can(JOB, "patch", f"{kind}/scale", group="apps", namespace="shop")
+        assert not rbac.can(JOB, "patch", f"{kind}/scale", group="apps", namespace="default")
+        assert not rbac.can(JOB, "patch", kind, group="apps", namespace="shop")
+        # tremor recover runs in the runner, so it may scale back what a dead Job left.
+        assert rbac.can(RUNNER, "patch", f"{kind}/scale", group="apps", namespace="shop")
+        assert not rbac.can(RUNNER, "patch", kind, group="apps", namespace="shop")
+    assert rbac.can(JOB, "list", "horizontalpodautoscalers", group="autoscaling", namespace="shop")
+    assert not rbac.can(JOB, "delete", "pods", namespace="shop")
+    # Bound per namespace, never cluster-wide.
+    for who in (JOB, RUNNER):
+        assert not rbac.can(who, "patch", "deployments/scale", group="apps")
+
+
+def test_rollout_restart_is_granted_only_in_listed_namespaces(tmp_path: Path) -> None:
+    rbac = Rbac(render(tmp_path, {"faults": {"rolloutRestart": {"namespaces": ["shop"]}}}))
+    for kind in ("deployments", "statefulsets"):
+        for who in (JOB, RUNNER):
+            assert rbac.can(who, "patch", kind, group="apps", namespace="shop")
+            assert not rbac.can(who, "patch", kind, group="apps", namespace="default")
+            assert not rbac.can(who, "patch", f"{kind}/scale", group="apps", namespace="shop")
+            for verb in ("create", "delete", "update"):
+                assert not rbac.can(who, verb, kind, group="apps", namespace="shop")
+    # Bound per namespace, never cluster-wide.
+    for who in (JOB, RUNNER):
+        assert not rbac.can(who, "patch", "deployments", group="apps")
 
 
 def test_network_faults_and_their_recovery(tmp_path: Path) -> None:
@@ -501,7 +537,7 @@ def _expressions(policy: dict[str, Any]) -> str:
 def test_every_policy_matches_only_tremors_own_accounts(tmp_path: Path) -> None:
     """A guard rail for Tremor must never block anyone else's deletes."""
     policies = of_kind(render(tmp_path), "ValidatingAdmissionPolicy")
-    assert len(policies) == 4
+    assert len(policies) == 6
     for policy in policies:
         (condition,) = policy["spec"]["matchConditions"]
         assert "request.userInfo.username in" in condition["expression"]
@@ -521,6 +557,32 @@ def test_deletes_and_evictions_need_a_labelled_namespace(tmp_path: Path) -> None
     # A label cannot open the system namespaces or Tremor's own.
     for ns in ("kube-system", "kube-public", "kube-node-lease", NAMESPACE):
         assert ns in _expressions(policy)
+
+
+@pytest.mark.parametrize(
+    ("guard", "resources"),
+    [
+        ("scale-guard", ["deployments/scale", "statefulsets/scale"]),
+        ("restart-guard", ["deployments", "statefulsets"]),
+    ],
+)
+def test_workload_changes_need_a_labelled_namespace(
+    tmp_path: Path, guard: str, resources: list[str]
+) -> None:
+    policy = _policy(render(tmp_path), guard)
+    (rule,) = policy["spec"]["matchConstraints"]["resourceRules"]
+    assert rule["apiGroups"] == ["apps"]
+    assert rule["operations"] == ["UPDATE"]
+    assert rule["resources"] == resources
+    assert f"{api_group()}/chaos" in _expressions(policy)
+    for ns in ("kube-system", "kube-public", "kube-node-lease", NAMESPACE):
+        assert ns in _expressions(policy)
+
+
+def test_the_restart_guard_and_the_engine_agree_on_the_annotation(tmp_path: Path) -> None:
+    from tremor.engines.workloads import RESTART_ANNOTATION
+
+    assert RESTART_ANNOTATION in json.dumps(_policy(render(tmp_path), "restart-guard"))
 
 
 def test_the_chaos_label_follows_the_owner(tmp_path: Path) -> None:

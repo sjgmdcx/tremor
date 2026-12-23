@@ -1,0 +1,35 @@
+apiVersion: tremor.sjgmdcx.github.io/v1alpha1
+kind: Experiment
+metadata:
+  name: demo-survives-rollout-restart
+spec:
+  description: Restart the demo Deployment's rollout and check it keeps answering throughout.
+  hypothesis: >-
+    Replacing every demo pod in a rolling restart does not interrupt the service, and
+    the rollout finishes within 90 seconds of the end of the fault window.
+  steadyState:
+    allowedHosts:
+      - 127.0.0.1
+    intervalSeconds: 2
+    probes:
+      - name: demo-responds
+        type: http
+        url: http://127.0.0.1:30080/
+        expectStatus: 200
+        timeoutSeconds: 2
+        toleratedFailures: 2  # a brief blip while endpoints update is not a refutation
+  fault:
+    type: rollout-restart
+    workload:
+      kind: Deployment
+      name: demo
+  blastRadius:
+    namespace: tremor-demo
+    labelSelector: app=demo
+    maxPods: 3  # a restart replaces every pod
+  abortConditions:
+    - probe: demo-responds
+      consecutiveFailures: 3
+  duration: 30s
+  restore:
+    timeoutSeconds: 90

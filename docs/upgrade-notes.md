@@ -14,6 +14,14 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 
 - `faults.podDeleteChaosMesh` already lets run Jobs create any `PodChaos`, so it now allows `container-kill` in the same namespaces.
 
+## Workload faults
+
+**New**
+
+- Two fault types, `scale-down` and `rollout-restart`, act on one Deployment or StatefulSet. See [Workload faults](../README.md#workload-faults). The chart grants neither until you list namespaces under `faults.scaleDown.namespaces` or `faults.rolloutRestart.namespaces`.
+- Two admission policies, the scale guard and the restart guard, limit what Tremor's accounts may change on a workload.
+- The Experiment CRD accepts the new types. If you manage CRDs outside the chart, apply `deploy/crds/` before using them.
+
 ## Schedules and change windows
 
 **Do this if you install the CRDs yourself**

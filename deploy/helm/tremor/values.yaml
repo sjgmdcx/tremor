@@ -80,6 +80,14 @@ faults:
   # (runner.engine: chaos-mesh in the tool config). The runner may delete a PodChaos a dead Job left behind.
   podDeleteChaosMesh:
     namespaces: []
+  # Lower the replica count of a Deployment or StatefulSet, and put it back. Writes only
+  # the scale subresource. The runner may scale back what a dead Job left down.
+  scaleDown:
+    namespaces: []
+  # Restart a Deployment's or StatefulSet's rollout. RBAC cannot grant less than a patch
+  # of the workload, so keep guardRails on: they limit it to the restart annotation.
+  rolloutRestart:
+    namespaces: []
   # Network latency, loss, partition and bandwidth through a Chaos Mesh NetworkChaos.
   # Needs runner.engine: chaos-mesh in the tool config.
   network:
@@ -107,8 +115,10 @@ faults:
 
 # Admission policies the API server enforces on the runner and Job accounts, and on
 # nobody else:
-# - pods are deleted or evicted only in namespaces labelled <API group>/chaos=allowed,
-#   and Chaos Mesh objects are held to the same rule;
+# - pods are deleted or evicted, and workloads scaled down or restarted, only in
+#   namespaces labelled <API group>/chaos=allowed, and Chaos Mesh objects are held to the
+#   same rule;
+# - a workload's restart annotation is all that Tremor may change besides its scale;
 # - the runner creates only run Jobs, with this chart's image, command and account.
 # The label is the namespace owner's consent, on top of faults.* above. Turn this off
 # only if another policy engine enforces the same.
