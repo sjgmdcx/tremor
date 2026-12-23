@@ -441,14 +441,16 @@ def _milliseconds(text: str) -> int:
 class NetworkPeer(_Model):
     """The other end of the traffic a network fault touches.
 
-    Either pods in the blast radius's own namespace, or address ranges. Leave the peer
-    out to touch all of the target pods' traffic.
+    Pods in the blast radius's own namespace, address ranges, or the Kubernetes API
+    server. Leave the peer out to touch all of the target pods' traffic.
     """
 
     label_selector: NonBlank | None = None
     #: Refuse to inject if more pods than this match ``labelSelector``. Pods only.
     max_pods: int | None = Field(default=None, ge=1, le=MAX_PODS_CEILING)
     cidrs: list[str] | None = level(INTERNAL, default=None, min_length=1, max_length=20)
+    #: The cluster's own API server. Tremor looks its addresses up when the run starts.
+    api_server: bool | None = None
 
     @field_validator("cidrs")
     @classmethod
@@ -472,9 +474,11 @@ class NetworkPeer(_Model):
 
     @model_validator(mode="after")
     def _one_kind(self) -> NetworkPeer:
-        if (self.label_selector is None) == (self.cidrs is None):
-            raise ValueError("peer needs exactly one of labelSelector or cidrs")
-        if self.cidrs is not None and self.max_pods is not None:
+        if self.api_server is False:
+            raise ValueError("peer apiServer can only be true; leave it out otherwise")
+        if [self.label_selector, self.cidrs, self.api_server].count(None) != 2:
+            raise ValueError("peer needs exactly one of labelSelector, cidrs or apiServer")
+        if self.label_selector is None and self.max_pods is not None:
             raise ValueError("peer maxPods applies only to labelSelector")
         return self
 
@@ -485,6 +489,8 @@ class NetworkPeer(_Model):
     def __str__(self) -> str:
         if self.cidrs is not None:
             return ", ".join(self.cidrs)
+        if self.api_server:
+            return "the Kubernetes API server"
         return f"pods matching {self.label_selector!r}"
 
 
@@ -494,12 +500,12 @@ class _NetworkFault(_Model):
     def _shaped_traffic(self) -> str:
         """The traffic a latency, loss or bandwidth fault touches.
 
-        Linux shapes packets as they leave, so an address range outside the cluster is
+        Linux shapes packets as they leave, so traffic with anything but peer pods is
         only shaped in one direction.
         """
         if self.peer is None:
             return "on all traffic leaving the pods"
-        if self.peer.cidrs is not None:
+        if self.peer.label_selector is None:
             return f"on traffic to {self.peer}"
         return f"on traffic to and from {self.peer}"
 

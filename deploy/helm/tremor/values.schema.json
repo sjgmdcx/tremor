@@ -380,6 +380,9 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "apiServer": {
+              "type": "boolean"
+            },
             "namespaces": {
               "type": "array",
               "uniqueItems": true,

@@ -104,6 +104,10 @@ def test_ambiguous_or_extreme_rates_are_refused(valid_yaml: str, rate: str) -> N
         {"cidrs": ["203.0.113.0/24"], "maxPods": 2},
         {"labelSelector": "app=db", "maxPods": 11},
         {"labelSelector": "app=db", "namespace": "other"},
+        {"apiServer": False},
+        {"apiServer": True, "cidrs": ["203.0.113.0/24"]},
+        {"apiServer": True, "labelSelector": "app=db"},
+        {"apiServer": True, "maxPods": 2},
     ],
 )
 def test_bad_peers_are_refused(valid_yaml: str, peer: dict[str, Any]) -> None:
@@ -140,6 +144,14 @@ def test_a_bare_address_becomes_a_single_host_range(valid_yaml: str) -> None:
                 "peer": {"cidrs": ["203.0.113.0/24"]},
             },
             "1mbit limit on traffic to 203.0.113.0/24",
+        ),
+        (
+            {"type": "network-partition", "peer": {"apiServer": True}},
+            "no traffic to and from the Kubernetes API server",
+        ),
+        (
+            {"type": "network-latency", "latency": "2s", "peer": {"apiServer": True}},
+            "2s latency on traffic to the Kubernetes API server",
         ),
     ],
 )

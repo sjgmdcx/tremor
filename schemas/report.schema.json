@@ -547,7 +547,8 @@
         "details": {
           "additionalProperties": true,
           "title": "Details",
-          "type": "object"
+          "type": "object",
+          "x-tremor-sensitivity": "internal"
         }
       },
       "required": [
@@ -897,7 +898,7 @@
     },
     "NetworkPeer": {
       "additionalProperties": false,
-      "description": "The other end of the traffic a network fault touches.\n\nEither pods in the blast radius's own namespace, or address ranges. Leave the peer\nout to touch all of the target pods' traffic.",
+      "description": "The other end of the traffic a network fault touches.\n\nPods in the blast radius's own namespace, address ranges, or the Kubernetes API\nserver. Leave the peer out to touch all of the target pods' traffic.",
       "properties": {
         "labelSelector": {
           "anyOf": [
@@ -943,6 +944,18 @@
           "default": null,
           "title": "Cidrs",
           "x-tremor-sensitivity": "internal"
+        },
+        "apiServer": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Apiserver"
         }
       },
       "title": "NetworkPeer",

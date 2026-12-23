@@ -155,8 +155,13 @@ class Rbac:
         *,
         group: str = "",
         namespace: str | None = None,
+        name: str | None = None,
     ) -> bool:
+        """``name`` checks one object, against a rule's ``resourceNames``."""
         for rule in self.rules_for(who, namespace):
+            only = rule.get("resourceNames")
+            if name is not None and only and name not in only:
+                continue
             if (
                 group in rule.get("apiGroups", [])
                 and resource in rule.get("resources", [])

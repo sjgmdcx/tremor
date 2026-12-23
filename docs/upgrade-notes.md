@@ -2,6 +2,18 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## Losing the API server
+
+**New**
+
+- Network faults take `peer: {apiServer: true}`, to cut chosen pods off from the Kubernetes API server or slow their calls to it. It is meant for managed clusters, but has only been run on kind. See [Losing the API server](api-server-loss.md).
+- The chart's `faults.network.apiServer` gives run Jobs the extra rights it needs. It is off by default.
+
+**Changed behaviour**
+
+- Every network fault now refuses pods labelled as Chaos Mesh, Tremor or a konnectivity agent, because the fault is undone through them.
+- The JSON Schema of `report.json` marks `injection.details` as `internal`. It can now hold the API server's addresses.
+
 ## Krkn-AI
 
 **New**
