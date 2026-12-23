@@ -411,7 +411,8 @@ def test_a_full_store_drops_the_session_unused_longest() -> None:
     now = [0.0]
     store = SessionStore(idle_seconds=3600, max_sessions=2, clock=lambda: now[0])
     first, second = store.create(LATEST), store.create(LATEST)
-    assert first is not None and second is not None
+    assert first is not None
+    assert second is not None
     now[0] = 90.0
     assert store.get(first) == LATEST
     third = store.create(LATEST)
