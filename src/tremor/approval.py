@@ -4,6 +4,8 @@ An approval says that a named person reviewed one exact version of an experiment
 file and agreed it may run. The record stores the SHA-256 of the file's bytes, so
 any edit, however small, invalidates it and the file must be approved again.
 
+The in-cluster runner uses signed approvals instead; see :mod:`tremor.signed_approval`.
+
 This is a record of a claim, not authentication: ``approvedBy`` is whatever name was
 passed to ``tremor approve``. The protection comes from keeping approvals in a place
 only reviewers can write to, such as a protected branch, and from ``tremor run
