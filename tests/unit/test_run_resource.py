@@ -6,6 +6,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 import yaml
@@ -347,3 +348,108 @@ def test_a_window_that_closes_during_the_checks_is_still_a_refusal(
     monkeypatch.setattr(run_resource, "refuse_now", lambda windows, exp: None)
     _refused(tmp_path, engine, "release-week")
     assert cluster.leases.objects == {}
+
+
+# --- sinks ------------------------------------------------------------------------------
+
+ALL_SINKS = """
+sinks:
+  webhook: {url: "https://hooks.example.com/tremor"}
+  incidentIo: {url: "https://alerts.example.com/v2/http/source"}
+  pagerduty: {trigger: true}
+  komodor: {url: "https://events.example.com/komodor"}
+"""
+SINK_CREDENTIALS = (
+    "TREMOR_SINK_SECRET",
+    "TREMOR_INCIDENT_IO_TOKEN",
+    "TREMOR_PAGERDUTY_ROUTING_KEY",
+    "TREMOR_KOMODOR_API_KEY",
+)
+
+
+@pytest.fixture
+def posts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every sink configured, with its credential, and the hosts that were sent to."""
+    use_config(tmp_path, monkeypatch, ALL_SINKS)
+    for name in SINK_CREDENTIALS:
+        monkeypatch.setenv(name, "s3cret")
+    sent: list[str] = []
+
+    def post(url: str, body: bytes, headers: dict[str, str], timeout: float) -> int:
+        sent.append(str(urlsplit(url).hostname))
+        return 202
+
+    monkeypatch.setattr("tremor.sink._default_post", post)
+    return sent
+
+
+def test_a_job_sends_to_every_sink_in_the_tool_config(
+    cluster: FakeCluster, engine: dict[str, Any], tmp_path: Path, posts: list[str]
+) -> None:
+    code, summary = _run(tmp_path)
+    assert code == 0
+    assert posts == [
+        "hooks.example.com",
+        "alerts.example.com",
+        "events.pagerduty.com",
+        "events.example.com",
+    ]
+    report = json.loads(Path(summary["reportJson"]).read_text(encoding="utf-8"))
+    assert report["sink"]["delivered"] is True
+    assert [d["platform"] for d in report["platformSinks"]] == [
+        "incident_io",
+        "pagerduty",
+        "komodor",
+    ]
+
+
+@pytest.mark.parametrize("missing", SINK_CREDENTIALS)
+def test_a_sink_without_its_credential_is_refused_before_the_fault(
+    cluster: FakeCluster,
+    engine: dict[str, Any],
+    tmp_path: Path,
+    posts: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    missing: str,
+) -> None:
+    monkeypatch.delenv(missing)
+    _refused(tmp_path, engine, f"in the tool config needs {missing} to be set")
+    assert posts == []
+    assert cluster.leases.objects == {}
+
+
+def test_the_outcome_is_on_record_before_anything_is_sent(
+    cluster: FakeCluster,
+    engine: dict[str, Any],
+    tmp_path: Path,
+    posts: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # An unreachable sink takes a while to give up on, and the pod can die meanwhile.
+    early: list[str] = []
+
+    def post(url: str, body: bytes, headers: dict[str, str], timeout: float) -> int:
+        early.append(json.loads((tmp_path / "termination-log").read_text("utf-8"))["verdict"])
+        return 400
+
+    monkeypatch.setattr("tremor.sink._default_post", post)
+    code, summary = _run(tmp_path)
+    assert early == ["held"] * 4
+    assert code == 0
+    assert summary["verdict"] == "held"
+
+
+def test_the_stored_report_says_what_the_sinks_did(
+    cluster: FakeCluster,
+    engine: dict[str, Any],
+    tmp_path: Path,
+    volume: Path,
+    posts: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    use_config(tmp_path, monkeypatch, ALL_SINKS + "reports:\n  volume: {claim: tremor-reports}\n")
+    _run(tmp_path)
+    (stored,) = volume.glob("demo-survives-pod-loss/*/report.json")
+    report = json.loads(stored.read_text(encoding="utf-8"))
+    assert report["sink"]["delivered"] is True
+    assert len(report["platformSinks"]) == 3

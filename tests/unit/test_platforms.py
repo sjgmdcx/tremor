@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from tremor import cli, sink
+from tremor.kube import IN_CLUSTER
 from tremor.platforms import (
     INCIDENT_IO_TOKEN_ENV,
     KOMODOR_API_KEY_ENV,
@@ -109,6 +110,22 @@ def test_dedup_key_is_stable_and_hides_the_context(valid_yaml: str) -> None:
     assert dedup_key(result) != dedup_key(other_context)
     assert dedup_key(result).startswith("tremor-")
     assert CONTEXT not in dedup_key(result)
+
+
+def test_dedup_key_tells_in_cluster_runs_on_two_clusters_apart(valid_yaml: str) -> None:
+    # Every run Job has the same context name, so a hold on one cluster must not
+    # resolve another cluster's alert.
+    first = _held(valid_yaml).model_copy(update={"context": IN_CLUSTER, "cluster_uid": "uid-1"})
+    second = first.model_copy(update={"cluster_uid": "uid-2"})
+
+    assert dedup_key(first) != dedup_key(second)
+    assert dedup_key(first) == dedup_key(first.model_copy())
+
+
+def test_dedup_key_of_a_named_context_ignores_the_cluster_uid(valid_yaml: str) -> None:
+    result = _held(valid_yaml)
+
+    assert dedup_key(result) == dedup_key(result.model_copy(update={"cluster_uid": "uid-1"}))
 
 
 # incident.io
