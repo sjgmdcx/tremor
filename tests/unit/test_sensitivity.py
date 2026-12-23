@@ -64,6 +64,7 @@ def test_free_text_and_address_fields_are_never_public() -> None:
     schema = _schema()
     pairs = _walk(schema, schema.get("$defs", {}))
     risky = {"url", "query", "detail", "allowedHosts", "abortReason", "haltNote", "error"}
+    risky.add("details")  # may hold network addresses
     leaves = [(p, s) for p, s in pairs if p.rsplit(".", 1)[-1] in risky]
     assert leaves
     bad = [p for p, s in leaves if s.get(KEY) != "internal"]
