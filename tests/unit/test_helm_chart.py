@@ -863,3 +863,31 @@ changeWindows:
     rendered = yaml.safe_load(named(docs, "ConfigMap", "tremor-config")["data"]["config.yaml"])
     config = ToolConfig.model_validate(rendered)
     assert config.change_windows == ToolConfig.model_validate(yaml.safe_load(text)).change_windows
+
+
+POD_FAULTS = ("podDelete", "podDeleteChaosMesh", "network", "podStress")
+
+
+@pytest.mark.parametrize("fault", [*POD_FAULTS, "scaleDown", "rolloutRestart"])
+def test_pod_faults_can_find_their_pods_and_read_the_budgets(tmp_path: Path, fault: str) -> None:
+    rbac = Rbac(render(tmp_path, {"faults": {fault: {"namespaces": ["shop"]}}}))
+    for kind in ("deployments", "statefulsets"):
+        assert rbac.can(JOB, "get", kind, group="apps", namespace="shop")
+        assert not rbac.can(JOB, "get", kind, group="apps", namespace="default")
+        if fault in POD_FAULTS:
+            assert not rbac.can(JOB, "patch", kind, group="apps", namespace="shop")
+    budgets = {"group": "policy", "namespace": "shop"}
+    # Stress leaves pods running, so no budget is checked.
+    assert rbac.can(JOB, "list", "poddisruptionbudgets", **budgets) == (fault != "podStress")
+    for verb in ("create", "patch", "update", "delete"):
+        assert not rbac.can(JOB, verb, "poddisruptionbudgets", **budgets)
+
+
+@pytest.mark.parametrize(
+    "fault", ["nodeCordon", "nodeDrain", "nodeStop", "hostStress", "runtimeOutage"]
+)
+def test_node_faults_can_watch_the_pods_of_a_workload(tmp_path: Path, fault: str) -> None:
+    rbac = Rbac(render(tmp_path, {"faults": {fault: {"enabled": True}}}))
+    for kind in ("deployments", "statefulsets"):
+        assert rbac.can(JOB, "get", kind, group="apps", namespace="shop")
+        assert not rbac.can(JOB, "patch", kind, group="apps", namespace="shop")

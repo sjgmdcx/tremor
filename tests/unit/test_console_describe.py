@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 import yaml
 
-from tremor.console.describe import as_yaml, deliveries, effect, limit, plan, schedule
+from tremor.console.describe import as_yaml, deliveries, effect, limit, plan, schedule, selector
 from tremor.platforms import PlatformDelivery
 from tremor.sink import SinkDelivery
 
@@ -165,3 +165,35 @@ def test_the_experiment_as_yaml_leaves_out_what_was_never_set() -> None:
     text = as_yaml(_experiment())
     assert "null" not in text
     assert yaml.safe_load(text)["blastRadius"]["labelSelector"] == "app=web"
+
+
+@pytest.mark.parametrize(
+    ("radius", "head", "most", "short"),
+    [
+        (
+            {"workloadRef": WORKLOAD, "maxPods": 2},
+            "Deletes up to 2 pods of deployment/web in namespace shop.",
+            "at most 2 pods",
+            "deployment/web",
+        ),
+        (
+            {"labelSelector": "app=web", "percent": 50, "excludeLabels": ["keep", "tier=db"]},
+            "Deletes 50% of the pods (at most 10) matching app=web, except those labelled keep or "
+            "tier=db, in namespace shop.",
+            "50% of the pods, at most 10 pods",
+            "app=web, except keep or tier=db",
+        ),
+    ],
+)
+def test_richer_targeting(radius: dict[str, Any], head: str, most: str, short: str) -> None:
+    found = _experiment(blastRadius={"namespace": "shop", **radius})
+    assert plan(found)["head"] == head
+    assert limit(found) == most
+    assert selector(found) == short
+
+
+def test_a_run_that_may_break_a_budget_says_so() -> None:
+    radius = {"namespace": "shop", "labelSelector": "app=web", "podDisruptionBudgets": "ignore"}
+    says = "Ignores PodDisruptionBudgets."
+    assert says in plan(_experiment(blastRadius=radius))["lines"]
+    assert says not in plan(_experiment())["lines"]

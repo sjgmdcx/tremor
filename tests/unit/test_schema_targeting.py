@@ -123,7 +123,16 @@ def test_the_pods_in_words(valid_yaml: str, radius: dict[str, Any], text: str) -
     assert _exp(valid_yaml, radius).blast_radius.pods_text() == text
 
 
-def test_the_limit_in_words(valid_yaml: str) -> None:
-    assert _exp(valid_yaml, {}).blast_radius.limit_text() == "up to 1 pod(s)"
-    capped = _exp(valid_yaml, {"percent": 50, "maxPods": 4}).blast_radius
-    assert capped.limit_text() == "50% of the pods (at most 4)"
+@pytest.mark.parametrize(
+    ("radius", "text"),
+    [
+        ({}, "up to 1 pod(s) matching 'app=demo'"),
+        ({"percent": 50, "maxPods": 4}, "50% of the pods matching 'app=demo' (at most 4)"),
+        (
+            {"podDisruptionBudgets": "ignore"},
+            "up to 1 pod(s) matching 'app=demo', ignoring PodDisruptionBudgets",
+        ),
+    ],
+)
+def test_the_blast_radius_in_words(valid_yaml: str, radius: dict[str, Any], text: str) -> None:
+    assert _exp(valid_yaml, radius).blast_radius.text() == text
