@@ -26,7 +26,7 @@ Tremor then checks the system is healthy, injects the fault, watches the probes,
 | --- | --- | --- | --- |
 | `pod-delete` | Deletes pods in the blast radius | Tremor, or Chaos Mesh with `--engine chaos-mesh` | On kind |
 | `scale-down` | Lowers a Deployment's or StatefulSet's replica count, then puts it back | Tremor | Deployment on kind |
-| `rollout-restart` | Replaces every pod of a Deployment or StatefulSet at its own rollout pace | Tremor | Deployment on kind |
+| `rollout-restart` | Replaces every pod of a Deployment or StatefulSet at its own rollout pace | Tremor | On kind |
 | `network-latency`, `network-loss`, `network-partition`, `network-bandwidth` | Delays, drops, cuts or caps pods' traffic | Chaos Mesh only | On kind |
 | `pod-stress` | Uses up CPU or memory inside one container of a pod | Chaos Mesh only | On kind |
 | `container-kill` | Kills one container and leaves the pod in place | Chaos Mesh only | On kind |
@@ -58,6 +58,7 @@ Whether this gap matters to enough teams is an open question we are testing, not
 
 ### What works today
 
+- **Getting started:** `tremor init` writes [starter experiments](docs/starters.md) for a workload, as Kubernetes resources that Flux or Argo CD can deliver.
 - **Running experiments:** the faults above, [HTTP, Prometheus and Kubernetes probes](#probes), abort, restore, and the [fault ledger](#fault-ledger-and-recovery) that lets `tremor recover` clean up after a killed run.
 - **Control:** [plan, approve and run](#staged-commands-and-approval) as separate steps, lifecycle states, [change windows and freeze dates](#change-windows), and one [tool config](#tool-config) for an organisation's settings.
 - **In the cluster:** a [runner](#in-cluster-runner) that starts a Job for each approved `Experiment` resource, a [distroless image](#runner-image) and a Helm chart with separate permissions for each fault type and [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces) that limit where they apply. Experiments can [recur on a schedule](docs/runner.md#schedules).
@@ -94,11 +95,12 @@ Reports land in `tremor-reports/<experiment>/<timestamp>/report.md` and `report.
 Other commands:
 
 ```sh
+uv run tremor init web checkout --namespace shop --replicas 4 --url URL   # first experiments for your own app
 uv run tremor validate examples/kind/demo-pod-delete.tremor.yaml
 uv run tremor run FILE --context kind-tremor --dry-run   # pick targets, change nothing
 ```
 
-`tremor run` asks for confirmation and shows the namespace, selector and context first. `--yes` skips the prompt for CI.
+`tremor run` asks for confirmation and shows the namespace, selector and context first. `--yes` skips the prompt for CI. `tremor init` writes a set for a web, worker or stateful workload: see [Starter experiments](docs/starters.md).
 
 ## Experiment file
 
@@ -716,7 +718,7 @@ What to know before using them:
 - **Other controllers.** An operator, or a GitOps tool that manages `replicas`, may put the count back during the run. The report's restore line says so if it did.
 - **A stuck StatefulSet** can wait for a broken pod for ever, even with its old template back. Tremor cannot delete pods with these permissions, so it lists that as a manual step.
 - **Permissions.** `scale-down` writes only the `scale` subresource. `rollout-restart` needs `patch` on the workload, which RBAC cannot narrow, so in a cluster the chart's [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces) limit it to the restart annotation.
-- **Tested.** Both run end to end on kind with a Deployment, including a restart that cannot finish and `tremor recover` after a SIGKILL. StatefulSets are covered by unit tests only.
+- **Tested.** Both run end to end on kind with a Deployment, including a restart that cannot finish and `tremor recover` after a SIGKILL. A StatefulSet restart that finishes runs on kind too. Scaling one down is covered by unit tests only.
 
 ## Network faults
 

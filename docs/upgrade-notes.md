@@ -14,6 +14,12 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 
 - `tremor observe --verdict-port` answers 400 to any `require` other than `steady`. It used to ignore the query.
 
+## Starter experiments
+
+**New**
+
+- `tremor init` writes starter experiments for a web, worker or stateful workload into `experiments/`. It changes nothing that is there. See [Starter experiments](starters.md).
+
 ## Targeting
 
 **Do this before you upgrade a cluster**
