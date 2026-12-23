@@ -28,6 +28,8 @@ from pydantic import ValidationError
 
 from tremor import github_runs, s3
 from tremor.apigroup import API_GROUP_ENV, ApiGroupError, ResolvedGroup, resolve_api_group
+from tremor.console.approvals import SIGNING_KEY_ENV
+from tremor.console.signin import CLIENT_SECRET_ENV
 from tremor.jira import JIRA_EMAIL_ENV, JIRA_TOKEN_ENV
 from tremor.otlp import OtlpError, exporter_headers
 from tremor.platforms import (
@@ -57,6 +59,8 @@ CREDENTIALS: dict[str, tuple[str, ...]] = {
     "githubRuns": (github_runs.TOKEN_ENV,),
     # Not required: a Job can use workload identity instead. See _check_bucket.
     "reports.bucket": (s3.ACCESS_KEY_ENV, s3.SECRET_KEY_ENV),
+    "console.signIn": (CLIENT_SECRET_ENV,),
+    "approvals.consoleKey": (SIGNING_KEY_ENV,),
 }
 
 #: Key names that look like a credential. Matched after removing - and _ and lowering.
@@ -132,6 +136,8 @@ def _validation_problems(exc: ValidationError) -> list[Problem]:
         loc = err["loc"]
         if loc[:1] == ("allowedContexts",):
             loc = loc[:2] + loc[3:]  # drop the kind of entry, which is not in the file
+        elif loc[:2] == ("approvals", "approvers"):
+            loc = loc[:3] + loc[4:]
         key = ".".join(str(part) for part in loc)
         last = str(err["loc"][-1]) if err["loc"] else ""
         if err["type"] == "extra_forbidden":
@@ -209,6 +215,21 @@ def _check_bucket(config: ToolConfig, env: Mapping[str, str], report: CheckRepor
         )
 
 
+def _check_approvals(config: ToolConfig, report: CheckReport) -> None:
+    signs_in = [e.name for e in config.approvals.entries() if e.sign_in is not None]
+    if not signs_in:
+        return
+    who = ", ".join(signs_in)
+    if config.console.sign_in is None:
+        report.warnings.append(
+            Problem("console.signIn", f"not set, so nobody can sign in to the console as {who}")
+        )
+    if config.approvals.console_key is None:
+        report.warnings.append(
+            Problem("approvals.consoleKey", f"not set, so {who} cannot approve in the console")
+        )
+
+
 def _check_otlp(config: ToolConfig, env: Mapping[str, str], report: CheckReport) -> None:
     if config.telemetry.otlp is None:
         return
@@ -255,6 +276,8 @@ def _configured_sections(config: ToolConfig) -> list[str]:
         "trackers.github": config.trackers.github,
         "trackers.jira": config.trackers.jira,
         "githubRuns": config.github_runs,
+        "console.signIn": config.console.sign_in,
+        "approvals.consoleKey": config.approvals.console_key,
     }
     return [section for section, value in present.items() if value is not None]
 
@@ -321,6 +344,7 @@ def check_config(
     _check_files(config, report)
     _check_bucket(config, env, report)
     _check_otlp(config, env, report)
+    _check_approvals(config, report)
     for section in _configured_sections(config):
         for name in CREDENTIALS[section]:
             present = bool(env.get(name))
@@ -348,6 +372,29 @@ def _reports_line(config: ToolConfig) -> str:
     if bucket is not None:
         stores.append(f"bucket {bucket.name}")
     return ", ".join(stores) or "none, so each run Job's report is lost with its pod"
+
+
+def _approvers_line(config: ToolConfig) -> str:
+    approvals = config.approvals
+    if not approvals.approvers:
+        return "anyone by name locally; nobody can approve in the cluster"
+    people: list[str] = []
+    for entry in approvals.entries():
+        ways = [
+            way
+            for way, has in (
+                ("SSH key", bool(entry.ssh_keys)),
+                ("console sign-in", entry.sign_in is not None),
+            )
+            if has
+        ]
+        people.append(f"{entry.name} ({' or '.join(ways) or 'name only'})")
+    line = ", ".join(people)
+    if approvals.four_eyes:
+        return f"{line}; two must sign"
+    if not any(entry.can_sign for entry in approvals.entries()):
+        return f"{line}; nobody can approve in the cluster"
+    return line
 
 
 def _telemetry_line(config: ToolConfig) -> str:
@@ -386,8 +433,10 @@ def summary(
         lines.append(f"tracker: jira {config.trackers.jira.project}")
     else:
         lines.append("tracker: none")
-    approvers = config.approvals.names()
-    lines.append(f"approvers: {', '.join(approvers) if approvers else 'anyone'}")
+    lines.append(f"approvers: {_approvers_line(config)}")
+    if config.console.sign_in is not None:
+        sign_in = config.console.sign_in
+        lines.append(f"console sign-in: {sign_in.issuer}, at {sign_in.url}")
     windows = config.change_windows
     if windows.allowed:
         names = ", ".join(w.name for w in windows.allowed)

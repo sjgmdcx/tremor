@@ -21,7 +21,9 @@ SIGN_IN = {
 }
 
 
-def _check(tmp_path: Path, config: dict[str, Any], env: dict[str, str] | None = None) -> CheckReport:
+def _check(
+    tmp_path: Path, config: dict[str, Any], env: dict[str, str] | None = None
+) -> CheckReport:
     path = tmp_path / "tremor.yaml"
     path.write_text(yaml.safe_dump({"allowedContexts": ["kind-tremor"], **config}))
     path.chmod(0o600)
@@ -80,8 +82,7 @@ def test_the_consoles_credentials_are_listed(tmp_path: Path) -> None:
         (False, "approvers: alice (SSH key), bob (console sign-in), carol (name only)"),
         (
             True,
-            "approvers: alice (SSH key), bob (console sign-in), carol (name only); "
-            "two must sign",
+            "approvers: alice (SSH key), bob (console sign-in), carol (name only); two must sign",
         ),
     ],
 )

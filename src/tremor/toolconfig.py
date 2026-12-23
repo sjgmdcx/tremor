@@ -321,6 +321,23 @@ class Approver(_Model):
         return bool(self.ssh_keys) or self.sign_in is not None
 
 
+def _approver_kind(value: Any) -> str | None:
+    if isinstance(value, str):
+        return "name"
+    return "approver" if isinstance(value, (dict, Approver)) else None
+
+
+#: A bare name, or a person and how they sign.
+ApproverEntry = Annotated[
+    Annotated[str, Tag("name")] | Annotated[Approver, Tag("approver")],
+    Discriminator(
+        _approver_kind,
+        custom_error_type="approver",
+        custom_error_message="must be a name, or a mapping with name and sshKeys or signIn",
+    ),
+]
+
+
 class ApprovalSettings(_Model):
     """Who may approve experiments.
 
@@ -330,7 +347,7 @@ class ApprovalSettings(_Model):
     ``sshKeys`` or ``signIn``. Names are matched without regard to case.
     """
 
-    approvers: list[str | Approver] = Field(default_factory=list)
+    approvers: list[ApproverEntry] = Field(default_factory=list)
     #: Two different approvers must sign each approval. Applies in the cluster.
     four_eyes: bool = False
     #: How long after signing an approval may still start a run. A schedule's does not age.
