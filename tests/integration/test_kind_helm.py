@@ -105,6 +105,9 @@ def test_crds_are_in_the_group_the_values_chose() -> None:
         (JOB, "get", "secrets", NS, False),
         (JOB, "create", "pods", "tremor-demo", False),
         (JOB, "patch", f"experiments.{api_group()}", NS, False),
+        (JOB, "create", "events", "tremor-demo", True),
+        (JOB, "create", "events", "default", False),
+        (RUNNER, "create", "events", "tremor-demo", False),
         # The runner schedules and reads; it never injects and reads no Secrets.
         (RUNNER, "create", "jobs.batch", NS, True),
         (RUNNER, "create", "jobs.batch", "tremor-demo", False),
@@ -737,6 +740,37 @@ def _logs(job: str | None) -> str:
 FINISHED = {"Completed", "Failed", "Refused"}
 
 
+def _run_events(run_id: str) -> dict[str, dict[str, Any]]:
+    """The Events a run wrote in the demo namespace, by reason."""
+    out = kubectl("-n", DEMO, "get", "events", "--field-selector", "source=tremor", "-o", "json")
+    return {e["reason"]: e for e in json.loads(out)["items"] if run_id in e["message"]}
+
+
+def _runner_metrics() -> str:
+    """Every replica's metrics, through a port-forward, which no NetworkPolicy blocks."""
+    selector = "app.kubernetes.io/name=tremor,app.kubernetes.io/component=runner"
+    pods = kubectl("-n", NS, "get", "pods", "-l", selector, "-o", "name").split()
+    assert pods
+    text = ""
+    for pod in pods:
+        forward = subprocess.Popen(  # noqa: S603
+            ["kubectl", "--context", CONTEXT, "-n", NS, "port-forward", pod, ":metrics"],  # noqa: S607
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            assert forward.stdout is not None
+            line = forward.stdout.readline()  # Forwarding from 127.0.0.1:PORT -> 9464
+            port = line.split("127.0.0.1:")[1].split()[0]
+            url = f"http://127.0.0.1:{port}/metrics"
+            with urllib.request.urlopen(url, timeout=10) as resp:
+                text += resp.read().decode("utf-8")
+        finally:
+            forward.terminate()
+            forward.wait()
+    return text
+
+
 def test_a_run_in_an_unlabelled_namespace_changes_nothing(
     tmp_path: Path, reports_reader: dict[str, Any]
 ) -> None:
@@ -768,6 +802,19 @@ def test_a_basic_run_with_only_the_charts_permissions(
     pod = json.loads(kubectl("-n", NS, "get", "pods", "-l", f"job-name={job}", "-o", "json"))
     (job_pod,) = pod["items"]
     assert job_pod["spec"]["serviceAccountName"] == "tremor-job"
+
+    # The deleted pod says who deleted it, and the leader counted the run.
+    events = _run_events(status["runId"])
+    assert set(events) == {"ChaosInjected", "ChaosRestored"}, detail
+    assert events["ChaosInjected"]["involvedObject"]["kind"] == "Pod"
+    assert events["ChaosInjected"]["involvedObject"]["uid"]
+    # Counted just after the status is written.
+    time.sleep(5)
+    metrics = _runner_metrics()
+    counted = r'tremor_verdicts_total\{experiment="demo-in-cluster",verdict="held"\} [1-9]'
+    assert re.search(counted, metrics), metrics
+    assert "tremor_orphaned_faults 0" in metrics
+    assert "tremor_ledger_readable 1" in metrics
 
     (stored,) = status["reports"]
     assert stored["delivered"] is True, stored
@@ -804,6 +851,12 @@ def test_workload_faults_run_with_only_the_charts_permissions(
     assert status.get("restoreOk") is True, detail
     demo = json.loads(kubectl("-n", DEMO, "get", "deployment", "demo", "-o", "json"))
     assert demo["spec"]["replicas"] == demo["status"]["readyReplicas"] == 3
+    # The workload says who changed it.
+    events = _run_events(status["runId"])
+    assert set(events) == {"ChaosInjected", "ChaosRestored"}, detail
+    involved = events["ChaosInjected"]["involvedObject"]
+    assert (involved["kind"], involved["name"]) == ("Deployment", "demo")
+    assert involved["uid"] == demo["metadata"]["uid"]
 
 
 def test_the_kill_switch_stops_a_run_and_holds_the_next(

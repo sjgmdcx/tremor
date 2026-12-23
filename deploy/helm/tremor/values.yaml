@@ -155,6 +155,22 @@ guardRails:
 configGuard:
   enabled: true
 
+# Who may scrape the runner's metrics. The endpoint itself is telemetry.metrics in the
+# tool config, off unless set; nothing here applies without it.
+metrics:
+  # NetworkPolicy peers let in to the metrics port. Empty lets nobody in, for example:
+  #   - namespaceSelector:
+  #       matchLabels:
+  #         kubernetes.io/metadata.name: monitoring
+  scrapeFrom: []
+  # A PodMonitor for the Prometheus Operator, whose CRDs must be installed.
+  podMonitor:
+    enabled: false
+    # Labels your Prometheus selects PodMonitors by.
+    labels: {}
+    # Unset uses Prometheus's own default.
+    interval: ""
+
 networkPolicy:
   enabled: true
   # Where the Kubernetes API server is. The defaults cover kind, EKS, GKE and AKS;

@@ -9,6 +9,18 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 - `tremor console` serves stored runs, findings and PDF reports, read-only, on localhost. The chart's `console.enabled: true` runs it as a pod, reached with `kubectl port-forward`. It is off by default. See [The console](console.md).
 - The image build now needs `make console` before `melange build`. The image workflow does this. If your fork builds the image another way, add the step: the build stops without it.
 
+## Telemetry
+
+**New**
+
+- `telemetry` in the tool config: `metrics` makes the runner serve Prometheus metrics, and `otlp` sends each run's spans and logs to an OpenTelemetry collector. Both are off until you set them. See [Telemetry](telemetry.md).
+- `metrics` in the chart values names who may scrape, and can add a PodMonitor.
+- `report.json` has `abortCause`.
+
+**Changed behaviour**
+
+- Every real run writes Kubernetes Events on the pods, workloads or nodes it targets. The chart grants `create` on `events` with each fault you enable. A run without that right carries on and says so on stderr. `telemetry.events: false` turns both off.
+
 ## Workload faults
 
 **New**

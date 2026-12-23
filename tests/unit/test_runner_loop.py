@@ -10,8 +10,10 @@ import pytest
 
 from tremor import runner_loop
 from tremor.lease import try_acquire
+from tremor.metrics import RunnerMetrics
 from tremor.toolconfig import ToolConfig
 
+from .ledger_fakes import MemoryStore
 from .runner_fakes import FakeCluster
 
 NS = "tremor-system"
@@ -251,3 +253,55 @@ def test_runner_refuses_a_bad_group(monkeypatch: pytest.MonkeyPatch, capsys: Any
     reset_cache()
     assert runner_loop.cmd_runner(Namespace(namespace=NS)) == 2
     assert "TREMOR_API_GROUP" in capsys.readouterr().out
+
+
+# --- metrics --------------------------------------------------------------------------
+
+
+def _serve(cluster: FakeCluster, passes: int, holder: str = "runner-0", **kw: Any) -> None:
+    clock = _Clock()
+    ticks = {"n": 0}
+
+    def stop() -> bool:
+        ticks["n"] += 1
+        return ticks["n"] > passes
+
+    runner_loop.serve(
+        cluster,
+        cluster.leases,
+        namespace=NS,
+        config=ToolConfig(),
+        holder=holder,
+        default_image=None,
+        clock=clock,
+        sleep=clock.sleep,
+        should_stop=stop,
+        **kw,
+    )
+
+
+def test_the_leader_reports_metrics(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runner_loop, "_recover", lambda ns: 0)
+    metrics = RunnerMetrics()
+    _serve(FakeCluster(), 1, metrics=metrics, ledger=MemoryStore())
+    text = metrics.render()
+    assert "tremor_runner_leader 1" in text
+    assert "tremor_orphaned_faults 0" in text
+
+
+def test_a_standby_reports_only_that_it_is_not_leading(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runner_loop, "_recover", lambda ns: 0)
+    cluster = FakeCluster()
+    try_acquire(
+        cluster.leases,
+        NS,
+        runner_loop.LEADER_LEASE,
+        holder="runner-0",
+        duration_seconds=300,
+        now=T0,
+    )
+    metrics = RunnerMetrics()
+    _serve(cluster, 2, "runner-1", metrics=metrics, ledger=MemoryStore())
+    text = metrics.render()
+    assert "tremor_runner_leader 0" in text
+    assert "tremor_orphaned_faults 0" not in text
