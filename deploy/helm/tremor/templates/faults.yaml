@@ -18,6 +18,7 @@ kind node, which no pod can do, so the chart has no way to enable them.
 {{- include "tremor.checkNamespaces" (list . "scaleDown" $f.scaleDown.namespaces) }}
 {{- include "tremor.checkNamespaces" (list . "rolloutRestart" $f.rolloutRestart.namespaces) }}
 {{- include "tremor.checkNamespaces" (list . "network" $f.network.namespaces) }}
+{{- include "tremor.checkNamespaces" (list . "podStress" $f.podStress.namespaces) }}
 # pod-delete: find the target pods, delete them, wait for their replacements.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -37,8 +38,8 @@ rules:
     verbs: ["create"]
   {{- end }}
 ---
-# pod-delete through Chaos Mesh: create a PodChaos, watch it inject, delete it. Pods are
-# only read; Chaos Mesh kills them.
+# pod-delete and container-kill through Chaos Mesh: create a PodChaos, watch it inject,
+# delete it. Pods are only read; Chaos Mesh kills them. RBAC cannot tell the two apart.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -107,6 +108,42 @@ metadata:
 rules:
   - apiGroups: ["chaos-mesh.org"]
     resources: ["networkchaos"]
+    verbs: ["delete"]
+---
+# pod-stress through Chaos Mesh: create a StressChaos, watch it inject, delete it. Chaos
+# Mesh runs the stress inside the container's own cgroup.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-fault-pod-stress
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: pod-stress
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: ["chaos-mesh.org"]
+    resources: ["stresschaos"]
+    verbs: ["get", "create", "delete"]
+  {{- if $events }}
+  # To say on each target what was done to it.
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create"]
+  {{- end }}
+---
+# Recovery by the runner (tremor recover): delete a StressChaos that a dead Job left.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-recover-pod-stress
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: pod-stress
+rules:
+  - apiGroups: ["chaos-mesh.org"]
+    resources: ["stresschaos"]
     verbs: ["delete"]
 ---
 # node-cordon: mark nodes unschedulable and back. Pods are read cluster-wide to check
@@ -369,6 +406,40 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: {{ $full }}-recover-network
+subjects:
+  - kind: ServiceAccount
+    name: {{ $runner }}
+    namespace: {{ $ns }}
+{{- end }}
+{{- range $f.podStress.namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $full }}-fault-pod-stress
+  namespace: {{ . }}
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $full }}-fault-pod-stress
+subjects:
+  - kind: ServiceAccount
+    name: {{ $job }}
+    namespace: {{ $ns }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $full }}-recover-pod-stress
+  namespace: {{ . }}
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $full }}-recover-pod-stress
 subjects:
   - kind: ServiceAccount
     name: {{ $runner }}

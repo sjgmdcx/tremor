@@ -105,14 +105,16 @@ from tremor.runner import (
     run_experiment,
 )
 from tremor.schema import (
+    ContainerKillFault,
     ControlPlaneStopFault,
     Experiment,
     ExperimentLoadError,
-    NetworkFault,
+    InPodFault,
+    PodStressFault,
     RolloutRestartFault,
     ScaleDownFault,
     is_control_plane_fault,
-    is_network_fault,
+    is_in_pod_fault,
     is_node_fault,
     is_workload_fault,
     load_experiment,
@@ -352,8 +354,8 @@ def _node_preflight(
     return config, context
 
 
-def _network_preflight(exp: Experiment, engine: str) -> bool:
-    """Whether ``engine`` can run a network fault exactly as written. Prints why not."""
+def _in_pod_preflight(exp: Experiment, engine: str) -> bool:
+    """Whether ``engine`` can run a fault inside pods exactly as written. Prints why not."""
     from tremor.engines.chaos_mesh import ChaosMeshEngine, check_supported
 
     if engine != ChaosMeshEngine.name:
@@ -440,7 +442,7 @@ def _target_text(exp: Experiment) -> str:
             f"{exp.fault.type} on node(s) {', '.join(exp.nodes.names)}, watching pods matching "
             f"{br.label_selector!r} in namespace {br.namespace!r}"
         )
-    effect = f" ({exp.fault.summary()})" if isinstance(exp.fault, NetworkFault) else ""
+    effect = f" ({exp.fault.summary()})" if isinstance(exp.fault, InPodFault) else ""
     return (
         f"{exp.fault.type}{effect} on up to {br.max_pods} pod(s) "
         f"matching {br.label_selector!r} in namespace {br.namespace!r}"
@@ -952,7 +954,7 @@ def execute_run(
         if preflight is None:
             return EXIT_USAGE, None
         node_config, context = preflight
-    elif is_network_fault(exp) and not _network_preflight(exp, args.engine):
+    elif is_in_pod_fault(exp) and not _in_pod_preflight(exp, args.engine):
         return EXIT_USAGE, None
     if is_workload_fault(exp) and args.engine != "kubernetes":
         print(
@@ -1122,6 +1124,12 @@ def lifecycle_of(file: str, exp: Experiment, approvals_dir: str, report_dir: str
     )
 
 
+def _plan_key(fault: InPodFault) -> str:
+    if isinstance(fault, PodStressFault):
+        return "podStress"
+    return "containerKill" if isinstance(fault, ContainerKillFault) else "network"
+
+
 def build_plan(
     file: str, exp: Experiment, approvals_dir: str, report_dir: str = DEFAULT_REPORT_DIR
 ) -> dict[str, object]:
@@ -1147,12 +1155,12 @@ def build_plan(
         ),
         **(
             {
-                "network": {
+                _plan_key(exp.fault): {
                     "summary": exp.fault.summary(),
                     **exp.fault.model_dump(by_alias=True, exclude={"type"}, exclude_none=True),
                 }
             }
-            if isinstance(exp.fault, NetworkFault)
+            if isinstance(exp.fault, InPodFault)
             else {}
         ),
         "durationSeconds": exp.duration_seconds,

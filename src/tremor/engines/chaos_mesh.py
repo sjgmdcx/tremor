@@ -7,8 +7,9 @@ Kubernetes API through :class:`KubernetesEngine`, so evidence and recovery are
 judged the same way whichever engine injected the fault.
 
 Chaos Mesh itself must already be installed in the cluster; Tremor does not
-install it. ``pod-delete`` maps to ``PodChaos`` with ``action: pod-kill``, and the
-network faults to ``NetworkChaos`` (see :mod:`tremor.engines.chaos_mesh_network`).
+install it. ``pod-delete`` and ``container-kill`` map to ``PodChaos``, ``pod-stress`` to
+``StressChaos`` (see :mod:`tremor.engines.chaos_mesh_pods`), and the network faults to
+``NetworkChaos`` (see :mod:`tremor.engines.chaos_mesh_network`).
 """
 
 from __future__ import annotations
@@ -33,8 +34,16 @@ from tremor.engines.base import (
     record_undo,
 )
 from tremor.engines.chaos_mesh_network import network_spec
+from tremor.engines.chaos_mesh_pods import choose_container, restart_counts, stressors
 from tremor.engines.kubernetes import DEFAULT_REQUEST_TIMEOUT, KubernetesEngine
-from tremor.schema import Experiment, NetworkFault, NetworkPeer, PodDeleteFault
+from tremor.schema import (
+    ContainerKillFault,
+    Experiment,
+    NetworkFault,
+    NetworkPeer,
+    PodDeleteFault,
+    PodStressFault,
+)
 
 GROUP = "chaos-mesh.org"
 VERSION = "v1alpha1"
@@ -50,6 +59,8 @@ class ChaosKind:
 
 POD_CHAOS = ChaosKind("PodChaos", "podchaos")
 NETWORK_CHAOS = ChaosKind("NetworkChaos", "networkchaos")
+STRESS_CHAOS = ChaosKind("StressChaos", "stresschaos")
+_KINDS = {chaos.kind: chaos for chaos in (POD_CHAOS, NETWORK_CHAOS, STRESS_CHAOS)}
 
 #: Seconds to wait for the controller to report the fault injected.
 DEFAULT_READY_TIMEOUT = 30.0
@@ -80,8 +91,10 @@ def parse_equality_selector(selector: str) -> dict[str, str]:
 
 
 def _fault_kind(experiment: Experiment) -> ChaosKind | None:
-    if isinstance(experiment.fault, PodDeleteFault):
+    if isinstance(experiment.fault, PodDeleteFault | ContainerKillFault):
         return POD_CHAOS
+    if isinstance(experiment.fault, PodStressFault):
+        return STRESS_CHAOS
     if isinstance(experiment.fault, NetworkFault):
         return NETWORK_CHAOS
     return None
@@ -95,8 +108,8 @@ def check_supported(experiment: Experiment) -> ChaosKind:
     kind = _fault_kind(experiment)
     if kind is None:
         raise EngineError(
-            f"the {ChaosMeshEngine.name} engine supports only pod-delete and network faults, "
-            f"not {experiment.fault.type!r}"
+            f"the {ChaosMeshEngine.name} engine supports only pod-delete, container-kill, "
+            f"pod-stress and network faults, not {experiment.fault.type!r}"
         )
     parse_equality_selector(experiment.blast_radius.label_selector)
     peer = _peer(experiment)
@@ -120,7 +133,9 @@ def _was_refused(exc: Exception) -> bool:
 
 
 def _pod_name(record_id: str) -> str:
-    return record_id.rsplit("/", 1)[-1]
+    """The pod in ``namespace/pod`` or ``namespace/pod/container``."""
+    parts = record_id.split("/")
+    return parts[1] if len(parts) > 1 else record_id
 
 
 def _records(obj: dict[str, Any]) -> list[dict[str, Any]]:
@@ -205,6 +220,8 @@ class ChaosMeshEngine:
             core_v1, rng, request_timeout=request_timeout, sleep=sleep, clock=clock
         )
         self._active: set[tuple[ChaosKind, str, str]] = set()
+        #: Restart count of the container in each pod where it was killed, before the kill.
+        self._killed: dict[str, int] = {}
         self._recorder: UndoRecorder | None = None
         self._run_id: str | None = None
         self._stop_check: StopCheck | None = None
@@ -239,7 +256,10 @@ class ChaosMeshEngine:
         eligible = self._native.running_pods(br.namespace, br.label_selector)
         planned = self._native.choose(experiment, eligible)
         peers = self._peers(experiment, eligible)
+        container = choose_container(experiment.fault, eligible)
         details: dict[str, Any] = {"eligible": len(eligible)}
+        if container is not None:
+            details["container"] = container
         if isinstance(experiment.fault, PodDeleteFault):
             details["gracePeriodSeconds"] = experiment.fault.grace_period_seconds
         if peers:
@@ -255,8 +275,9 @@ class ChaosMeshEngine:
             )
 
         before = self._native.snapshot(experiment)
+        restarts = restart_counts(eligible, container) if container is not None else {}
         obj_name = self._object_name(experiment)
-        body = self._body(experiment, chaos, obj_name, len(peers))
+        body = self._body(experiment, chaos, obj_name, len(peers), container)
         if self._run_id is not None:
             body["metadata"]["labels"][RUN_ID_LABEL] = self._run_id
         key = (chaos, br.namespace, obj_name)
@@ -281,6 +302,8 @@ class ChaosMeshEngine:
             self._delete(*key)
             raise
 
+        if isinstance(experiment.fault, ContainerKillFault):
+            self._killed = {name: restarts.get(name, 0) for name in targets}
         if peers:
             details["peers"] = self._recorded(obj, ".Target")
         return Injection(
@@ -339,7 +362,12 @@ class ChaosMeshEngine:
         return f"tremor-{experiment.metadata.name[:40]}-{secrets.token_hex(3)}"
 
     def _body(
-        self, experiment: Experiment, chaos: ChaosKind, name: str, peer_count: int
+        self,
+        experiment: Experiment,
+        chaos: ChaosKind,
+        name: str,
+        peer_count: int,
+        container: str | None,
     ) -> dict[str, Any]:
         br = experiment.blast_radius
 
@@ -355,14 +383,22 @@ class ChaosMeshEngine:
 
         spec = pods(br.label_selector, br.max_pods)
         fault = experiment.fault
+        # For a fault that lasts, in case Tremor dies.
+        backstop = experiment.duration_seconds + int(self._ready_timeout) + _BACKSTOP_SECONDS
+        if container is not None:
+            spec["containerNames"] = [container]
         if isinstance(fault, PodDeleteFault):
             spec["action"] = "pod-kill"
             if fault.grace_period_seconds is not None:
                 spec["gracePeriod"] = fault.grace_period_seconds
+        elif isinstance(fault, ContainerKillFault):
+            spec["action"] = "container-kill"
+        elif isinstance(fault, PodStressFault):
+            spec["stressors"] = stressors(fault)
+            spec["duration"] = f"{backstop}s"
         elif isinstance(fault, NetworkFault):
             spec.update(network_spec(fault))
-            seconds = experiment.duration_seconds + int(self._ready_timeout) + _BACKSTOP_SECONDS
-            spec["duration"] = f"{seconds}s"
+            spec["duration"] = f"{backstop}s"
             if fault.peer is not None and fault.peer.label_selector is not None:
                 spec["target"] = pods(fault.peer.label_selector, peer_count)
             elif fault.peer is not None:
@@ -428,7 +464,7 @@ class ChaosMeshEngine:
         names = self._recorded(obj, ".")
         if names:
             return names, "controller"
-        if chaos != POD_CHAOS:
+        if not isinstance(experiment.fault, PodDeleteFault):
             raise EngineError(f"{chaos.kind} was injected but does not say which pods it hit")
         after = self._native.snapshot(experiment)
         return sorted(set(before.ready) - set(after.ready)), "pod-diff"
@@ -472,17 +508,16 @@ class ChaosMeshEngine:
             self._sleep(min(_POLL_SECONDS, self._ready_timeout - waited))
 
     def halt(self, injection: Injection) -> str:
-        chaos = POD_CHAOS if injection.fault_type == "pod-delete" else NETWORK_CHAOS
+        chaos = _KINDS.get(str(injection.details.get("chaosKind")), POD_CHAOS)
         name = injection.details.get("chaosObject")
         namespace = injection.details.get("namespace")
         if not name or not namespace:
             return "no Chaos Mesh object to delete"
         if self._delete(chaos, str(namespace), str(name)):
-            effect = (
-                "the controller replaces killed pods"
-                if chaos == POD_CHAOS
-                else "Chaos Mesh removes the fault from the pods"
-            )
+            effect = {
+                "pod-delete": "the controller replaces killed pods",
+                "container-kill": "the kubelet restarts killed containers",
+            }.get(injection.fault_type, "Chaos Mesh removes the fault from the pods")
             return f"deleted {chaos.kind} {name}; {effect}"
         return f"{chaos.kind} {name} already deleted"
 
@@ -497,7 +532,9 @@ class ChaosMeshEngine:
                     )
             except EngineError as exc:
                 problems.append(str(exc))
-        result = self._native.restore(experiment, before)
+        result = self._native.restore(
+            experiment, before, outstanding=lambda: self._not_restarted(experiment)
+        )
         if not problems:
             return result
         return RestoreResult(
@@ -505,3 +542,19 @@ class ChaosMeshEngine:
             detail=f"{result.detail}; cleanup incomplete: {'; '.join(problems)}",
             waited_seconds=result.waited_seconds,
         )
+
+    def _not_restarted(self, experiment: Experiment) -> str | None:
+        """Which killed containers have yet to come back. A replaced pod counts as back.
+
+        A pod can still read as ready just after the kill, before the kubelet notices.
+        """
+        fault = experiment.fault
+        if not isinstance(fault, ContainerKillFault) or not self._killed:
+            return None
+        br = experiment.blast_radius
+        pods = self._native.running_pods(br.namespace, br.label_selector)
+        now = restart_counts(pods, fault.container)
+        waiting = [n for n, count in sorted(self._killed.items()) if n in now and now[n] <= count]
+        if not waiting:
+            return None
+        return f"container {fault.container!r} has not restarted in {', '.join(waiting)}"

@@ -123,8 +123,8 @@ faults:
   # Delete pods with the Kubernetes API.
   podDelete:
     namespaces: []
-  # Delete pods through a Chaos Mesh PodChaos (runner.engine: chaos-mesh in the
-  # tool config). The runner may delete a PodChaos a dead Job left behind.
+  # Delete pods, or kill one container, through a Chaos Mesh PodChaos
+  # (runner.engine: chaos-mesh in the tool config). The runner may delete a PodChaos a dead Job left behind.
   podDeleteChaosMesh:
     namespaces: []
   # Lower the replica count of a Deployment or StatefulSet, and put it back. Writes only
@@ -138,6 +138,10 @@ faults:
   # Network latency, loss, partition and bandwidth through a Chaos Mesh NetworkChaos.
   # Needs runner.engine: chaos-mesh in the tool config.
   network:
+    namespaces: []
+  # CPU and memory stress inside pods through a Chaos Mesh StressChaos. Needs
+  # runner.engine: chaos-mesh in the tool config.
+  podStress:
     namespaces: []
   # Node faults are cluster-scoped and off by default. They also need
   # allowedContexts: [in-cluster] in the tool config.

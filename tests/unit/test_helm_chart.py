@@ -43,6 +43,7 @@ FAULT_ROLES = {
     "scale-down",
     "rollout-restart",
     "network",
+    "pod-stress",
 }
 
 
@@ -219,6 +220,7 @@ def test_no_wildcards_and_no_secrets_anywhere(tmp_path: Path) -> None:
             "scaleDown": {"namespaces": ["c"]},
             "rolloutRestart": {"namespaces": ["d"]},
             "network": {"namespaces": ["e"]},
+            "podStress": {"namespaces": ["f"]},
             "nodeCordon": {"enabled": True},
             "nodeDrain": {"enabled": True},
             "nodeStop": {"enabled": True},
@@ -363,6 +365,28 @@ def test_network_faults_and_their_recovery(tmp_path: Path) -> None:
 
 def test_network_faults_refuse_protected_namespaces(tmp_path: Path) -> None:
     values = {**base_values(), "faults": {"network": {"namespaces": ["kube-system"]}}}
+    result = render_raw(values, tmp_path)
+    assert result.returncode != 0
+    assert "kube-system" in result.stderr
+
+
+def test_pod_stress_and_its_recovery(tmp_path: Path) -> None:
+    rbac = Rbac(render(tmp_path, {"faults": {"podStress": {"namespaces": ["shop"]}}}))
+    group = "chaos-mesh.org"
+    for verb in ("get", "create", "delete"):
+        assert rbac.can(JOB, verb, "stresschaos", group=group, namespace="shop")
+        assert not rbac.can(JOB, verb, "stresschaos", group=group, namespace="default")
+    assert rbac.can(JOB, "list", "pods", namespace="shop")
+    # Being allowed to stress a namespace's pods does not allow killing them.
+    assert not rbac.can(JOB, "delete", "pods", namespace="shop")
+    assert not rbac.can(JOB, "create", "podchaos", group=group, namespace="shop")
+    # tremor recover runs in the runner, so it may delete a StressChaos a dead Job left.
+    assert rbac.can(RUNNER, "delete", "stresschaos", group=group, namespace="shop")
+    assert not rbac.can(RUNNER, "create", "stresschaos", group=group, namespace="shop")
+
+
+def test_pod_stress_refuses_protected_namespaces(tmp_path: Path) -> None:
+    values = {**base_values(), "faults": {"podStress": {"namespaces": ["kube-system"]}}}
     result = render_raw(values, tmp_path)
     assert result.returncode != 0
     assert "kube-system" in result.stderr
@@ -776,6 +800,7 @@ def test_events_may_be_created_only_where_faults_are(tmp_path: Path) -> None:
         "podDelete": {"namespaces": ["shop"]},
         "podDeleteChaosMesh": {"namespaces": ["cart"]},
         "network": {"namespaces": ["pay"]},
+        "podStress": {"namespaces": ["search"]},
         "scaleDown": {"namespaces": ["api"]},
         "rolloutRestart": {"namespaces": ["web"]},
     }
@@ -783,7 +808,7 @@ def test_events_may_be_created_only_where_faults_are(tmp_path: Path) -> None:
     defaults = yaml.safe_load((CHART / "values.yaml").read_text(encoding="utf-8"))["faults"]
     assert set(faults) == {name for name, fault in defaults.items() if "namespaces" in fault}
     rbac = Rbac(render(tmp_path, {"faults": faults}))
-    for ns in ("shop", "cart", "pay", "api", "web"):
+    for ns in ("shop", "cart", "pay", "search", "api", "web"):
         assert rbac.can(JOB, "create", "events", namespace=ns)
         assert not rbac.can(JOB, "patch", "events", namespace=ns)
         assert not rbac.can(RUNNER, "create", "events", namespace=ns)
