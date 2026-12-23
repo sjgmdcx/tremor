@@ -10,7 +10,7 @@ The Experiment schema checks only the top-level shape. Tremor validates the rest
 itself, with the same code ``tremor validate`` runs, and the runner reports any
 problem in the Experiment's status. Keeping one validator avoids two copies of
 the rules drifting apart. The ExperimentApproval schema is complete, and an
-approval cannot be edited once created.
+approval cannot be edited once created, except to add a signature.
 """
 
 from __future__ import annotations
@@ -22,6 +22,8 @@ from tremor.resources import (
     APPROVAL_PLURAL,
     EXPERIMENT_KIND,
     EXPERIMENT_PLURAL,
+    MAX_SIGNATURE_LENGTH,
+    MAX_SIGNATURES,
     VERSION,
     api_group,
 )
@@ -37,6 +39,20 @@ _NAME_RULES = [
         "message": "metadata.name must be a DNS label, without dots",
     },
 ]
+
+_FIXED = "approvals cannot be changed, only signed; create a new one"
+#: Everything a signature covers stays as it is.
+_UNCHANGED = " && ".join(
+    [f"self.{f} == oldSelf.{f}" for f in ("experiment", "specHash", "approvedBy")]
+    + [
+        f"has(self.{f}) == has(oldSelf.{f}) && (!has(self.{f}) || self.{f} == oldSelf.{f})"
+        for f in ("approvedAt", "note")
+    ]
+)
+_SIGNATURES_KEPT = (
+    "!has(oldSelf.signatures) || (has(self.signatures) && oldSelf.signatures.all(o, "
+    "self.signatures.exists(n, n.approver == o.approver)))"
+)
 
 
 def _fault_types() -> list[str]:
@@ -147,7 +163,8 @@ def approval_crd(group: str | None = None) -> dict[str, Any]:
         "type": "object",
         "required": ["experiment", "specHash", "approvedBy"],
         "x-kubernetes-validations": [
-            {"rule": "self == oldSelf", "message": "approvals cannot be changed; create a new one"}
+            {"rule": _UNCHANGED, "message": _FIXED},
+            {"rule": _SIGNATURES_KEPT, "message": "signatures cannot be removed"},
         ],
         "properties": {
             "experiment": {
@@ -164,6 +181,31 @@ def approval_crd(group: str | None = None) -> dict[str, Any]:
             "approvedBy": {"type": "string", "minLength": 1, "maxLength": 253},
             "approvedAt": {"type": "string", "format": "date-time"},
             "note": {"type": "string", "maxLength": 2000},
+            "signatures": {
+                "type": "array",
+                "description": "Proof of who approved. The runner refuses an approval without "
+                "one; tremor approve --as-resource --sign-with KEY.",
+                "maxItems": MAX_SIGNATURES,
+                "x-kubernetes-list-type": "map",
+                "x-kubernetes-list-map-keys": ["approver"],
+                "items": {
+                    "type": "object",
+                    "required": ["approver", "signedAt", "signature"],
+                    "x-kubernetes-validations": [
+                        {"rule": "self == oldSelf", "message": "a signature cannot be changed"}
+                    ],
+                    "properties": {
+                        "approver": {"type": "string", "minLength": 1, "maxLength": 253},
+                        "method": {"type": "string", "enum": ["ssh", "console"], "default": "ssh"},
+                        "signedAt": {"type": "string", "format": "date-time"},
+                        "signature": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": MAX_SIGNATURE_LENGTH,
+                        },
+                    },
+                },
+            },
         },
     }
     schema = {

@@ -1224,6 +1224,9 @@ def _cmd_approve(args: argparse.Namespace) -> int:
     tool_config = _tool_config_or_none()
     if tool_config is None:
         return EXIT_USAGE
+    if args.countersign and not args.sign_with:
+        print("--countersign needs --sign-with", file=sys.stderr)
+        return EXIT_USAGE
     if not tool_config.approvals.allows(args.by):
         print(
             f"{args.by!r} is not in approvals.approvers in the tool config "
@@ -1232,7 +1235,10 @@ def _cmd_approve(args: argparse.Namespace) -> int:
         )
         return EXIT_USAGE
     if args.as_resource:
-        return resources_cli.approve_as_resource(args)
+        return resources_cli.approve_as_resource(args, tool_config.approvals)
+    if args.sign_with or args.countersign:
+        print("--sign-with and --countersign need --as-resource", file=sys.stderr)
+        return EXIT_USAGE
     try:
         path = write_approval(args.file, args.approvals_dir, approved_by=args.by, note=args.note)
     except ApprovalError as exc:
@@ -1803,6 +1809,17 @@ def _parser() -> argparse.ArgumentParser:
         "--approval-name", help="name of the ExperimentApproval (default: generated)"
     )
     approve.add_argument("--namespace", help="namespace of the ExperimentApproval")
+    approve.add_argument(
+        "--sign-with",
+        metavar="KEY",
+        help="sign the resource with this SSH key: a private key, or a .pub file whose key is "
+        "in your SSH agent. The runner accepts only signed approvals",
+    )
+    approve.add_argument(
+        "--countersign",
+        metavar="APPROVAL",
+        help="add your signature to this ExperimentApproval file, for the four-eyes rule",
+    )
     approve.set_defaults(func=_cmd_approve)
 
     resources_cli.add_parsers(sub)
