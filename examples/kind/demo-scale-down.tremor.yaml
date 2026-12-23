@@ -28,6 +28,8 @@ spec:
     namespace: tremor-demo
     labelSelector: app=demo
     maxPods: 2  # three replicas down to one removes two pods
+    # The demo app's budget lets one pod go. This experiment asks what happens past it.
+    podDisruptionBudgets: ignore
   abortConditions:
     - probe: demo-responds
       consecutiveFailures: 3

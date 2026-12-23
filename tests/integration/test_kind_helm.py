@@ -900,7 +900,8 @@ def test_a_basic_run_with_only_the_charts_permissions(
 @pytest.mark.parametrize(
     "fault",
     [
-        pytest.param({"type": "scale-down", "replicas": 1}, id="scale-down"),
+        # The demo app's PodDisruptionBudget lets one pod go.
+        pytest.param({"type": "scale-down", "replicas": 2}, id="scale-down"),
         pytest.param({"type": "rollout-restart"}, id="rollout-restart"),
     ],
 )
@@ -910,7 +911,11 @@ def test_workload_faults_run_with_only_the_charts_permissions(
     name = _start(
         tmp_path,
         fault={**fault, "workload": {"kind": "Deployment", "name": "demo"}},
-        blastRadius={"namespace": DEMO, "labelSelector": "app=demo", "maxPods": 3},
+        blastRadius={
+            "namespace": DEMO,
+            "workloadRef": {"kind": "Deployment", "name": "demo"},
+            "maxPods": 3,
+        },
     )
     status = _wait_for(name, FINISHED)
     detail = f"{status}\n{_logs(status.get('job'))}"
