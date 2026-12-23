@@ -31,7 +31,18 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
+from pydantic import ValidationError
+
 from tremor import __version__
+from tremor.console.approvals import (
+    SIGNING_KEY_ENV,
+    ApprovalRequest,
+    Approvals,
+    ConflictError,
+    NotAnApproverError,
+    build_api,
+    load_signing_key,
+)
 from tremor.console.index import RecordError, RunIndex, UnknownRunError, parse_record
 from tremor.console.pdf import render_pdf
 from tremor.console.signin import (
@@ -56,6 +67,7 @@ from tremor.toolconfig import ToolConfigError, load_tool_config
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8080
 REQUEST_TIMEOUT_SECONDS = 30.0
+MAX_BODY_BYTES = 64 * 1024
 log = logging.getLogger("tremor.console")
 
 STATIC = Path(__file__).parent / "static"
@@ -149,7 +161,12 @@ def _sha256(body: bytes) -> str:
 
 
 def make_server(
-    index: RunIndex, port: int, *, static: Path = STATIC, sign_in: SignIn | None = None
+    index: RunIndex,
+    port: int,
+    *,
+    static: Path = STATIC,
+    sign_in: SignIn | None = None,
+    approvals: Approvals | None = None,
 ) -> ThreadingHTTPServer:
     """The console, on 127.0.0.1 unless people sign in. Call ``serve_forever`` on it."""
 
@@ -184,7 +201,47 @@ def make_server(
                 cookie = sign_in.end(self.headers.get("Cookie"))
                 self._json(200, {"ok": True}, {"Set-Cookie": cookie})
                 return
-            self._refuse_write()
+            user = self._user()
+            if user is None:
+                self._error(401, "sign in to use this console")
+            elif approvals is not None and urlsplit(self.path).path == f"{_API}approvals":
+                self._approve(approvals, user)
+            else:
+                self._refuse_write()
+
+        def _body(self) -> bytes | None:
+            """The request's JSON, or None once the reason it is refused has been sent."""
+            kind = self.headers.get("Content-Type", "").partition(";")[0].strip().lower()
+            length = self.headers.get("Content-Length", "")
+            if kind != "application/json":
+                self._error(415, "send application/json")
+            elif not (length.isascii() and length.isdigit()):
+                self._error(411, "say how long the body is")
+            elif int(length) > MAX_BODY_BYTES:
+                self._error(413, "the request is too large")
+            else:
+                return self.rfile.read(int(length))
+            return None
+
+        def _approve(self, approvals: Approvals, user: User) -> None:
+            body = self._body()
+            if body is None:
+                return
+            try:
+                request = ApprovalRequest.model_validate_json(body)
+            except ValidationError:
+                self._error(400, "send experiment, specHash and an optional note")
+                return
+            try:
+                name, created = approvals.approve(user, request)
+            except NotAnApproverError as exc:
+                self._error(403, str(exc))
+            except ConflictError as exc:
+                self._error(409, str(exc))
+            except SourceError as exc:
+                self._error(502, str(exc))
+            else:
+                self._json(201 if created else 200, {"approval": name})
 
         def _auth(self, provider: SignIn, path: str, query: str) -> None:
             try:
@@ -223,6 +280,8 @@ def make_server(
                     self._error(401, "sign in to use this console")
                 elif path == f"{_API}me":
                     self._me(self._user())
+                elif path == f"{_API}approvals":
+                    self._approvals(self._user())
                 elif path in {"/", "/index.html"}:
                     self._page()
                 elif path.startswith(_API):
@@ -236,6 +295,12 @@ def make_server(
             except SourceError as exc:
                 self._error(502, str(exc))
 
+        def _approvals(self, user: User | None) -> None:
+            if approvals is None or user is None:
+                self._error(404, "this console does not take approvals")
+            else:
+                self._json(200, approvals.overview(user))
+
         def _me(self, user: User | None) -> None:
             self._json(
                 200,
@@ -243,6 +308,7 @@ def make_server(
                     "signIn": sign_in is not None,
                     "user": user.identity if user else None,
                     "approver": user.approver if user else None,
+                    "approvals": approvals is not None,
                 },
             )
 
@@ -390,7 +456,14 @@ def cmd_console(args: Any) -> int:
         sign_in = None
         if args.sign_in:
             sign_in = SignIn(load_tool_config(), os.environ.get(CLIENT_SECRET_ENV))
-        servers.append(make_server(index, args.port, sign_in=sign_in))
+        approvals = None
+        if args.approvals:
+            if sign_in is None:
+                raise SourceError("--approvals needs --sign-in, to know who approves")
+            settings = load_tool_config().approvals
+            key = load_signing_key(os.environ.get(SIGNING_KEY_ENV), settings)
+            approvals = Approvals(*build_api(), settings, key)
+        servers.append(make_server(index, args.port, sign_in=sign_in, approvals=approvals))
     except (SourceError, ToolConfigError, OSError) as exc:
         for server in servers:
             server.server_close()
@@ -430,6 +503,11 @@ def add_parser(sub: Any, default_report_dir: str) -> None:
         action="store_true",
         help="ask people to sign in as console.signIn in the tool config says, so that the "
         "console can be published behind an ingress",
+    )
+    p.add_argument(
+        "--approvals",
+        action="store_true",
+        help="let approvers who sign in approve the Experiments in this pod's namespace",
     )
     p.add_argument("--port", type=int, default=DEFAULT_PORT, help="default: %(default)s")
     p.add_argument(

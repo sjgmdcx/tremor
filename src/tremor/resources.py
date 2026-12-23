@@ -293,6 +293,12 @@ class ExperimentApproval(BaseModel):
             raise ResourceError(f"invalid {APPROVAL_KIND}: {exc}") from exc
 
 
+def default_approval_name(experiment: str, digest: str, now: datetime) -> str:
+    """``<experiment>-<hash prefix>-<UTC minute>``: unique per approval, at most 63 characters."""
+    stamp = now.strftime("%Y%m%d%H%M")
+    return f"{experiment[:40].rstrip('-')}-{digest.removeprefix('sha256:')[:8]}-{stamp}"
+
+
 def approval_manifest(
     experiment: dict[str, Any],
     *,

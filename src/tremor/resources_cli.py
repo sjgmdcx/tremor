@@ -19,6 +19,7 @@ from tremor.resources import (
     ResourceError,
     api_version,
     approval_manifest,
+    default_approval_name,
     document_format,
     retarget_text,
     spec_hash,
@@ -156,12 +157,6 @@ def cmd_manifests(args: argparse.Namespace) -> int:
     for rel in manifests.write(root, experiments=experiments):
         print(f"wrote    {rel}")
     return EXIT_OK
-
-
-def default_approval_name(experiment: str, digest: str, now: datetime) -> str:
-    """``<experiment>-<hash prefix>-<UTC minute>``: unique per approval, at most 63 characters."""
-    stamp = now.strftime("%Y%m%d%H%M")
-    return f"{experiment[:40].rstrip('-')}-{digest.removeprefix('sha256:')[:8]}-{stamp}"
 
 
 def _warn(settings: ApprovalSettings, doc: dict[str, Any], *, standing: bool) -> None:

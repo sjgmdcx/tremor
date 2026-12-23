@@ -12,8 +12,8 @@ from typing import Any
 import pytest
 import yaml
 from cryptography.hazmat.primitives import serialization
-from tremor.console.approvals import Approvals, ConflictError, load_signing_key
 
+from tremor.console.approvals import Approvals, ConflictError, load_signing_key
 from tremor.console.index import RunIndex
 from tremor.console.server import make_server
 from tremor.console.signin import SignIn

@@ -130,7 +130,12 @@ def test_an_approver_signs_in_and_reads_reports(browser: Browser) -> None:
     assert (status, headers["Location"]) == (302, "/")
     assert browser("/api/v1/runs")[0] == 200
     me = json.loads(browser("/api/v1/me")[2])
-    assert me == {"signIn": True, "user": "alice@example.com", "approver": "alice"}
+    assert me == {
+        "signIn": True,
+        "user": "alice@example.com",
+        "approver": "alice",
+        "approvals": False,
+    }
 
 
 def test_a_viewer_may_read_but_is_no_approver(browser: Browser, idp: FakeIdp) -> None:
