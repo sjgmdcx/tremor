@@ -979,7 +979,12 @@ def test_another_tools_fault_is_watched_and_the_tool_told_to_stop(tmp_path: Path
     try:
         kubectl("-n", DEMO, "scale", "deploy/fragile", "--replicas=0")
         wait_until(False)
-        assert _poll_verdict(check, by="demo") == (503, "refuted")
+        # wget shows no body with an error status, so read what the Job published.
+        published = "jsonpath={.data.verdict}"
+        live = kubectl(
+            "-n", NS, "get", "configmap", "tremor-verdict-demo-in-cluster", "-o", published
+        )
+        assert live == "refuted"
         assert _approval_status(name)["phase"] in {"Starting", "Running"}
     finally:
         kubectl("-n", DEMO, "scale", "deploy/fragile", "--replicas=1")
@@ -990,7 +995,7 @@ def test_another_tools_fault_is_watched_and_the_tool_told_to_stop(tmp_path: Path
     assert (status["phase"], status.get("runStatus")) == ("Completed", "completed"), detail
     assert status.get("verdict") == "refuted", detail
     assert "restoreOk" not in status, detail
-    assert _poll_verdict(check, by="demo") == (503, "refuted")
+    assert _poll_verdict(check, by="demo")[0] == 503
 
 
 def test_the_kill_switch_stops_a_run_and_holds_the_next(
