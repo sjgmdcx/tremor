@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tremor.external import ExternalRun
 from tremor.runner import ProbeResult, RunResult, RunStatus
 from tremor.schema import BlastRadius, ContainerKillFault, ExternalFault, InPodFault
 
@@ -94,6 +95,24 @@ def _untouched(result: RunResult, otherwise: str) -> str:
     return "Another tool's to do. Tremor cannot tell whether it happened."
 
 
+def _observed(result: RunResult) -> str:
+    """The banner of a run whose fault was another tool's."""
+    text = "> Observe mode: an external tool injected the fault. Tremor did not enforce the "
+    if result.status is RunStatus.ABORTED:
+        return text + "blast radius."
+    return text + "blast radius and did not abort."
+
+
+def _external(run: ExternalRun) -> str:
+    times = ", ".join(
+        f"{word} {at}"
+        for word, at in (("started", run.started_at), ("stopped", run.stopped_at))
+        if at
+    )
+    text = f"{run.tool} `{run.name}`, execution `{run.run}`: {run.status}"
+    return _cell(f"{text} ({times})" if times else text)
+
+
 def describe_approval(result: RunResult) -> str:
     if not result.approval_signatures:
         return f"{result.approved_by} (a name only, not authenticated)"
@@ -130,8 +149,7 @@ def render_markdown(result: RunResult) -> str:
         "",
         *(
             [
-                "> Observe mode: an external tool injected the fault. Tremor did not enforce "
-                "the blast radius and did not abort.",
+                _observed(result),
                 "",
             ]
             if not result.blast_radius_enforced
@@ -176,6 +194,11 @@ def render_markdown(result: RunResult) -> str:
                 f"| Aimed at | {_cell(_parameters(result.scenario.parameters))} |",
             ]
             if result.scenario is not None
+            else []
+        ),
+        *(
+            [f"| Injected by | {_external(result.external_run)} |"]
+            if result.external_run is not None
             else []
         ),
         f"| Blast radius | {_blast_radius(br, result.blast_radius_enforced)} |",

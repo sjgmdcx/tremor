@@ -14,6 +14,13 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 
 - `tremor observe --verdict-port` answers 400 to any `require` other than `steady`. It used to ignore the query.
 
+## Azure Chaos Studio
+
+**New**
+
+- `tremor chaos-studio` watches the next execution of an Azure Chaos Studio experiment or scenario, and can cancel it when an abort condition trips. It needs the `azure-identity` package. See [Azure Chaos Studio](azure-chaos-studio.md).
+- `report.json` has a new field, `externalRun`, null for every other kind of run. `schemaVersion` is unchanged.
+
 ## Reports for incident tools over MCP
 
 **New**

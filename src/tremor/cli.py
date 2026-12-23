@@ -20,6 +20,7 @@ from pydantic import ValidationError
 
 from tremor import (
     __version__,
+    chaos_studio,
     github_runs_cli,
     kubeprobes,
     mcp_http,
@@ -1907,6 +1908,65 @@ def _cmd_fis(args: argparse.Namespace) -> int:
     return EXIT_OK if outcome.result.verdict is Verdict.HELD else EXIT_RUN_FAILED
 
 
+def _cmd_chaos_studio(args: argparse.Namespace) -> int:
+    exp = _load(args.file)
+    if exp is None:
+        return EXIT_USAGE
+    if args.cancel_on_abort and not exp.abort_conditions:
+        print(
+            "--cancel-on-abort needs abortConditions in the experiment file: they decide when "
+            "to cancel",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    if args.poll_seconds < chaos_studio.MIN_POLL_SECONDS or args.wait_seconds < 1:
+        print(
+            f"--poll-seconds must be at least {chaos_studio.MIN_POLL_SECONDS}, "
+            "and --wait-seconds at least 1",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    try:
+        client = chaos_studio.ChaosStudioClient(
+            chaos_studio.parse_resource_id(args.resource_id),
+            chaos_studio.azure_token(args.management_url),
+            management_url=args.management_url,
+        )
+    except chaos_studio.ChaosStudioError as exc:
+        print(f"Chaos Studio: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    watch = chaos_studio.ChaosStudioWatch(
+        client,
+        cancel_on_abort=args.cancel_on_abort,
+        poll_seconds=args.poll_seconds,
+        wait_seconds=args.wait_seconds,
+        settle_seconds=exp.restore.timeout_seconds,
+        sleep=_sleep,
+        clock=_clock,
+        on_ready=lambda text: print(f"{exp.metadata.name}: {text}", file=sys.stderr, flush=True),
+    )
+    context, cluster_uid = _observed_cluster(args, exp)
+    with handle_sigterm():
+        result = run_experiment(
+            exp,
+            None,
+            prober=build_prober(exp, args.context),
+            observe=True,
+            external=watch,
+            context=context,
+            cluster_uid=cluster_uid,
+            sleep=_sleep,
+            clock=_clock,
+        )
+    result = result.model_copy(update={"started_by": watch.started_by})
+    write_report(result, args.report_dir)
+    print(f"{exp.metadata.name}: {result.verdict.value} (observe mode, Azure Chaos Studio)")
+    for line in (result.error, result.halt_note):
+        if line:
+            print(line, file=sys.stderr)
+    return EXIT_OK if result.verdict is Verdict.HELD else EXIT_RUN_FAILED
+
+
 def _cmd_config_check(args: argparse.Namespace) -> int:
     from tremor.configcheck import check_config, render_text
 
@@ -2086,6 +2146,47 @@ def _parser() -> argparse.ArgumentParser:
     )
     fis.add_argument("--report-dir", default=DEFAULT_REPORT_DIR, help="default: %(default)s")
     fis.set_defaults(func=_cmd_fis)
+
+    studio = sub.add_parser(
+        "chaos-studio",
+        help="watch the next execution of an Azure Chaos Studio experiment or scenario",
+    )
+    studio.add_argument("file")
+    studio.add_argument(
+        "--resource-id",
+        required=True,
+        help="Azure resource id of the experiment (classic) or the workspace scenario",
+    )
+    studio.add_argument(
+        "--cancel-on-abort",
+        action="store_true",
+        help="cancel the execution when an abort condition trips or Tremor is interrupted",
+    )
+    studio.add_argument(
+        "--context",
+        help="kubeconfig context for kubernetes probes. Default: the current one. Not used "
+        "without such a probe",
+    )
+    studio.add_argument(
+        "--poll-seconds",
+        type=int,
+        default=chaos_studio.DEFAULT_POLL_SECONDS,
+        help="how often to ask Azure. Default: %(default)s",
+    )
+    studio.add_argument(
+        "--wait-seconds",
+        type=int,
+        default=chaos_studio.DEFAULT_WAIT_SECONDS,
+        help="how long to wait for an execution to run. Default: %(default)s",
+    )
+    studio.add_argument(
+        "--management-url",
+        default=chaos_studio.MANAGEMENT_URL,
+        help="Azure Resource Manager's address, for a cloud other than the public one. "
+        "Default: %(default)s",
+    )
+    studio.add_argument("--report-dir", default=DEFAULT_REPORT_DIR, help="default: %(default)s")
+    studio.set_defaults(func=_cmd_chaos_studio)
 
     observe = sub.add_parser(
         "observe", help="watch probes while an external tool injects a fault; no abort"
