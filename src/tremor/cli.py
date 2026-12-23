@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import sys
+import threading
 import time
 import uuid
 from collections.abc import Callable, Sequence
@@ -40,6 +42,7 @@ from tremor.approval import (
 from tremor.changewindow import Refusal, refuse_now
 from tremor.cluster import ClusterIdentity, ClusterIdentityError, read_cluster_uid
 from tremor.console import server as console_server
+from tremor.console.sources import SourceError
 from tremor.drafting import CommandDrafter, DraftError
 from tremor.engines.base import Engine, EngineError
 from tremor.findings import (
@@ -1689,6 +1692,7 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
                 ("--allowed-origin", args.allowed_origin),
                 ("--tls-cert", args.tls_cert),
                 ("--tls-key", args.tls_key),
+                ("--health-port", args.health_port),
             )
             if value
         ]
@@ -1718,12 +1722,19 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
         except GitHubRunError as exc:
             print(f"githubRuns: {exc}", file=sys.stderr)
             return EXIT_USAGE
+    try:
+        source = console_server.report_source(args) if args.bucket else None
+    except SourceError as exc:
+        print(f"mcp: {exc}", file=sys.stderr)
+        return EXIT_USAGE
     server = mcp_server.MCPServer(
         report_dir=args.report_dir,
         findings_dir=args.findings_dir,
         approvals_dir=args.approvals_dir,
         experiments_dir=args.experiments_dir,
         confirm_dir=args.confirm_dir,
+        source=source,
+        reports_only=args.reports_only,
         allowed_contexts=effective_allowlist(config, args.allow_context),
         read_cluster_uid=read_cluster_uid,
         github_runs=github,
@@ -1740,6 +1751,11 @@ def _cmd_mcp_http(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return EXIT_USAGE
+    try:
+        source = console_server.report_source(args) if args.bucket else None
+    except (SourceError, ToolConfigError) as exc:
+        print(f"mcp --http: {exc}", file=sys.stderr)
+        return EXIT_USAGE
     server = mcp_server.MCPServer(
         report_dir=args.report_dir,
         findings_dir=args.findings_dir,
@@ -1748,6 +1764,8 @@ def _cmd_mcp_http(args: argparse.Namespace) -> int:
         confirm_dir=args.confirm_dir,
         allowed_contexts=[],
         read_only=True,
+        source=source,
+        reports_only=args.reports_only,
     )
     settings = mcp_http.HTTPSettings(
         host=args.host or mcp_http.DEFAULT_HOST,
@@ -1759,24 +1777,34 @@ def _cmd_mcp_http(args: argparse.Namespace) -> int:
         tls_cert=args.tls_cert,
         tls_key=args.tls_key,
     )
+    health = None
     try:
         httpd = mcp_http.make_http_server(server, settings)
+        if args.health_port is not None:
+            health = console_server.make_health_server(server.index, args.health_port)
     except mcp_http.HTTPConfigError as exc:
         print(f"mcp --http: {exc}", file=sys.stderr)
         return EXIT_USAGE
     except OSError as exc:
-        print(f"mcp --http: cannot bind {settings.host}:{settings.port}: {exc}", file=sys.stderr)
+        print(f"mcp --http: cannot bind: {exc}", file=sys.stderr)
         return EXIT_USAGE
     scheme = "https" if settings.tls_cert else "http"
     host, port = str(httpd.server_address[0]), int(httpd.server_address[1])
     shown = f"[{host}]" if ":" in host else host
-    print(f"serving read tools on {scheme}://{shown}:{port}{mcp_http.ENDPOINT}", file=sys.stderr)
+    tools = "report" if args.reports_only else "read"
+    print(f"serving {tools} tools on {scheme}://{shown}:{port}{mcp_http.ENDPOINT}", file=sys.stderr)
+    if health is not None:
+        threading.Thread(target=health.serve_forever, daemon=True).start()
     try:
+        # As PID 1 in a pod, SIGTERM is ignored unless something handles it.
+        signal.signal(signal.SIGTERM, signal.default_int_handler)
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         httpd.server_close()
+        if health is not None:
+            health.server_close()
     return EXIT_OK
 
 
@@ -2135,7 +2163,18 @@ def _parser() -> argparse.ArgumentParser:
     mcp = sub.add_parser(
         "mcp", help="serve tools to an agent over MCP: stdio, or read tools over --http"
     )
-    mcp.add_argument("--report-dir", default=DEFAULT_REPORT_DIR, help="default: %(default)s")
+    stored = mcp.add_mutually_exclusive_group()
+    stored.add_argument("--report-dir", default=DEFAULT_REPORT_DIR, help="default: %(default)s")
+    stored.add_argument(
+        "--bucket",
+        action="store_true",
+        help="read reports from reports.bucket in the tool config instead",
+    )
+    mcp.add_argument(
+        "--reports-only",
+        action="store_true",
+        help="offer only the tools that read stored reports: " + ", ".join(mcp_server.REPORT_TOOLS),
+    )
     mcp.add_argument("--findings-dir", default=DEFAULT_FINDINGS_DIR, help="default: %(default)s")
     mcp.add_argument("--approvals-dir", default=DEFAULT_APPROVALS_DIR, help="default: %(default)s")
     mcp.add_argument("--experiments-dir", default=".", help="default: %(default)s")
@@ -2184,6 +2223,11 @@ def _parser() -> argparse.ArgumentParser:
     )
     http_group.add_argument("--tls-cert", metavar="PEM", help="certificate chain for HTTPS")
     http_group.add_argument("--tls-key", metavar="PEM", help="private key for HTTPS")
+    http_group.add_argument(
+        "--health-port",
+        type=int,
+        help="also answer /livez and /readyz on this port, on every address, for Kubernetes",
+    )
     mcp.set_defaults(func=_cmd_mcp)
 
     confirm = sub.add_parser(

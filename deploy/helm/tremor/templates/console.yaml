@@ -1,5 +1,5 @@
 {{- if .Values.console.enabled }}
-{{- $from := include "tremor.consoleReadsFrom" . }}
+{{- $from := include "tremor.readsFrom" (list . "console") }}
 {{- $console := .Values.console }}
 {{- $signIn := include "tremor.consoleSignIn" . }}
 {{- $approvals := include "tremor.consoleApprovals" . }}
