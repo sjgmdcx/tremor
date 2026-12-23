@@ -22,6 +22,15 @@ faults:
   rolloutRestart:
     namespaces: [tremor-demo]
 
+# The token is made by make helm-up. The demo app's pods do the polling.
+verdictEndpoint:
+  credentials:
+    existingSecret: tremor-verdict
+  allowFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: tremor-demo
+
 networkPolicy:
   job:
     extraEgress:

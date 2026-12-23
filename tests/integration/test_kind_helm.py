@@ -39,6 +39,7 @@ pytestmark = [
 HERE = Path(__file__).parent / "helm"
 #: Made by `make helm-up`, which lists its public half in the installed tool config.
 APPROVER_KEY = Path(__file__).resolve().parents[2] / ".kind" / "approver"
+VERDICT_TOKEN = APPROVER_KEY.with_name("verdict-token")
 
 
 @pytest.fixture(autouse=True)
@@ -759,6 +760,24 @@ def _logs(job: str | None) -> str:
 FINISHED = {"Completed", "Failed", "Refused"}
 
 
+def _poll_verdict(query: str = "", *, token: bool = True, by: str = "fragile") -> tuple[int, str]:
+    """Poll the endpoint from another namespace, through its Service and network policy.
+
+    Returns the status code and the verdict, or an empty verdict where there is none.
+    """
+    url = f"http://tremor-verdict.{NS}.svc.cluster.local/verdict/demo-in-cluster{query}"
+    bearer = VERDICT_TOKEN.read_text(encoding="utf-8").strip()
+    # BusyBox wget prints the headers with -S, and no body for an error status.
+    command = ["wget", "-S", "-T", "5", "-O", "-"]
+    if token:
+        command += ["--header", f"Authorization: Bearer {bearer}"]
+    out = kubectl("-n", DEMO, "exec", f"deploy/{by}", "--", *command, url, check=False)
+    code = re.search(r"HTTP/1\.[01] (\d{3})", out)
+    assert code is not None, out.replace(bearer, "TOKEN")
+    verdict = re.search(r'"verdict": "([a-z]+)"', out)
+    return int(code[1]), verdict[1] if verdict else ""
+
+
 def _run_events(run_id: str) -> dict[str, dict[str, Any]]:
     """The Events a run wrote in the demo namespace, by reason."""
     out = kubectl("-n", DEMO, "get", "events", "--field-selector", "source=tremor", "-o", "json")
@@ -817,9 +836,19 @@ def test_a_basic_run_with_only_the_charts_permissions(
     The full report is still readable from the volume once the Job and its pod are gone.
     """
     name = _start(tmp_path)
+    assert _poll_verdict(token=False) == (401, "")
+    polled = set()
+    while _approval_status(name).get("phase") not in FINISHED:
+        polled.add(_poll_verdict(f"?approval={name}"))
+        time.sleep(1)
     status = _wait_for(name, FINISHED)
     job = status.get("job")
-    detail = f"{status}\n{_logs(job)}"
+    detail = f"{status}\n{polled}\n{_logs(job)}"
+    # An error until the Job watches, then a pass.
+    assert (200, "running") in polled, detail
+    assert {v for code, v in polled if code == 200} <= {"running", "held"}, detail
+    assert _poll_verdict(f"?approval={name}&require=held") == (200, "held"), detail
+    assert _poll_verdict() == (200, "held"), detail
     assert status.get("phase") == "Completed", detail
     assert status.get("verdict") == "held", detail
     assert status.get("restoreOk") is True, detail
@@ -885,6 +914,36 @@ def test_workload_faults_run_with_only_the_charts_permissions(
     involved = events["ChaosInjected"]["involvedObject"]
     assert (involved["kind"], involved["name"]) == ("Deployment", "demo")
     assert involved["uid"] == demo["metadata"]["uid"]
+
+
+def test_a_refutation_is_served_before_the_run_is_over(tmp_path: Path, demo_labelled: None) -> None:
+    """What lets another tool stop its own fault at once. The fragile app has one pod."""
+    host = "fragile.tremor-demo.svc.cluster.local"
+    probe = {"name": "fragile-responds", "type": "http", "url": f"http://{host}/"}
+    name = _start(
+        tmp_path,
+        steadyState={
+            "allowedHosts": [host],
+            "intervalSeconds": 1,
+            "probes": [{**probe, "expectStatus": 200, "timeoutSeconds": 1}],
+        },
+        blastRadius={"namespace": DEMO, "labelSelector": "app=fragile", "maxPods": 1},
+        abortConditions=[{"probe": "fragile-responds", "consecutiveFailures": 1}],
+    )
+    deadline = time.monotonic() + 120
+    seen: list[tuple[int, str]] = []
+    # Wait for the run to pass, and then for it to stop passing.
+    while (200, "running") not in seen or seen[-1][0] == 200:
+        assert time.monotonic() < deadline, f"{seen}\n{_approval_status(name)}"
+        seen.append(_poll_verdict(f"?approval={name}", by="demo"))
+    assert seen[-1][0] == 503
+    early = _approval_status(name)
+    # The runner looks only every few seconds, so it may not have seen the Job start.
+    assert early["phase"] in {"Starting", "Running"}, early
+    status = _wait_for(name, FINISHED)
+    assert status.get("verdict") == "refuted", f"{status}\n{_logs(status.get('job'))}"
+    assert status.get("restoreOk") is True, status
+    assert _poll_verdict(f"?approval={name}", by="demo")[0] == 503
 
 
 def test_the_kill_switch_stops_a_run_and_holds_the_next(

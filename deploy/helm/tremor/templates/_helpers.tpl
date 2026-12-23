@@ -232,6 +232,17 @@ true
 {{- end -}}
 {{- end -}}
 
+{{/* The verdict endpoint's port, empty when verdictEndpoint is not configured. */}}
+{{- define "tremor.verdictPort" -}}
+{{- $cfg := include "tremor.toolConfig" . | fromYaml -}}
+{{- if kindIs "map" (get $cfg "verdictEndpoint") -}}
+{{- if not .Values.verdictEndpoint.credentials.existingSecret -}}
+{{- fail "verdictEndpoint in config.toolConfig needs verdictEndpoint.credentials.existingSecret: a Secret with TREMOR_VERDICT_TOKEN" -}}
+{{- end -}}
+{{- default 9465 $cfg.verdictEndpoint.port | int -}}
+{{- end -}}
+{{- end -}}
+
 {{/* "true" unless telemetry.events is false: may run Jobs write Events on their targets? */}}
 {{- define "tremor.events" -}}
 {{- $telemetry := default dict (include "tremor.toolConfig" . | fromYaml).telemetry -}}

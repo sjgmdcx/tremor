@@ -2,6 +2,16 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## Verdict endpoint
+
+**New**
+
+- `verdictEndpoint` in the tool config makes the runner serve the verdict of each run to other chaos tools that send a bearer token, and the chart adds a Service for it. It is off by default. See [Verdict endpoint](verdict-endpoint.md).
+
+**Unchanged**
+
+- `tremor observe --verdict-port`, which has no authentication and is for tools on the same host.
+
 ## Authenticated approvals
 
 **Do this before you upgrade a cluster**

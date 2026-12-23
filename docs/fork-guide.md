@@ -22,7 +22,7 @@ If any other change can only be made by editing an upstream path, that is a gap 
 
 ## Where settings come from
 
-Tremor reads one YAML file, the tool config. Its path is `$TREMOR_CONFIG`, else `~/.config/tremor/config.yaml`. Every organisation setting lives there: allowed contexts, protected namespaces, fault limits, chaosd TLS paths, GitHub-hosted runs, sinks, trackers, approvers and their public keys, the console's sign-in, the fault ledger namespace, where run Jobs store their reports, and telemetry. `config/tremor.example.yaml` lists every key.
+Tremor reads one YAML file, the tool config. Its path is `$TREMOR_CONFIG`, else `~/.config/tremor/config.yaml`. Every organisation setting lives there: allowed contexts, protected namespaces, fault limits, chaosd TLS paths, GitHub-hosted runs, sinks, trackers, approvers and their public keys, the console's sign-in, the fault ledger namespace, where run Jobs store their reports, telemetry and the verdict endpoint. `config/tremor.example.yaml` lists every key.
 
 Credentials never go in the file. Each sink and tracker reads its credential from an environment variable, which a pod fills from a Secret. Unknown keys are refused, so a `token:` key is an error rather than a secret quietly committed to git.
 
@@ -39,6 +39,7 @@ Credentials never go in the file. Each sink and tracker reads its credential fro
 | GitHub-hosted runs | `githubRuns` | `TREMOR_GITHUB_TOKEN` |
 | Console sign-in | `console.signIn` | `TREMOR_CONSOLE_CLIENT_SECRET`, in the console's own Secret |
 | Approving in the console | `approvals.consoleKey` | `TREMOR_CONSOLE_SIGNING_KEY`, in the console's own Secret |
+| Verdict endpoint | `verdictEndpoint` | `TREMOR_VERDICT_TOKEN`, in a Secret only the runner gets |
 
 Flags on the command line still win over the file for that one command. `tremor run --no-config-sinks` skips the configured sinks for one run.
 

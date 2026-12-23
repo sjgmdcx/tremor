@@ -1,9 +1,13 @@
 {{- if .Values.networkPolicy.enabled }}
 {{- $np := .Values.networkPolicy }}
 {{- $metricsPort := include "tremor.metricsPort" . }}
+{{- $verdictPort := include "tremor.verdictPort" . }}
+{{- $scraped := and $metricsPort .Values.metrics.scrapeFrom }}
+{{- $polled := and $verdictPort .Values.verdictEndpoint.allowFrom }}
 {{- range $who := list "runner" "job" }}
 ---
-# No ingress, except to the runner's metrics from the scrapers in metrics.scrapeFrom.
+# No ingress, except to the runner's metrics from metrics.scrapeFrom and to its verdict
+# endpoint from verdictEndpoint.allowFrom.
 # Egress to DNS and the Kubernetes API only, plus the fork's own rules.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -21,13 +25,22 @@ spec:
       {{- include "tremor.jobSelector" $ | nindent 6 }}
       {{- end }}
   policyTypes: ["Ingress", "Egress"]
-  {{- if and (eq $who "runner") $metricsPort $.Values.metrics.scrapeFrom }}
+  {{- if and (eq $who "runner") (or $scraped $polled) }}
   ingress:
+    {{- if $scraped }}
     - from:
         {{- toYaml $.Values.metrics.scrapeFrom | nindent 8 }}
       ports:
         - port: {{ $metricsPort }}
           protocol: TCP
+    {{- end }}
+    {{- if $polled }}
+    - from:
+        {{- toYaml $.Values.verdictEndpoint.allowFrom | nindent 8 }}
+      ports:
+        - port: {{ $verdictPort }}
+          protocol: TCP
+    {{- end }}
   {{- else }}
   ingress: []
   {{- end }}

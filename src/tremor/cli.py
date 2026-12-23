@@ -97,6 +97,8 @@ from tremor.readback import (
 from tremor.report import write_report
 from tremor.resources import LEGACY_API_VERSION, api_version
 from tremor.runner import (
+    ProbeResult,
+    RunObserver,
     RunResult,
     RunStatus,
     Verdict,
@@ -144,6 +146,7 @@ from tremor.tracker import (
     Transport,
     track_findings,
 )
+from tremor.verdict import VerdictFeed
 
 EXIT_OK = 0
 EXIT_RUN_FAILED = 1
@@ -912,6 +915,7 @@ def execute_run(
     approval_signatures: Sequence[Proof] = (),
     lifecycle_before: LifecycleState,
     on_outcome: Callable[[dict[str, object]], None] | None = None,
+    verdict_feed: VerdictFeed | None = None,
 ) -> tuple[int, dict[str, object] | None]:
     """Run an experiment already loaded and approved; return the exit code and summary.
 
@@ -920,6 +924,8 @@ def execute_run(
 
     ``on_outcome`` gets the summary of a finished run before anything is sent to sinks,
     so a caller can record it first.
+
+    ``verdict_feed`` is started once nothing more can refuse the run, and closed after it.
     """
     refusal = None if args.dry_run else refuse_now(tool_config.change_windows, exp)
     if refusal is not None:
@@ -1015,6 +1021,16 @@ def execute_run(
         headers=otlp_headers,
         dry_run=args.dry_run,
     )
+
+    def on_result(outcome: ProbeResult) -> None:
+        telemetry.probe(outcome)
+        if verdict_feed is not None:
+            verdict_feed.probe(outcome)
+
+    observers: list[RunObserver] = list(telemetry.observers)
+    if verdict_feed is not None:
+        observers.append(verdict_feed)
+        verdict_feed.start(run_id)
     with handle_sigterm():
         result = run_experiment(
             exp,
@@ -1032,11 +1048,13 @@ def execute_run(
             ledger=ledger,
             kill_switch=kill_switch,
             run_id=run_id,
-            observers=telemetry.observers,
-            on_result=telemetry.probe,
+            observers=observers,
+            on_result=on_result,
             sleep=_sleep,
             clock=_clock,
         )
+    if verdict_feed is not None:
+        verdict_feed.finish(result.verdict.value)
     result.lifecycle_state = lifecycle_after(result)
     json_path, md_path = write_report(
         result, args.report_dir, out_dir=report_out[0] if report_out else None
@@ -1082,6 +1100,8 @@ def execute_run(
         if not delivery.delivered:
             print(f"sink: not delivered after {delivery.attempts} attempt(s)", file=sys.stderr)
     _send_to_platforms(args, result, json_path)
+    if verdict_feed is not None and (unpublished := verdict_feed.close()) is not None:
+        print(f"verdict endpoint: the verdict was not published: {unpublished}", file=sys.stderr)
     for problem in telemetry.close():
         print(problem, file=sys.stderr)
     if args.json:
