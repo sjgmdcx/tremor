@@ -99,7 +99,7 @@ ledger: {}
 
 # What Tremor tells the systems that watch the cluster. See docs/telemetry.md.
 telemetry:
-  events: true                    # Kubernetes Events on the pods and nodes a run targets
+  events: true                    # Kubernetes Events on the pods, workloads and nodes a run targets
 #  metrics:                      # the runner's Prometheus endpoint, /metrics
 #    port: 9464                  # who may scrape it is metrics.scrapeFrom in the Helm values
 #  otlp:                         # spans and logs for each run; OTLP over HTTP with JSON

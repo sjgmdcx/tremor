@@ -1,8 +1,9 @@
 """Kubernetes Events on the objects a run targets.
 
-Someone looking at a pod that just died, or a node that was just cordoned, sees in
-``kubectl get events`` that Tremor did it and which run to ask about. Each target gets
-one Event when its fault is injected and one when the restore ends.
+Someone looking at a pod that just died, a Deployment that was scaled down or a node
+that was just cordoned sees in ``kubectl get events`` that Tremor did it and which run to
+ask about. Each target gets one Event when its fault is injected and one when the restore
+ends.
 
 Events are a courtesy, never part of the run: they are written on a background thread,
 and one that cannot be written changes nothing but a line on stderr. Like the sinks,
@@ -16,7 +17,13 @@ from typing import TYPE_CHECKING, Any
 
 from tremor.background import Background
 from tremor.resources import label_prefix
-from tremor.schema import Experiment, is_control_plane_fault, is_node_fault
+from tremor.schema import (
+    Experiment,
+    RolloutRestartFault,
+    ScaleDownFault,
+    is_control_plane_fault,
+    is_node_fault,
+)
 
 if TYPE_CHECKING:
     from tremor.engines.base import Injection
@@ -37,13 +44,19 @@ def _reason(exc: Exception) -> str:
 
 
 class TargetEvents:
-    """Observes one run and writes its Events. ``core_v1`` is a ``CoreV1Api``."""
+    """Observes one run and writes its Events, with a ``CoreV1Api`` and an ``AppsV1Api``."""
 
-    def __init__(self, core_v1: Any, experiment: Experiment, run_id: str) -> None:
+    def __init__(self, core_v1: Any, apps_v1: Any, experiment: Experiment, run_id: str) -> None:
         self._api = core_v1
+        self._apps = apps_v1
         self._experiment = experiment
         self._run_id = run_id
         self._nodes = is_node_fault(experiment) or is_control_plane_fault(experiment)
+        fault = experiment.fault
+        #: The Deployment or StatefulSet a workload fault acts on, its only target.
+        self._workload = (
+            fault.workload if isinstance(fault, (ScaleDownFault, RolloutRestartFault)) else None
+        )
         self._namespace = (
             CLUSTER_SCOPED_NAMESPACE if self._nodes else experiment.blast_radius.namespace
         )
@@ -103,6 +116,19 @@ class TargetEvents:
                 found = [
                     self._api.read_node(n, _request_timeout=REQUEST_TIMEOUT_SECONDS) for n in names
                 ]
+            elif self._workload is not None:
+                read = (
+                    self._apps.read_namespaced_deployment
+                    if self._workload.kind == "Deployment"
+                    else self._apps.read_namespaced_stateful_set
+                )
+                found = [
+                    read(
+                        self._workload.name,
+                        self._namespace,
+                        _request_timeout=REQUEST_TIMEOUT_SECONDS,
+                    )
+                ]
             else:
                 found = self._api.list_namespaced_pod(
                     self._namespace,
@@ -132,6 +158,9 @@ class TargetEvents:
             "kind": "Node" if self._nodes else "Pod",
             "name": target,
         }
+        if self._workload is not None:
+            target = self._workload.name  # the engine reports it as kind/name
+            involved = {"apiVersion": "apps/v1", "kind": self._workload.kind, "name": target}
         if not self._nodes:
             involved["namespace"] = self._namespace
         if uid := self._uids.get(target):

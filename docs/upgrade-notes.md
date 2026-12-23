@@ -12,7 +12,7 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 
 **Changed behaviour**
 
-- Every real run writes Kubernetes Events on the pods or nodes it targets. The chart grants `create` on `events` with each fault you enable. A run without that right carries on and says so on stderr. `telemetry.events: false` turns both off.
+- Every real run writes Kubernetes Events on the pods, workloads or nodes it targets. The chart grants `create` on `events` with each fault you enable. A run without that right carries on and says so on stderr. `telemetry.events: false` turns both off.
 
 ## Workload faults
 

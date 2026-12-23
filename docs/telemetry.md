@@ -78,7 +78,7 @@ Without the operator, scrape the pods labelled `app.kubernetes.io/component: run
 
 ## Kubernetes Events
 
-Each pod or node a run targets gets an Event when its fault is injected and another when the restore ends, so whoever is looking at it finds the run to ask about:
+Each pod, workload or node a run targets gets an Event when its fault is injected and another when the restore ends, so whoever is looking at it finds the run to ask about:
 
 ```console
 $ kubectl -n shop get events --field-selector source=tremor

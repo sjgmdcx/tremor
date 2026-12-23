@@ -42,7 +42,7 @@ class RunTelemetry:
         experiment: Experiment,
         run_id: str,
         *,
-        event_api: Callable[[], Any],
+        event_apis: Callable[[], tuple[Any, Any]],
         headers: Mapping[str, str],
         dry_run: bool,
     ) -> None:
@@ -51,7 +51,7 @@ class RunTelemetry:
         self._trace: RunTrace | None = None
         if config.telemetry.events and not dry_run:
             try:
-                self._events = TargetEvents(event_api(), experiment, run_id)
+                self._events = TargetEvents(*event_apis(), experiment, run_id)
             except Exception as exc:
                 self.problems.append(f"Kubernetes Events: none written: {exc}")
         otlp = config.telemetry.otlp

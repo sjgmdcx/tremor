@@ -434,7 +434,7 @@ class TelemetrySettings(_Model):
     """What Tremor tells the systems that watch the cluster. None of it can change a run."""
 
     metrics: MetricsSettings | None = None
-    #: Kubernetes Events on the pods and nodes a run targets.
+    #: Kubernetes Events on the pods, workloads and nodes a run targets.
     events: bool = True
     otlp: OtlpSettings | None = None
 

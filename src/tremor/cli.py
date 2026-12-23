@@ -233,11 +233,12 @@ def build_kill_switch(context: str | None, namespace: str) -> ConfigMapSwitch:
     return ConfigMapSwitch(client.CoreV1Api(_api_client(context)), namespace)
 
 
-def build_event_api(context: str | None) -> object:
-    """The API client that writes Events on a run's targets."""
+def build_event_apis(context: str | None) -> tuple[object, object]:
+    """The core and apps API clients that write Events on a run's targets."""
     from kubernetes import client
 
-    return client.CoreV1Api(_api_client(context))
+    api_client = _api_client(context)
+    return client.CoreV1Api(api_client), client.AppsV1Api(api_client)
 
 
 def build_undoers(context: str | None) -> dict[str, Undoer]:
@@ -1006,7 +1007,7 @@ def execute_run(
         tool_config,
         exp,
         run_id,
-        event_api=lambda: build_event_api(context),
+        event_apis=lambda: build_event_apis(context),
         headers=otlp_headers,
         dry_run=args.dry_run,
     )
