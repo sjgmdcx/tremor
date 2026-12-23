@@ -1,6 +1,6 @@
 """An MCP server over stdio, written by hand with no extra dependency.
 
-Agents can validate and plan experiments, list findings and experiment files, and
+Agents can validate and plan experiments, list runs, findings and experiment files, and
 read reports. Two ways to run need a person: ``run_approved`` takes a single-use
 token made outside the agent's session, and ``request_github_run`` (only when
 configured) asks for a GitHub-hosted run that a required reviewer approves in GitHub.
@@ -14,7 +14,9 @@ JSON-RPC 2.0, one message per line, as MCP's stdio transport defines it.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
+import logging
 import os
 import re
 import subprocess
@@ -30,7 +32,10 @@ from tremor import __version__
 from tremor.approval import ApprovalError, file_hash, require_approval
 from tremor.cluster import read_cluster_uid
 from tremor.confirm import ConfirmError, consume_confirmation
-from tremor.findings import FINDINGS_FILE
+from tremor.console.describe import RecordError
+from tremor.console.index import REFRESH_SECONDS, RunIndex, Snapshot, parse_record
+from tremor.console.sources import RECORD, RUN_ID, DirectorySource, ReportSource, SourceError
+from tremor.findings import FINDINGS_FILE, FINDINGS_SCHEMA_VERSION
 from tremor.github_runs import GitHubRunError, GitHubRuns
 from tremor.schema import ExperimentLoadError, load_experiment
 from tremor.toolconfig import (
@@ -40,6 +45,8 @@ from tremor.toolconfig import (
     check_allowlist,
 )
 
+log = logging.getLogger("tremor.mcp")
+
 RUN_TIMEOUT_MARGIN_SECONDS = 300.0
 RUN_KILL_GRACE_SECONDS = 60.0
 RunCmd = Callable[[list[str], dict[str, str], float], tuple[int, str]]
@@ -48,12 +55,49 @@ PROTOCOL_VERSION = "2024-11-05"
 # Newest first. A client asking for one of these gets it back; any other request gets the
 # newest. The tools this server offers behave the same in all of them.
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", PROTOCOL_VERSION)
-READ_TOOLS = ("validate", "plan", "list_findings", "get_report", "list_experiments")
+#: Tools that read stored reports and nothing else, all a server with ``reports_only`` has.
+REPORT_TOOLS = ("list_runs", "list_findings", "get_report")
+READ_TOOLS = ("validate", "plan", "list_experiments", *REPORT_TOOLS)
 RUN_TOOLS = ("run_approved",)
 #: Listed only when GitHub-hosted runs are configured.
 GITHUB_TOOLS = ("request_github_run", "get_github_run")
 #: Hidden and refused on a read-only server, such as the HTTP transport.
 _WRITE_TOOLS = (*RUN_TOOLS, "request_github_run")
+_READ_ANNOTATIONS = {"readOnlyHint": True, "destructiveHint": False}
+DEFAULT_RUNS = 50
+MAX_RUNS_LISTED = 200
+OUTCOMES = (
+    "held",
+    "refuted",
+    "inconclusive",
+    "expected",
+    "refused",
+    "dry-run",
+    "in-progress",
+)
+#: What ``list_runs`` copies from the console's summary of a run. Not the context, the
+#: cluster UID, the headline (it quotes probe detail) or where the result was sent.
+_RUN_FIELDS = (
+    "experiment",
+    "startedAt",
+    "finishedAt",
+    "outcome",
+    "verdict",
+    "status",
+    "dryRun",
+    "hypothesis",
+    "faultType",
+    "effect",
+    "engine",
+    "namespace",
+    "selector",
+    "targets",
+    "failedProbes",
+    "symptoms",
+    "abortCause",
+    "restoreOk",
+    "restoreSeconds",
+)
 EXPERIMENT_SUFFIX = ".tremor.yaml"
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
@@ -74,12 +118,47 @@ _TOOL_SPECS: dict[str, dict[str, Any]] = {
             "required": ["file"],
         },
     },
+    "list_runs": {
+        "description": "List chaos experiment runs, newest first: what fault was injected, where, "
+        "when, and whether the system coped. Use since and until to see if a planned experiment "
+        "overlapped an incident. A run is listed once its report is stored, after it finishes, so "
+        "a run still going may be missing.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "since": {
+                    "type": "string",
+                    "description": "ISO 8601 time. Only runs that were still going at or after it. "
+                    "UTC unless it has an offset.",
+                },
+                "until": {
+                    "type": "string",
+                    "description": "ISO 8601 time. Only runs that had started by then.",
+                },
+                "namespace": {
+                    "type": "string",
+                    "description": "Kubernetes namespace the experiment aimed at.",
+                },
+                "experiment": {"type": "string", "description": "Experiment name."},
+                "outcome": {"type": "string", "enum": list(OUTCOMES)},
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_RUNS_LISTED,
+                    "default": DEFAULT_RUNS,
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
     "list_findings": {
-        "description": "Return the findings file from tremor findings, or a note if none exists.",
+        "description": "List weaknesses that past chaos experiments exposed, such as a refuted "
+        "hypothesis or a slow restore, with how often and when each was seen.",
         "inputSchema": {"type": "object", "properties": {}},
     },
     "get_report": {
-        "description": "Return one run's report with internal fields removed.",
+        "description": "Return one run's full report: the experiment, the targets, each probe "
+        "result and the restore. Internal fields are removed. Take both names from list_runs.",
         "inputSchema": {
             "type": "object",
             "properties": {"experiment": {"type": "string"}, "run": {"type": "string"}},
@@ -195,7 +274,11 @@ class MCPServer:
         clock: Callable[[], datetime] | None = None,
         github_runs: GitHubRuns | None = None,
         read_only: bool = False,
+        source: ReportSource | None = None,
+        reports_only: bool = False,
+        refresh_seconds: float = REFRESH_SECONDS,
     ) -> None:
+        """``source`` is where reports are read, instead of ``report_dir``."""
         self._report_dir = Path(report_dir)
         self._findings_dir = Path(findings_dir)
         self._approvals_dir = Path(approvals_dir)
@@ -206,7 +289,13 @@ class MCPServer:
         self._run = run_cmd or _default_run
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._github = github_runs
-        self.read_only = read_only
+        self.read_only = read_only or reports_only
+        self._reports_only = reports_only
+        self._source = source
+        #: The stored runs. Nothing is read until a tool or a health check asks.
+        self.index = RunIndex(
+            source or DirectorySource(self._report_dir), refresh_seconds=refresh_seconds
+        )
 
     # Protocol
 
@@ -230,11 +319,11 @@ class MCPServer:
                 {
                     "name": name,
                     **spec,
-                    "annotations": spec.get("annotations", {"readOnlyHint": True}),
+                    "annotations": spec.get("annotations", _READ_ANNOTATIONS),
                 }
                 for name, spec in _TOOL_SPECS.items()
                 if self._github is not None or name not in GITHUB_TOOLS
-                if not (self.read_only and name in _WRITE_TOOLS)
+                if self._offers(name)
             ]
             return _ok(msg_id, {"tools": tools})
         if method == "tools/call":
@@ -244,12 +333,18 @@ class MCPServer:
             )
         return _err(msg_id, -32601, f"method not found: {method}")
 
+    def _offers(self, name: str) -> bool:
+        if self._reports_only:
+            return name in REPORT_TOOLS
+        return not (self.read_only and name in _WRITE_TOOLS)
+
     def _call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        if self.read_only and name in _WRITE_TOOLS:
+        if name in _TOOL_SPECS and not self._offers(name):
             return _result({"error": f"{name} is not available on this server"}, is_error=True)
         handler = {
             "validate": self._validate,
             "plan": self._plan,
+            "list_runs": self._list_runs,
             "list_findings": self._list_findings,
             "get_report": self._get_report,
             "list_experiments": self._list_experiments,
@@ -294,12 +389,66 @@ class MCPServer:
             plan["probes"] = [{"name": p["name"], "type": p["type"]} for p in probes]
         return plan
 
+    def _stored(self) -> Snapshot:
+        """The stored runs. An unreadable store is an error, never "there were no runs"."""
+        seen = self.index.snapshot()
+        if not self.index.loaded:
+            # The index has logged why. That names the store, so the agent is not told.
+            raise ToolError("the stored reports cannot be read; Tremor's log says why")
+        return seen
+
+    def _list_runs(self, args: dict[str, Any]) -> dict[str, Any]:
+        known = _TOOL_SPECS["list_runs"]["inputSchema"]["properties"]
+        unknown = sorted(set(args) - set(known))
+        if unknown:
+            raise ToolError(f"unknown argument {unknown[0]!r}; known: {', '.join(known)}")
+        since, until = _time_arg(args, "since"), _time_arg(args, "until")
+        if since is not None and until is not None and since > until:
+            raise ToolError("since is later than until")
+        limit = args.get("limit", DEFAULT_RUNS)
+        if not isinstance(limit, int) or isinstance(limit, bool):
+            raise ToolError("argument 'limit' must be a whole number")
+        if not 1 <= limit <= MAX_RUNS_LISTED:
+            raise ToolError(f"argument 'limit' must be from 1 to {MAX_RUNS_LISTED}")
+        wanted = {k: _str_arg(args, k) for k in ("experiment", "namespace", "outcome") if k in args}
+        if wanted.get("outcome", OUTCOMES[0]) not in OUTCOMES:
+            raise ToolError(f"argument 'outcome' must be one of {', '.join(OUTCOMES)}")
+        seen = self._stored()
+        found = [
+            run
+            for run in seen.runs
+            if all(run[key] == value for key, value in wanted.items())
+            and _overlaps(run, since, until)
+        ]
+        return {
+            "runs": [_run_listing(run) for run in found[:limit]],
+            "total": len(found),
+            "unreadable": len(seen.skipped),
+            "olderNotSearched": seen.not_shown,
+            "stale": seen.error is not None,
+        }
+
     def _list_findings(self, _: dict[str, Any]) -> dict[str, Any]:
         path = self._findings_dir / FINDINGS_FILE
-        if not path.is_file():
+        if not self._reports_only and path.is_file():
+            data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+            for finding in data.get("findings", []):
+                finding.pop("context", None)
+            return data
+        if not self._reports_only and not self._report_dir.is_dir():
             return {"findings": [], "note": "no findings file; run tremor findings first"}
-        data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-        return data
+        seen = self._stored()
+        return {
+            "schemaVersion": FINDINGS_SCHEMA_VERSION,
+            "findings": [
+                {
+                    **{k: v for k, v in finding.items() if k != "context"},
+                    "cluster": _cluster_label(finding["cluster"]),
+                }
+                for finding in seen.findings
+            ],
+            "stale": seen.error is not None,
+        }
 
     def _get_report(self, args: dict[str, Any]) -> dict[str, Any]:
         experiment = _str_arg(args, "experiment")
@@ -307,6 +456,8 @@ class MCPServer:
         for part in (experiment, run):
             if not _SAFE_NAME.match(part):
                 raise ToolError("experiment and run must be plain names, not paths")
+        if self._source is not None:
+            return self._report_from(self._source, f"{experiment}/{run}")
         path = self._report_dir / experiment / run / "report.json"
         if not path.is_file():
             raise ToolError(f"no report for {experiment}/{run}")
@@ -314,6 +465,16 @@ class MCPServer:
             raise ToolError("report path escapes the report directory")
         data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
         return sanitise_report(data)
+
+    @staticmethod
+    def _report_from(source: ReportSource, run: str) -> dict[str, Any]:
+        if not RUN_ID.fullmatch(run):
+            raise ToolError(f"no report for {run}")
+        try:
+            return sanitise_report(parse_record(source.read(run, RECORD)))
+        except (RecordError, SourceError) as exc:
+            log.warning("cannot read %s: %s", run, exc)
+            raise ToolError(f"no report for {run}, or it cannot be read") from exc
 
     def _run_approved(self, args: dict[str, Any]) -> dict[str, Any]:
         path = _str_arg(args, "file")
@@ -408,6 +569,48 @@ def negotiate_version(requested: Any) -> str:
     if isinstance(requested, str) and requested in SUPPORTED_PROTOCOL_VERSIONS:
         return requested
     return SUPPORTED_PROTOCOL_VERSIONS[0]
+
+
+def _cluster_label(uid: str | None) -> str | None:
+    """Tells runs of two clusters apart without giving out the cluster's UID."""
+    return "c-" + hashlib.sha256(uid.encode()).hexdigest()[:12] if uid else None
+
+
+def _run_listing(run: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "run": run["id"].split("/", 1)[1],
+        **{key: run[key] for key in _RUN_FIELDS},
+        "cluster": _cluster_label(run["cluster"]),
+    }
+
+
+def _time(value: str) -> datetime:
+    """An ISO 8601 time. Python 3.10 does not read a ``Z``."""
+    parsed = datetime.fromisoformat(re.sub(r"[zZ]$", "+00:00", value))
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+
+
+def _time_arg(args: dict[str, Any], key: str) -> datetime | None:
+    if key not in args:
+        return None
+    try:
+        return _time(_str_arg(args, key))
+    except ValueError as exc:
+        raise ToolError(
+            f"argument {key!r} must be an ISO 8601 time, such as 2026-01-31T14:00:00Z"
+        ) from exc
+
+
+def _overlaps(run: dict[str, Any], since: datetime | None, until: datetime | None) -> bool:
+    """Whether the run was going between the two. When its times are unclear, it was."""
+    try:
+        if until is not None and _time(run["startedAt"]) > until:
+            return False
+        if since is not None and run["outcome"] != "in-progress":
+            return _time(run["finishedAt"]) >= since
+    except ValueError:
+        pass
+    return True
 
 
 def _str_arg(args: dict[str, Any], key: str) -> str:

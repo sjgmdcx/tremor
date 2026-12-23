@@ -2,19 +2,26 @@
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
+import os
 import shutil
+import socket
 import ssl
 import subprocess
+import sys
 import threading
+import time
+import urllib.request
 from collections.abc import Iterator
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from tremor import cli
+from tremor import cli, mcp_http
 from tremor.mcp_http import (
     MIN_TOKEN_LENGTH,
     TOKEN_ENV,
@@ -27,6 +34,9 @@ from tremor.mcp_http import (
 )
 from tremor.mcp_server import READ_TOOLS, MCPServer
 
+from .console_records import result, store
+
+needs_openssl = pytest.mark.skipif(shutil.which("openssl") is None, reason="needs openssl")
 TOKEN = "t" * MIN_TOKEN_LENGTH
 LATEST = "2025-11-25"
 
@@ -159,6 +169,14 @@ def test_remote_bind_with_flag_token_and_tls_is_accepted(tmp_path: Path) -> None
             tls_key=str(tmp_path / "k.pem"),
         )
     )
+
+
+def test_the_newline_a_token_file_ends_with_is_not_part_of_the_token(mcp: MCPServer) -> None:
+    """kubectl create secret --from-file keeps it, and no client can send one."""
+    with _serving(make_http_server(mcp, _settings(token=f"{TOKEN}\n"))) as p:
+        _initialize(p)
+    with pytest.raises(HTTPConfigError, match="at least"):
+        check_settings(_settings(token="t" * (MIN_TOKEN_LENGTH - 1) + "\n"))
 
 
 def test_make_http_server_checks_settings(mcp: MCPServer) -> None:
@@ -396,6 +414,21 @@ def test_session_store_refuses_when_full_of_live_sessions() -> None:
     assert store.create(LATEST) is not None
 
 
+def test_a_full_store_drops_the_session_unused_longest() -> None:
+    """Clients that never send DELETE must not lock everyone out for an hour."""
+    now = [0.0]
+    store = SessionStore(idle_seconds=3600, max_sessions=2, clock=lambda: now[0])
+    first, second = store.create(LATEST), store.create(LATEST)
+    assert first is not None
+    assert second is not None
+    now[0] = 90.0
+    assert store.get(first) == LATEST
+    third = store.create(LATEST)
+    assert third is not None
+    assert store.get(second) is None
+    assert store.get(first) == store.get(third) == LATEST
+
+
 # Tools over HTTP: read tools only
 
 
@@ -445,9 +478,7 @@ def test_read_tool_works_over_http(port: int) -> None:
 # TLS
 
 
-@pytest.mark.skipif(shutil.which("openssl") is None, reason="needs the openssl binary")
-def test_tls_serves_https(mcp: MCPServer, tmp_path: Path) -> None:
-    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
+def _make_cert(cert: Path, key: Path, name: str = "localhost") -> None:
     subprocess.run(  # noqa: S603
         [  # noqa: S607
             "openssl",
@@ -459,7 +490,7 @@ def test_tls_serves_https(mcp: MCPServer, tmp_path: Path) -> None:
             "-days",
             "1",
             "-subj",
-            "/CN=localhost",
+            f"/CN={name}",
             "-keyout",
             str(key),
             "-out",
@@ -468,13 +499,26 @@ def test_tls_serves_https(mcp: MCPServer, tmp_path: Path) -> None:
         check=True,
         capture_output=True,
     )
-    server = make_http_server(mcp, _settings(tls_cert=str(cert), tls_key=str(key)))
+
+
+@contextlib.contextmanager
+def _serving(server: ThreadingHTTPServer) -> Iterator[int]:
     thread = threading.Thread(
         target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
     )
     thread.start()
     try:
-        p = int(server.server_address[1])
+        yield int(server.server_address[1])
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@needs_openssl
+def test_tls_serves_https(mcp: MCPServer, tmp_path: Path) -> None:
+    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
+    _make_cert(cert, key)
+    with _serving(make_http_server(mcp, _settings(tls_cert=str(cert), tls_key=str(key)))) as p:
         context = ssl.create_default_context(cafile=str(cert))
         context.check_hostname = False
         conn = http.client.HTTPSConnection("127.0.0.1", p, timeout=5, context=context)
@@ -482,10 +526,55 @@ def test_tls_serves_https(mcp: MCPServer, tmp_path: Path) -> None:
         conn.request("POST", "/mcp", body=json.dumps(body), headers=_headers())
         status = conn.getresponse().status
         conn.close()
-    finally:
-        server.shutdown()
-        server.server_close()
     assert status == 200
+
+
+@needs_openssl
+def test_a_renewed_certificate_is_served_without_a_restart(
+    mcp: MCPServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mcp_http, "CERT_CHECK_SECONDS", 0.0)
+    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
+    _make_cert(cert, key)
+
+    def served(port: int) -> str:
+        return ssl.get_server_certificate(("127.0.0.1", port), timeout=5)
+
+    with _serving(make_http_server(mcp, _settings(tls_cert=str(cert), tls_key=str(key)))) as p:
+        first = served(p)
+        # Half a renewal must not break what works.
+        cert.write_text("not a certificate", encoding="utf-8")
+        time.sleep(0.1)
+        assert served(p) == first
+        _make_cert(cert, key, "renewed")
+        deadline = time.monotonic() + 5
+        while served(p) == first:
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        assert served(p).strip() == cert.read_text(encoding="utf-8").strip()
+
+
+@needs_openssl
+def test_a_failed_handshake_leaves_no_traceback(
+    mcp: MCPServer, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
+    _make_cert(cert, key)
+    with _serving(make_http_server(mcp, _settings(tls_cert=str(cert), tls_key=str(key)))) as p:
+        with socket.create_connection(("127.0.0.1", p), timeout=5) as plain:
+            plain.sendall(b"GET /mcp HTTP/1.1\r\n\r\n")
+            plain.recv(100)
+        time.sleep(0.1)
+    assert "Traceback" not in capfd.readouterr().err
+
+
+@pytest.mark.skipif(not socket.has_dualstack_ipv6(), reason="needs IPv6")
+def test_the_ipv6_wildcard_takes_ipv4_too(
+    mcp: MCPServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mcp_http, "check_settings", lambda _: None)  # plain HTTP will do here
+    with _serving(make_http_server(mcp, _settings(host="::", allowed_hosts=("localhost",)))) as p:
+        assert _request(p, "GET", headers=_headers(Host="localhost"))[0] == 405
 
 
 # Stdio is unchanged
@@ -541,6 +630,49 @@ def test_cli_http_refuses_allow_context(
     monkeypatch.setenv(TOKEN_ENV, TOKEN)
     assert cli.main(["mcp", "--http", "--allow-context", "kind-tremor"]) == cli.EXIT_USAGE
     assert "stdio" in capsys.readouterr().err
+
+
+def test_cli_health_port_needs_http(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["mcp", "--health-port", "9001"]) == cli.EXIT_USAGE
+    assert "--health-port" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("http", [[], ["--http"]])
+def test_cli_bucket_needs_one_in_the_tool_config(
+    http: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    assert cli.main(["mcp", "--bucket", *http]) == cli.EXIT_USAGE
+    assert "reports.bucket" in capsys.readouterr().err
+
+
+def test_cli_serves_reports_and_health_and_stops_on_sigterm(tmp_path: Path) -> None:
+    """As the chart's pod does, where the process is PID 1 and SIGTERM has no default."""
+    with socket.socket() as one, socket.socket() as two:
+        one.bind(("127.0.0.1", 0))
+        two.bind(("127.0.0.1", 0))
+        port, health = one.getsockname()[1], two.getsockname()[1]
+    run = store(tmp_path / "reports", result(refuted=True))
+    command = [sys.executable, "-m", "tremor.cli", "mcp", "--http", "--reports-only"]
+    command += ["--report-dir", str(tmp_path / "reports")]
+    command += ["--port", str(port), "--health-port", str(health)]
+    with subprocess.Popen(  # noqa: S603
+        command, env={**os.environ, TOKEN_ENV: TOKEN}, stderr=subprocess.PIPE, text=True
+    ) as process:
+        try:
+            assert process.stderr is not None
+            assert "report tools" in process.stderr.readline()
+            with urllib.request.urlopen(f"http://127.0.0.1:{health}/readyz", timeout=5) as ready:
+                assert ready.status == 200
+            session, _ = _initialize(port)
+            call = {"name": "list_runs", "arguments": {}}
+            body = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": call}
+            _, _, payload = _request(port, "POST", body, _session_headers(session))
+            text = json.loads(payload)["result"]["content"][0]["text"]
+            assert json.loads(text)["runs"][0]["run"] == run.split("/")[1]
+        finally:
+            process.terminate()
+        assert process.wait(timeout=10) == cli.EXIT_OK
 
 
 def test_cli_http_options_need_http(capsys: pytest.CaptureFixture[str]) -> None:

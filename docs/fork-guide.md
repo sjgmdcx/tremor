@@ -40,6 +40,7 @@ Credentials never go in the file. Each sink and tracker reads its credential fro
 | Console sign-in | `console.signIn` | `TREMOR_CONSOLE_CLIENT_SECRET`, in the console's own Secret |
 | Approving in the console | `approvals.consoleKey` | `TREMOR_CONSOLE_SIGNING_KEY`, in the console's own Secret |
 | Verdict endpoint | `verdictEndpoint` | `TREMOR_VERDICT_TOKEN`, in a Secret only the runner gets |
+| MCP pod | `mcp` in the Helm values | `TREMOR_MCP_TOKEN`, in the MCP pod's own Secret |
 
 Flags on the command line still win over the file for that one command. `tremor run --no-config-sinks` skips the configured sinks for one run.
 
