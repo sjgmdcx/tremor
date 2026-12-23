@@ -3,10 +3,10 @@
 The runner creates one Job per approval and records its name on the approval
 before creating it. The Job checks everything again itself, because the runner
 is only a scheduler: the approval must still exist, name this experiment, name
-this Job, and match the Experiment's current spec hash. It must also be on the
-approvers list, a change window must allow it now, the kill switch must be off, its
-blast radius must be free, and every configured report store must accept a write. Only
-then does it inject.
+this Job, and match the Experiment's current spec hash. It must be signed by people on the
+approvers list (see :mod:`tremor.signed_approval`), a change window must allow it now, the
+kill switch must be off, its blast radius must be free, and every configured report store
+must accept a write. Only then does it inject.
 
 The pod's disk goes with the pod, so after the run the full report is handed to the
 stores under ``reports`` in the tool config (see :mod:`tremor.handoff`).
@@ -40,6 +40,7 @@ from tremor.lease import LeaseApi, blast_radius_key, lease_name, release, try_ac
 from tremor.resources import ExperimentApproval, ResourceError, spec_hash
 from tremor.runner import RunStatus
 from tremor.schema import Experiment, ExperimentLoadError, experiment_from_document
+from tremor.signed_approval import ApprovalRefusedError, Proof, authenticate, names
 from tremor.toolconfig import ToolConfig, ToolConfigError, load_tool_config
 
 EXIT_HELD = 0
@@ -184,7 +185,7 @@ def _write_termination(path: Path, summary: dict[str, Any]) -> None:
 
 def _load_checked(
     cluster: ClusterApi, args: argparse.Namespace, config: ToolConfig
-) -> tuple[dict[str, Any], Experiment, ExperimentApproval]:
+) -> tuple[Experiment, ExperimentApproval, list[Proof]]:
     """Every check before injection. Raises Refused with the first one that fails."""
     try:
         flag = cluster.read_halt(args.namespace)
@@ -219,14 +220,19 @@ def _load_checked(
         raise Refused(f"Experiment {args.experiment!r} is invalid: {exc}") from exc
     if spec_hash(args.experiment, exp_obj["spec"]) != approval.spec.spec_hash:
         raise Refused(f"Experiment {args.experiment!r} changed since it was approved")
-    if not config.approvals.allows(approval.spec.approved_by):
-        raise Refused(
-            f"{approval.spec.approved_by!r} is not in approvals.approvers in the tool config"
+    try:
+        proofs = authenticate(
+            approval,
+            config.approvals,
+            now=datetime.now(timezone.utc),
+            standing=exp.schedule is not None,
         )
+    except ApprovalRefusedError as exc:
+        raise Refused(str(exc)) from exc
     window = refuse_now(config.change_windows, exp)
     if window is not None:
         raise Refused(window.message, window.to_status())
-    return exp_obj, exp, approval
+    return exp, approval, proofs
 
 
 def _lease_seconds(exp: Experiment) -> int:
@@ -246,7 +252,7 @@ def run(args: argparse.Namespace) -> int:
 
     cluster, leases = build_cluster_api()
     try:
-        _, exp, approval = _load_checked(cluster, args, config)
+        exp, approval, proofs = _load_checked(cluster, args, config)
     except Refused as exc:
         _write_termination(termination, exc.outcome())
         return EXIT_REFUSED
@@ -293,7 +299,8 @@ def run(args: argparse.Namespace) -> int:
             exp,
             tool_config=config,
             file_hash_value=approval.spec.spec_hash,
-            approved_by=approval.spec.approved_by,
+            approved_by=names(proofs),
+            approval_signatures=proofs,
             lifecycle_before=lifecycle,
         )
     finally:

@@ -81,6 +81,15 @@ _VERBS = {
 }
 
 
+def describe_approval(result: RunResult) -> str:
+    if not result.approval_signatures:
+        return f"{result.approved_by} (a name only, not authenticated)"
+    how = {"ssh": "SSH key", "console": "signed in to the console, whose key is"}
+    return "; ".join(
+        f"{s.approver} ({how[s.method]} {s.key_fingerprint})" for s in result.approval_signatures
+    )
+
+
 def render_markdown(result: RunResult) -> str:
     exp = result.experiment
     br = exp.blast_radius
@@ -134,6 +143,11 @@ def render_markdown(result: RunResult) -> str:
         *([f"| Nodes | {_code_list(exp.nodes.names)} |"] if exp.nodes is not None else []),
         f"| Duration | {exp.duration_seconds}s planned, {elapsed:.1f}s elapsed |",
         f"| Probe interval | {exp.steady_state.interval_seconds}s |",
+        *(
+            [f"| Approved by | {_cell(describe_approval(result))} |"]
+            if result.approved_by is not None
+            else []
+        ),
         f"| Started | {result.started_at.isoformat()} |",
         f"| Finished | {result.finished_at.isoformat()} |",
         f"| Tremor | {result.tremor_version} |",

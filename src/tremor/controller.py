@@ -5,7 +5,8 @@ Experiments, ExperimentApprovals and run Jobs in its own namespace and moves
 each approval one step on:
 
 ``Pending`` / ``Stale`` / ``Waiting``
-    Not runnable yet: no valid Experiment, the spec changed since approval, or
+    Not runnable yet: no valid Experiment, the spec changed since approval, the four-eyes
+    rule still needs a second signature, or
     another run holds the experiment or its blast radius, or the kill switch is on.
 ``Scheduled``
     The experiment has a ``schedule`` and the next time has not come. Such an approval
@@ -26,7 +27,7 @@ each approval one step on:
 
 The runner is the only writer of status on both resources. It never injects a
 fault itself: each run happens in its own Job under a separate service account,
-and the Job checks the approval's hash again before it starts (see
+and the Job checks the approval's hash and signatures again before it starts (see
 ``tremor run-resource``).
 """
 
@@ -59,6 +60,11 @@ from tremor.resources import (
 from tremor.runner import AbortCause, Verdict
 from tremor.schedule import Schedule
 from tremor.schema import Experiment, ExperimentLoadError, experiment_from_document
+from tremor.signed_approval import (
+    ApprovalIncompleteError,
+    ApprovalRefusedError,
+    authenticate,
+)
 from tremor.toolconfig import ToolConfig
 
 log = logging.getLogger("tremor.runner")
@@ -595,12 +601,17 @@ class _Reconciler:
                 "phase": "Stale",
                 "message": f"Experiment {name!r} has changed since it was approved",
             }, None
-        if not self.ctx.config.approvals.allows(approval.spec.approved_by):
-            return {
-                "phase": "Refused",
-                "message": f"{approval.spec.approved_by!r} is not in approvals.approvers in "
-                "the tool config",
-            }, None
+        try:
+            authenticate(
+                approval,
+                self.ctx.config.approvals,
+                now=self.now,
+                standing=parsed.experiment.schedule is not None,
+            )
+        except ApprovalIncompleteError as exc:
+            return {"phase": "Pending", "message": str(exc)[:1000]}, None
+        except ApprovalRefusedError as exc:
+            return {"phase": "Refused", "message": str(exc)[:1000]}, None
         return None, parsed
 
     def approvals_pass(self) -> None:

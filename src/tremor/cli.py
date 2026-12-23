@@ -117,6 +117,7 @@ from tremor.schema import (
     is_workload_fault,
     load_experiment,
 )
+from tremor.signed_approval import Proof
 from tremor.sink import SINK_SECRET_ENV, SinkError, build_event, deliver, validate_sink_url
 from tremor.telemetry import RunTelemetry
 from tremor.toolconfig import (
@@ -866,6 +867,7 @@ def _record_refusal(
     *,
     file_hash_value: str,
     approved_by: str | None,
+    approval_signatures: Sequence[Proof],
     lifecycle: LifecycleState,
 ) -> dict[str, object]:
     """Write the report of a run the change windows refused, and say so.
@@ -881,6 +883,7 @@ def _record_refusal(
         started_by=_started_by(args),
         file_hash=file_hash_value,
         approved_by=approved_by,
+        approval_signatures=approval_signatures,
     )
     result.lifecycle_state = lifecycle
     json_path, md_path = write_report(result, args.report_dir)
@@ -912,6 +915,7 @@ def execute_run(
     tool_config: ToolConfig,
     file_hash_value: str,
     approved_by: str | None,
+    approval_signatures: Sequence[Proof] = (),
     lifecycle_before: LifecycleState,
 ) -> tuple[int, dict[str, object] | None]:
     """Run an experiment already loaded and approved; return the exit code and summary.
@@ -927,6 +931,7 @@ def execute_run(
             refusal,
             file_hash_value=file_hash_value,
             approved_by=approved_by,
+            approval_signatures=approval_signatures,
             lifecycle=lifecycle_before,
         )
     secret = os.environ.get(SINK_SECRET_ENV)
@@ -1024,6 +1029,7 @@ def execute_run(
             started_by=_started_by(args),
             file_hash=file_hash_value,
             approved_by=approved_by,
+            approval_signatures=approval_signatures,
             checkpoint=checkpoint if control_plane else None,
             ledger=ledger,
             kill_switch=kill_switch,
