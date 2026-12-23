@@ -39,7 +39,7 @@ def built(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     clock = FakeClock()
     monkeypatch.setattr(cli, "_sleep", clock.sleep)
     monkeypatch.setattr(cli, "_clock", clock)
-    monkeypatch.setattr(cli, "build_prober", lambda: FakeProber())
+    monkeypatch.setattr(cli, "build_prober", lambda *_: FakeProber())
     names: list[str] = []
 
     def build(context: str | None, name: str = "kubernetes") -> FakeEngine:

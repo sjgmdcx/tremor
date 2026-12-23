@@ -22,7 +22,7 @@ def api(monkeypatch: pytest.MonkeyPatch) -> FakeEventApi:
     monkeypatch.setattr(cli, "_sleep", clock.sleep)
     monkeypatch.setattr(cli, "_clock", clock)
     monkeypatch.setattr(cli, "build_engine", lambda *a, **k: FakeEngine())
-    monkeypatch.setattr(cli, "build_prober", lambda: FakeProber())
+    monkeypatch.setattr(cli, "build_prober", lambda *_: FakeProber())
     monkeypatch.setattr(cli, "build_event_apis", lambda context: (api, api))
     return api
 

@@ -154,7 +154,7 @@ def test_push_runs_are_marked_enforced(valid_yaml: str) -> None:
 def test_cli_observe_exits_zero_when_held(
     experiment_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(cli, "build_prober", lambda: FakeProber())
+    monkeypatch.setattr(cli, "build_prober", lambda *_: FakeProber())
     monkeypatch.setattr(cli, "_sleep", FakeClock().sleep)
     out = tmp_path / "reports"
 
@@ -170,7 +170,7 @@ def test_cli_observe_exits_one_when_refuted(
 ) -> None:
     # First outcome (before) passes, then every during check fails, and the last outcome repeats.
     prober = FakeProber(script={"demo-responds": [True, False]})
-    monkeypatch.setattr(cli, "build_prober", lambda: prober)
+    monkeypatch.setattr(cli, "build_prober", lambda *_: prober)
     monkeypatch.setattr(cli, "_sleep", FakeClock().sleep)
     out = tmp_path / "reports"
     text = experiment_file.read_text(encoding="utf-8").replace(

@@ -44,7 +44,7 @@ def apps(monkeypatch: pytest.MonkeyPatch) -> FakeAppsApi:
         return WorkloadEngine(core, api, FakeAutoscalingApi(), sleep=clock.sleep, clock=clock)
 
     monkeypatch.setattr(cli, "build_workload_engine", build)
-    monkeypatch.setattr(cli, "build_prober", lambda: FakeProber())
+    monkeypatch.setattr(cli, "build_prober", lambda *_: FakeProber())
     monkeypatch.setattr(cli, "_sleep", clock.sleep)
     monkeypatch.setattr(cli, "_clock", clock)
     return api
