@@ -15,7 +15,10 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
+from tremor.console.describe import RecordError as RecordError
+from tremor.console.describe import deliveries, effect, limit, schedule
 from tremor.console.sources import RECORD, ReportSource, SourceError
+from tremor.console.story import headline
 from tremor.findings import RUN_RECORD_SCHEMA_VERSION, derive_findings
 from tremor.runner import RunStatus
 from tremor.symptoms import Symptom
@@ -25,10 +28,6 @@ log = logging.getLogger("tremor.console")
 REFRESH_SECONDS = 10.0
 MAX_RUNS = 1000
 READERS = 8
-
-
-class RecordError(ValueError):
-    """The stored record is not one this console can show."""
 
 
 class UnknownRunError(SourceError):
@@ -79,11 +78,24 @@ def outcome(record: dict[str, Any]) -> str:
     return str(record["verdict"])
 
 
+def _ready(seen: dict[str, Any] | None) -> int | None:
+    return len(seen["ready"]) if seen else None
+
+
+def _headline(record: dict[str, Any], result: str) -> str | None:
+    try:
+        return headline(record, result)
+    except (KeyError, TypeError, AttributeError, ValueError):
+        # Its checks are not in a known form. The rest of the row still is.
+        return None
+
+
 def summarise(run: str, record: dict[str, Any]) -> dict[str, Any]:
     """The fields the run list shows. Raises :class:`RecordError` if one is missing."""
     try:
         experiment = record["experiment"]
         restore = record.get("restore") or {}
+        radius = experiment["blastRadius"]
         return {
             "id": run,
             "experiment": str(experiment["metadata"]["name"]),
@@ -103,21 +115,75 @@ def summarise(run: str, record: dict[str, Any]) -> dict[str, Any]:
             "symptoms": [str(s) for s in record.get("symptoms", [])],
             "startedBy": record.get("startedBy"),
             "approvedBy": record.get("approvedBy"),
+            "headline": _headline(record, outcome(record)),
+            "hypothesis": str(experiment["hypothesis"]),
+            "selector": str(radius["labelSelector"]),
+            "maxPods": radius.get("maxPods", 1),
+            "limit": limit(experiment),
+            "effect": effect(experiment),
+            "schedule": schedule(experiment),
+            "expect": record.get("expect"),
+            "abortCause": record.get("abortCause"),
+            "clusterUid": record.get("clusterUid"),
+            "fileHash": record.get("fileHash"),
+            "enforced": record.get("blastRadiusEnforced") is not False,
+            "readyBefore": _ready(record.get("before")),
+            "restoreLimit": (experiment.get("restore") or {}).get("timeoutSeconds"),
+            "failedProbes": sorted(
+                {str(c["name"]) for c in record.get("probeResults", []) if not c["ok"]}
+            ),
+            "deliveries": deliveries(record),
         }
-    except (KeyError, TypeError, AttributeError) as exc:
+    except (KeyError, TypeError, AttributeError, ValueError) as exc:
         raise RecordError("fields every run record has are missing") from exc
 
 
 def _for_findings(summary: dict[str, Any]) -> dict[str, Any]:
+    """The run as :func:`derive_findings` reads it. An abort that was expected is no weakness."""
+    expected = summary["outcome"] == "expected"
+    symptoms = summary["symptoms"]
     return {
         "experiment": {"metadata": {"name": summary["experiment"]}},
         "context": summary["context"],
         "startedAt": summary["startedAt"],
         "dryRun": summary["dryRun"],
-        "verdict": summary["verdict"],
-        "symptoms": summary["symptoms"],
+        "verdict": "held" if expected else summary["verdict"],
+        "symptoms": [s for s in symptoms if not expected or s != Symptom.ABORT_TRIPPED.value],
         "_path": summary["id"],
     }
+
+
+def _with_clusters(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each run with the ``cluster`` it is grouped under.
+
+    Every cluster's runner calls its context ``in-cluster``, so the UID tells them apart.
+    Records from before Tremor kept the UID join the only cluster known by that context
+    name. With two to choose from they stay apart, because nothing says which it was.
+    """
+    known: dict[str | None, set[str]] = {}
+    for run in runs:
+        if run["clusterUid"]:
+            known.setdefault(run["context"], set()).add(run["clusterUid"])
+
+    def cluster(run: dict[str, Any]) -> str | None:
+        if run["clusterUid"]:
+            return str(run["clusterUid"])
+        only = known.get(run["context"], set())
+        return next(iter(only)) if len(only) == 1 else None
+
+    return [{**run, "cluster": cluster(run)} for run in runs]
+
+
+def _findings(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The findings of each cluster by itself, so two clusters never make one pattern."""
+    found = []
+    for cluster in dict.fromkeys(run["cluster"] for run in runs):
+        mine = (_for_findings(run) for run in runs if run["cluster"] == cluster)
+        found += [
+            {**f.model_dump(mode="json", by_alias=True), "cluster": cluster}
+            for f in derive_findings(mine)
+        ]
+    return sorted(found, key=lambda f: (f["experiment"], f["context"] or "", f["kind"]))
 
 
 def _newest_first(run: str) -> tuple[str, str]:
@@ -188,13 +254,12 @@ class RunIndex:
         }
         self._listed = frozenset(newest)
         self.loaded = True
-        runs = [entry for _, entry in self._entries.values() if not isinstance(entry, str)]
+        runs = _with_clusters(
+            [entry for _, entry in self._entries.values() if not isinstance(entry, str)]
+        )
         self._snapshot = Snapshot(
             runs=runs,
-            findings=[
-                f.model_dump(mode="json", by_alias=True)
-                for f in derive_findings(_for_findings(r) for r in runs)
-            ],
+            findings=_findings(runs),
             skipped=[
                 {"id": run, "reason": entry}
                 for run, (_, entry) in self._entries.items()

@@ -61,14 +61,14 @@ Whether this gap matters to enough teams is an open question we are testing, not
 - **Control:** [plan, approve and run](#staged-commands-and-approval) as separate steps, lifecycle states, [change windows and freeze dates](#change-windows), and one [tool config](#tool-config) for an organisation's settings.
 - **In the cluster:** a [runner](#in-cluster-runner) that starts a Job for each approved `Experiment` resource, a [distroless image](#runner-image) and a Helm chart with separate permissions for each fault type and [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces) that limit where they apply. Experiments can [recur on a schedule](docs/runner.md#schedules).
 - **Results:** [findings](#findings), a signed [webhook](#webhook-sink), [incident.io, PagerDuty and Komodor](#platform-sinks), [GitHub and Jira issues](#trackers), and [draft pull requests](#remediation-proposals-and-draft-prs) that propose a fix for a person to review.
-- **Console:** a read-only [web page](docs/console.md) of stored runs and findings, with a PDF report of each run, on your machine or as an optional pod.
+- **Console:** a read-only [web page](docs/console.md) of stored experiments, runs, findings and insights, with a PDF report of each run, on your machine or as an optional pod.
 - **Agents and other tools:** an [MCP server](#mcp-server-read-tools), [GitHub-hosted runs](#github-hosted-runs), observe mode, and an [AWS FIS](#aws-fis-integration) trigger.
 
 ### Where it is going
 
 - Adapters that let Tremor start faults in more tools, such as Gremlin, LitmusChaos and Azure Chaos Studio. Each tool supports different faults, so an adapter rejects a file it cannot run rather than approximating it. A tool that must be installed in the cluster has to be installed by you.
 - More fault types, such as DNS and HTTP faults.
-- Approving, starting and stopping runs from the [console](docs/console.md), with sign-in. A [simulated prototype](console/README.md) shows the idea.
+- Approving, starting and stopping runs from the [console](docs/console.md), with sign-in.
 - A library of ready-made experiments, and a GitHub Actions workflow that runs them on kind for every pull request.
 
 ## Related repositories

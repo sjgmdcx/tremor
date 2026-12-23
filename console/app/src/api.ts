@@ -28,6 +28,35 @@ export interface Run {
   symptoms: string[];
   startedBy: string | null;
   approvedBy: string | null;
+  /** What the run found, in a sentence. */
+  headline: string | null;
+  hypothesis: string;
+  selector: string;
+  maxPods: number;
+  /** The most the experiment may touch, in words. */
+  limit: string;
+  /** What the fault does beyond its type, such as the latency it adds. */
+  effect: string | null;
+  schedule: string | null;
+  expect: string | null;
+  abortCause: string | null;
+  /** The UID of the cluster the run is grouped under. */
+  cluster: string | null;
+  fileHash: string | null;
+  /** False if another tool injected the fault and Tremor watched. */
+  enforced: boolean;
+  readyBefore: number | null;
+  restoreLimit: number | null;
+  failedProbes: string[];
+  deliveries: Delivery[];
+}
+
+/** One tool a run's result was sent to. */
+export interface Delivery {
+  to: string;
+  what: string;
+  delivered: boolean;
+  text: string;
 }
 
 export interface RunList {
@@ -48,6 +77,7 @@ export interface Finding {
   firstSeen: string;
   lastSeen: string;
   latestReport: string;
+  cluster: string | null;
 }
 
 export interface FindingList {
@@ -65,6 +95,7 @@ export interface Check {
 
 export interface Phase {
   name: "Before" | "Fault" | "Restore" | "After";
+  label: string;
   start: number;
   end: number;
 }
@@ -80,6 +111,35 @@ export interface Snapshot {
   ready?: string[];
   nodes?: string[];
   readyNodes?: string[];
+  cordonedNodes?: string[];
+}
+
+export interface Lane {
+  name: string;
+  expects: string;
+  /** The most a measured value may be. Null if the probe only passes or fails. */
+  limit: number | null;
+  /** One for each of the probe's checks. */
+  values: (number | null)[];
+}
+
+export interface Story {
+  headline: string;
+  events: StoryEvent[];
+  phases: Phase[];
+  totalSeconds: number;
+  /** When a run that was cut short stopped. */
+  stopped: { seconds: number; text: string } | null;
+  lanes: Lane[];
+  plan: { head: string; lines: string[] };
+  limit: string;
+  schedule: string | null;
+  touched: string | null;
+  /** What to run if the fault ledger still has this run's fault open. */
+  recover: string | null;
+  deliveries: Delivery[];
+  /** The experiment as it ran, as YAML. */
+  experiment: string;
 }
 
 /** The parts of report.json the page reads. The download has the rest. */
@@ -89,23 +149,23 @@ export interface Report {
   /** Records from before Tremor kept it have none. */
   clusterUid?: string | null;
   fileHash?: string | null;
-  blastRadiusEnforced?: boolean;
-  experiment: {
-    hypothesis: string;
-    duration: number;
-    steadyState?: { probes?: { name: string; type: string; toleratedFailures?: number }[] };
-    blastRadius: { labelSelector: string; maxPods?: number };
-    nodes?: { names?: string[] } | null;
-  };
+  lifecycleState?: string | null;
+  experiment: { hypothesis: string; duration: number };
+  injection?: { targets: string[]; dryRun?: boolean } | null;
   probeResults?: Check[];
   before?: Snapshot | null;
   after?: Snapshot | null;
-  restore?: { ok: boolean; manualActions?: string[] } | null;
+  restore?: {
+    ok: boolean;
+    detail?: string;
+    waitedSeconds?: number;
+    manualActions?: string[];
+  } | null;
 }
 
 export interface RunDetail {
   summary: Run;
-  story: { headline: string; events: StoryEvent[]; phases: Phase[]; totalSeconds: number };
+  story: Story;
   sha256: string;
   report: Report;
 }
@@ -113,6 +173,15 @@ export interface RunDetail {
 const API = "./api/v1";
 
 export async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
+  return (await (await ask(path, signal)).json()) as T;
+}
+
+/** A stored file as it is. */
+export async function getText(path: string, signal?: AbortSignal): Promise<string> {
+  return (await ask(path, signal)).text();
+}
+
+async function ask(path: string, signal?: AbortSignal): Promise<Response> {
   let answer: Response;
   try {
     answer = await fetch(`${API}/${path}`, { signal: signal ?? null });
@@ -124,7 +193,7 @@ export async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
     const body: { error?: string } = await answer.json().catch(() => ({}));
     throw new Error(body.error ?? `The console server answered ${answer.status}`);
   }
-  return (await answer.json()) as T;
+  return answer;
 }
 
 /** Each part is encoded, so a name cannot reach another path. */

@@ -6,13 +6,18 @@ observed and never why it happened.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any
 
-from tremor.console.index import RecordError
+from tremor.console.describe import RecordError, as_yaml, deliveries, effect, limit, plan, schedule
+from tremor.console.describe import plural as _plural
 from tremor.report import _VERBS
 from tremor.runner import RunStatus
 from tremor.symptoms import Symptom
+
+#: How a Prometheus probe words a measured value. See ``tremor.probes``.
+_VALUE = re.compile(r"value (\S+) ")
 
 
 def _seconds(record: dict[str, Any], stamp: Any) -> float | None:
@@ -23,10 +28,6 @@ def _seconds(record: dict[str, Any], stamp: Any) -> float | None:
         return round((then - start).total_seconds(), 1)
     except (ValueError, TypeError):
         return None
-
-
-def _plural(count: int, noun: str) -> str:
-    return f"{count} {noun}" + ("" if count == 1 else "s")
 
 
 def _checks(record: dict[str, Any], phase: str) -> list[dict[str, Any]]:
@@ -40,14 +41,13 @@ def _probes(record: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _tripped(record: dict[str, Any]) -> tuple[str, int] | None:
     """The probe whose abort condition tripped, and its failures in a row at the end."""
-    limits = record["experiment"].get("abortConditions", [])
-    for limit in limits:
+    for condition in record["experiment"].get("abortConditions", []):
         streak = 0
         for check in _checks(record, "during"):
-            if check["name"] == limit["probe"]:
+            if check["name"] == condition["probe"]:
                 streak = 0 if check["ok"] else streak + 1
-        if streak >= limit.get("consecutiveFailures", 1):
-            return str(limit["probe"]), streak
+        if streak >= condition.get("consecutiveFailures", 1):
+            return str(condition["probe"]), streak
     return None
 
 
@@ -71,6 +71,12 @@ def _refuted(record: dict[str, Any]) -> str:
     return "The hypothesis was refuted"
 
 
+_STOPPED_BY = {
+    "kill-switch": "The kill switch stopped the run",
+    "interrupted": "The run was interrupted",
+}
+
+
 def headline(record: dict[str, Any], outcome: str) -> str:
     """The finding, in one sentence."""
     status = record["status"]
@@ -87,7 +93,8 @@ def headline(record: dict[str, Any], outcome: str) -> str:
     if status == RunStatus.ABORTED.value:
         tripped = _tripped(record)
         if Symptom.ABORT_TRIPPED.value not in record.get("symptoms", []) or tripped is None:
-            return "The run was stopped before it could test the hypothesis"
+            stopped = _STOPPED_BY.get(str(record.get("abortCause")), "The run was stopped")
+            return f"{stopped} before it could test the hypothesis"
         text = (
             f"{tripped[0]} failed {_plural(tripped[1], 'check')} in a row, "
             "so Tremor stopped the run"
@@ -133,7 +140,7 @@ def phases(record: dict[str, Any]) -> list[dict[str, Any]]:
     total = _total(record)
     marks = _marks(record)
     if marks is None:
-        return [{"name": "Before", "start": 0.0, "end": total}]
+        return [{"name": "Before", "label": "Before", "start": 0.0, "end": total}]
     start, end, restored = marks
     spans = [
         ("Before", 0.0, start),
@@ -141,7 +148,71 @@ def phases(record: dict[str, Any]) -> list[dict[str, Any]]:
         ("Restore", end, restored),
         ("After", restored, total),
     ]
-    return [{"name": n, "start": a, "end": b} for n, a, b in spans if b > a]
+    injection = record["injection"]
+    fault = f"Fault: {injection['faultType']} on {_plural(len(injection['targets']), 'target')}"
+    return [
+        {"name": n, "label": fault if n == "Fault" else n, "start": a, "end": b}
+        for n, a, b in spans
+        if b > a
+    ]
+
+
+def _stopped(record: dict[str, Any]) -> dict[str, Any] | None:
+    """When a run that was cut short stopped, for the line on the chart."""
+    marks = _marks(record)
+    if marks is None or record["status"] != RunStatus.ABORTED.value:
+        return None
+    by_probe = Symptom.ABORT_TRIPPED.value in record.get("symptoms", [])
+    return {"seconds": marks[1], "text": "Abort" if by_probe else "Stopped"}
+
+
+def _touched(record: dict[str, Any]) -> str | None:
+    """Pods the fault reached beyond its targets."""
+    injection = record.get("injection") or {}
+    details = injection.get("details") or {}
+    if details.get("peers"):
+        words = "would also be touched" if injection.get("dryRun") else "also touched"
+        return f"Peer pods, {words}: {', '.join(details['peers'])}"
+    if details.get("evictions"):
+        words = "that would be evicted" if injection.get("dryRun") else "evicted"
+        return f"Pods {words}: {', '.join(details['evictions'])}"
+    return None
+
+
+def _recover(record: dict[str, Any]) -> str | None:
+    ledger = record.get("ledger") or {}
+    if ledger.get("state") != "open":
+        return None
+    why = f" ({ledger['detail']})" if ledger.get("detail") else ""
+    return (
+        f"The fault ledger entry {ledger['entry']} is still open{why}. "
+        f"Run: tremor recover --run-id {record.get('runId')}"
+    )
+
+
+def _measured(detail: str) -> float | None:
+    found = _VALUE.match(detail)
+    try:
+        return float(found[1]) if found else None
+    except ValueError:
+        return None
+
+
+def _lanes(record: dict[str, Any]) -> list[dict[str, Any]]:
+    """What each probe expects and, where it measures against an upper limit, each value."""
+    lanes = []
+    for probe in _probes(record):
+        checks = [c for c in record.get("probeResults", []) if c["name"] == probe["name"]]
+        most, expects = None, str(probe["type"])
+        if probe["type"] == "http":
+            expects = f"HTTP, expect {probe.get('expectStatus', 200)}"
+        elif probe["type"] == "prometheus":
+            expects = f"Prometheus, {probe['comparator']} {probe['threshold']:g}"
+            if probe["comparator"] in {"<", "<="} and probe["threshold"] > 0:
+                most = probe["threshold"]
+        values = [_measured(c["detail"]) if most is not None else None for c in checks]
+        lanes.append({"name": probe["name"], "expects": expects, "limit": most, "values": values})
+    return lanes
 
 
 def _steady(record: dict[str, Any], phase: str, when: str) -> dict[str, Any] | None:
@@ -192,11 +263,13 @@ def events(record: dict[str, Any]) -> list[dict[str, Any]]:
     if injection:
         done, planned = _VERBS.get(injection["faultType"], ("Injected", "Would inject"))
         verb = planned if injection.get("dryRun") else done
+        does = effect(record["experiment"])
         found.append(
             {
                 "seconds": _seconds(record, injection.get("startedAt")) or 0.0,
                 "kind": "fault",
-                "text": f"{verb} {', '.join(injection['targets']) or 'nothing'}",
+                "text": f"{verb} {', '.join(injection['targets']) or 'nothing'}"
+                + (f": {does}" if does else ""),
             }
         )
     found += _failures(record)
@@ -225,11 +298,21 @@ def events(record: dict[str, Any]) -> list[dict[str, Any]]:
 def tell(record: dict[str, Any], outcome: str) -> dict[str, Any]:
     """The whole account. Raises :class:`RecordError` for a record of another shape."""
     try:
+        experiment = record["experiment"]
         return {
             "headline": headline(record, outcome),
             "events": events(record),
             "phases": phases(record),
             "totalSeconds": _total(record),
+            "stopped": _stopped(record),
+            "lanes": _lanes(record),
+            "plan": plan(experiment),
+            "limit": limit(experiment),
+            "schedule": schedule(experiment),
+            "touched": _touched(record),
+            "recover": _recover(record),
+            "deliveries": deliveries(record),
+            "experiment": as_yaml(experiment),
         }
     except (KeyError, TypeError, AttributeError, ValueError) as exc:
         raise RecordError("the record's checks or fault are not in a known form") from exc

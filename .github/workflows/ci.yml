@@ -42,9 +42,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: node --check console/prototype/app.js
-      - run: node --check console/prototype/sim.js
-      - run: node console/tests/sim.test.js
       - run: make console-check
       - run: make console
 
