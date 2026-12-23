@@ -104,10 +104,11 @@ Every fault ClusterRole is rendered whether or not it is used, so a cluster owne
 | Values key | ClusterRole | Bound by | Allows |
 | --- | --- | --- | --- |
 | `faults.podDelete.namespaces` | `tremor-fault-pod-delete` | RoleBinding per namespace | get, list, delete pods; create events |
-| `faults.podDeleteChaosMesh.namespaces` | `tremor-fault-pod-delete-chaos-mesh` | RoleBinding per namespace | get, list pods; get, create, delete PodChaos; create events |
+| `faults.podDeleteChaosMesh.namespaces` | `tremor-fault-pod-delete-chaos-mesh` | RoleBinding per namespace | get, list pods; get, create, delete PodChaos; create events. Covers `container-kill` too, because RBAC cannot tell the two apart |
 | `faults.scaleDown.namespaces` | `tremor-fault-scale-down` | RoleBinding per namespace | get, list pods; get Deployments and StatefulSets; get, patch their scale; list HorizontalPodAutoscalers; create events |
 | `faults.rolloutRestart.namespaces` | `tremor-fault-rollout-restart` | RoleBinding per namespace | get, list pods; get, patch Deployments and StatefulSets; create events. The restart guard limits the patch to the restart annotation, so keep `guardRails.enabled` on |
 | `faults.network.namespaces` | `tremor-fault-network` | RoleBinding per namespace | get, list pods; get, create, delete NetworkChaos; create events. Covers latency, loss, partition and bandwidth |
+| `faults.podStress.namespaces` | `tremor-fault-pod-stress` | RoleBinding per namespace | get, list pods; get, create, delete StressChaos; create events |
 | `faults.nodeCordon.enabled` | `tremor-fault-node-cordon` | ClusterRoleBinding | get, list, patch nodes; get, list pods |
 | `faults.nodeDrain.enabled` | `tremor-fault-node-drain` | ClusterRoleBinding | node-cordon plus create pod evictions |
 | `faults.nodeStop.enabled` | `tremor-fault-node-stop` | ClusterRoleBinding | get, list nodes and pods. The stop itself uses cloud credentials |
@@ -116,7 +117,7 @@ Every fault ClusterRole is rendered whether or not it is used, so a cluster owne
 
 `kube-system`, `kube-public`, `kube-node-lease` and the release namespace are refused as fault namespaces. Control-plane faults cannot be enabled: they stop components through `docker exec` on a kind node, which no pod can do.
 
-`tremor recover` runs inside the runner, so some faults give the runner an undo right as well: `tremor-recover-chaos-mesh` (delete PodChaos, in the Chaos Mesh namespaces), `tremor-recover-network` (delete NetworkChaos, in the network fault namespaces), `tremor-recover-scale-down` (get and patch scale) and `tremor-recover-rollout-restart` (get and patch workloads), each in that fault's namespaces, and `tremor-recover-nodes` (get and patch nodes, to uncordon, when node-cordon or node-drain is on).
+`tremor recover` runs inside the runner, so some faults give the runner an undo right as well: `tremor-recover-chaos-mesh` (delete PodChaos, in the Chaos Mesh namespaces), `tremor-recover-network` (delete NetworkChaos, in the network fault namespaces), `tremor-recover-pod-stress` (delete StressChaos, in the pod stress namespaces), `tremor-recover-scale-down` (get and patch scale) and `tremor-recover-rollout-restart` (get and patch workloads), each in that fault's namespaces, and `tremor-recover-nodes` (get and patch nodes, to uncordon, when node-cordon or node-drain is on).
 
 Any node fault also gives the Job account `create` on events in the `default` namespace, through the Role `tremor-node-events`: that is where Events on nodes go. `telemetry.events: false` in the tool config removes every right to create events.
 

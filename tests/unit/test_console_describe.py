@@ -42,6 +42,25 @@ def _experiment(**changes: Any) -> dict[str, Any]:
             "every pod of deployment/web",
             "Restarts every pod of deployment/web in namespace shop",
         ),
+        (
+            {"fault": {"type": "container-kill", "container": "web"}},
+            "SIGKILL to container 'web'",
+            "SIGKILL to container 'web', for up to 1 pod matching app=web in namespace shop",
+        ),
+        (
+            {
+                "fault": {
+                    "type": "pod-stress",
+                    "stressor": "memory",
+                    "workers": 1,
+                    "size": "256MiB",
+                    "container": "web",
+                }
+            },
+            "256MiB of memory held in container 'web'",
+            "256MiB of memory held in container 'web', "
+            "for up to 1 pod matching app=web in namespace shop",
+        ),
         ({"fault": {"type": "node-drain"}, **NODES}, None, "Drains n1"),
         (
             {

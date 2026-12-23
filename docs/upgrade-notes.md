@@ -2,11 +2,24 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## Pod stress and container kill through Chaos Mesh
+
+**New**
+
+- Two fault types, `pod-stress` (CPU or memory) and `container-kill`. They need Chaos Mesh and `--engine chaos-mesh`, or `runner.engine: chaos-mesh` in the tool config. See [Pod stress and container kill](../README.md#pod-stress-and-container-kill).
+- The chart takes `faults.podStress.namespaces`, empty by default.
+- The `Experiment` CRD accepts the new fault types, so apply the CRDs again if you do not install them with the chart.
+
+**Check this**
+
+- `faults.podDeleteChaosMesh` already lets run Jobs create any `PodChaos`, so it now allows `container-kill` in the same namespaces.
+
 ## Console
 
 **New**
 
 - `tremor console` serves stored runs, findings and PDF reports, read-only, on localhost. The chart's `console.enabled: true` runs it as a pod, reached with `kubectl port-forward`. It is off by default. See [The console](console.md).
+- The console opens on **Experiments** and adds **Insights**, a page for each experiment and finding, and which tools each run was sent to. Links to the old by-experiment view of the runs still work. If the store holds runs from more than one cluster, runs and findings are now kept apart by cluster UID.
 - The image build now needs `make console` before `melange build`. The image workflow does this. If your fork builds the image another way, add the step: the build stops without it.
 
 ## Telemetry

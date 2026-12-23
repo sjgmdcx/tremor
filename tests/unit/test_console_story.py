@@ -213,3 +213,10 @@ def test_measured_values_are_read_from_the_checks_that_have_a_limit() -> None:
 def test_phases_say_what_was_going_on() -> None:
     labels = [p["label"] for p in _tell()["phases"]]
     assert labels == ["Before", "Fault: pod-delete on 1 target", "Restore", "After"]
+
+
+def test_a_container_kill_does_not_call_the_pod_a_container() -> None:
+    data = record(result())
+    data["injection"]["faultType"] = "container-kill"
+    (fault,) = [e for e in tell(data, "held")["events"] if e["kind"] == "fault"]
+    assert fault["text"].startswith("Killed one container in ")

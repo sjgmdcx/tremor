@@ -244,7 +244,7 @@ def _chart(report: _Report, record: dict[str, Any], story: dict[str, Any]) -> No
     report.y += 14
     key = "A short mark is a check that passed. A tall one failed."
     if stopped:
-        key += f" The line across is when the run stopped, at {stopped['seconds']:g}s."
+        key += f" The line through every probe is when the run stopped, at {stopped['seconds']:g}s."
     report.lines(key, size=7.5, colour=MUTED)
 
 
