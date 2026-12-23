@@ -1085,6 +1085,44 @@
       "title": "PrometheusProbe",
       "type": "object"
     },
+    "Proof": {
+      "description": "One approver whose signature was checked.",
+      "properties": {
+        "approver": {
+          "title": "Approver",
+          "type": "string",
+          "x-tremor-sensitivity": "public"
+        },
+        "method": {
+          "enum": [
+            "ssh",
+            "console"
+          ],
+          "title": "Method",
+          "type": "string",
+          "x-tremor-sensitivity": "public"
+        },
+        "signedAt": {
+          "format": "date-time",
+          "title": "Signedat",
+          "type": "string",
+          "x-tremor-sensitivity": "public"
+        },
+        "keyFingerprint": {
+          "title": "Keyfingerprint",
+          "type": "string",
+          "x-tremor-sensitivity": "public"
+        }
+      },
+      "required": [
+        "approver",
+        "method",
+        "signedAt",
+        "keyFingerprint"
+      ],
+      "title": "Proof",
+      "type": "object"
+    },
     "Restore": {
       "additionalProperties": false,
       "properties": {
@@ -1571,6 +1609,14 @@
       ],
       "default": null,
       "title": "Approvedby",
+      "x-tremor-sensitivity": "public"
+    },
+    "approvalSignatures": {
+      "items": {
+        "$ref": "#/$defs/Proof"
+      },
+      "title": "Approvalsignatures",
+      "type": "array",
       "x-tremor-sensitivity": "public"
     },
     "status": {

@@ -274,6 +274,18 @@ def _manual_steps(report: _Report, record: dict[str, Any], story: dict[str, Any]
         report.y += 2
 
 
+def _approval(record: dict[str, Any]) -> str:
+    name = record.get("approvedBy")
+    if not name:
+        return "not recorded"
+    how = {"ssh": "signed with SSH key", "console": "signed in to the console, key"}
+    signed = [
+        f"{s['approver']} ({how.get(s['method'], s['method'])} {s['keyFingerprint']})"
+        for s in record.get("approvalSignatures") or []
+    ]
+    return "; ".join(signed) or f"{name} (a name only, not authenticated)"
+
+
 def _who_and_where(
     report: _Report, record: dict[str, Any], summary: dict[str, Any], story: dict[str, Any]
 ) -> None:
@@ -294,7 +306,7 @@ def _who_and_where(
     if record.get("blastRadiusEnforced") is False:
         left.append(("Observe mode", "Another tool injected the fault. Tremor enforced no limit."))
     right = [
-        ("Approved by", record.get("approvedBy") or "not recorded"),
+        ("Approved by", _approval(record)),
         ("Started by", record.get("startedBy") or "not recorded"),
         ("Cluster context", record.get("context") or "not recorded"),
         ("Cluster UID", record.get("clusterUid") or "not recorded"),

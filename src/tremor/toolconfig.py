@@ -36,7 +36,12 @@ the experiment. It lives at ``$TREMOR_CONFIG`` or ``~/.config/tremor/config.yaml
       github: {repo: acme/reliability}
       # jira: {site: https://acme.atlassian.net, project: OPS, issueType: Task}
     approvals:
-      approvers: [alice, bob]          # who may approve; empty means anyone
+      approvers:                       # who may approve; the runner needs sshKeys or signIn
+        - {name: alice, sshKeys: [ssh-ed25519 AAAA...]}
+        - {name: bob, signIn: bob@acme.example}   # approves in the console
+      fourEyes: true                   # two of them must sign; default false
+      validHours: 168                  # how long a signed approval may wait; the default
+      consoleKey: ssh-ed25519 AAAA...  # public half of the console's signing key
     changeWindows:                     # when runs may start; see tremor.changewindow
       timeZone: Europe/Dublin
       allowed:
@@ -57,6 +62,12 @@ the experiment. It lives at ``$TREMOR_CONFIG`` or ``~/.config/tremor/config.yaml
       metrics: {port: 9464}            # the runner's /metrics; off unless set
       events: true                     # Kubernetes Events on targets; the default
       otlp: {endpoint: http://otel-collector.monitoring:4318}   # off unless set
+    console:
+      signIn:                          # sign-in for a published console; see docs/console.md
+        issuer: https://login.acme.example
+        clientId: tremor-console
+        url: https://tremor.acme.example
+        viewers: ["@acme.example"]     # may read reports; approvers always may
 
 Credentials never go in this file. Each sink, tracker and bucket reads its credential from
 an environment variable, which a pod fills from a Secret. Unknown keys are refused,
@@ -94,6 +105,7 @@ from pydantic import (
 )
 from pydantic.alias_generators import to_camel
 
+from tremor import sshsig
 from tremor.apigroup import validate_api_group
 from tremor.changewindow import ChangeWindowSettings
 from tremor.cluster import ClusterIdentityError, read_cluster_uid
@@ -283,32 +295,110 @@ class LedgerSettings(_Model):
         return value
 
 
-class ApprovalSettings(_Model):
-    """Who may approve experiment files. An empty list means anyone, as before.
+def _ssh_public_key(line: str) -> str:
+    try:
+        sshsig.parse_public_key(line)
+    except sshsig.SignatureError as exc:
+        raise ValueError(str(exc)) from exc
+    return line
 
-    Names are matched without regard to case. The list limits who an approval
-    record may name; it does not prove who ran ``tremor approve``.
+
+SshPublicKey = Annotated[str, AfterValidator(_ssh_public_key)]
+
+
+class Approver(_Model):
+    """A person who may approve, and how they prove who they are."""
+
+    name: str = Field(max_length=253)
+    #: Lines from their ``.pub`` files. A signature by any of them counts.
+    ssh_keys: list[SshPublicKey] = Field(default_factory=list)
+    #: Who they are to the identity provider the console signs people in with: the value of
+    #: ``console.signIn.claim``, an email address unless changed.
+    sign_in: str | None = Field(default=None, min_length=1, max_length=253)
+
+    @property
+    def can_sign(self) -> bool:
+        return bool(self.ssh_keys) or self.sign_in is not None
+
+
+def _approver_kind(value: Any) -> str | None:
+    if isinstance(value, str):
+        return "name"
+    return "approver" if isinstance(value, (dict, Approver)) else None
+
+
+#: A bare name, or a person and how they sign.
+ApproverEntry = Annotated[
+    Annotated[str, Tag("name")] | Annotated[Approver, Tag("approver")],
+    Discriminator(
+        _approver_kind,
+        custom_error_type="approver",
+        custom_error_message="must be a name, or a mapping with name and sshKeys or signIn",
+    ),
+]
+
+
+class ApprovalSettings(_Model):
+    """Who may approve experiments.
+
+    An entry can be a bare name, which is enough for ``tremor approve --by`` on a person's
+    own machine, where the name is a claim and an empty list means anyone. The in-cluster
+    runner accepts only approvals signed by a listed approver, so there an approver needs
+    ``sshKeys`` or ``signIn``. Names are matched without regard to case.
     """
 
-    approvers: list[str] = Field(default_factory=list)
+    approvers: list[ApproverEntry] = Field(default_factory=list)
+    #: Two different approvers must sign each approval. Applies in the cluster.
+    four_eyes: bool = False
+    #: How long after signing an approval may still start a run. A schedule's does not age.
+    valid_hours: int = Field(default=168, ge=1, le=8760)
+    #: Public half of the key the console signs with, for people who approve there.
+    console_key: SshPublicKey | None = None
 
-    @field_validator("approvers")
-    @classmethod
-    def _names(cls, names: list[str]) -> list[str]:
-        seen: set[str] = set()
-        for name in names:
-            key = name.strip().lower()
+    @model_validator(mode="after")
+    def _distinct(self) -> ApprovalSettings:
+        names: set[str] = set()
+        owners: dict[str, str] = {}
+        for entry in self.entries():
+            key = entry.name.strip().lower()
             if not key:
                 raise ValueError("approver names must not be empty")
-            if key in seen:
-                raise ValueError(f"approver {name!r} is listed twice")
-            seen.add(key)
-        return names
+            if key in names:
+                raise ValueError(f"approver {entry.name!r} is listed twice")
+            names.add(key)
+            proofs = {sshsig.parse_public_key(k).fingerprint for k in entry.ssh_keys}
+            if entry.sign_in is not None:
+                proofs.add(entry.sign_in.strip().lower())
+            for proof in proofs:
+                if proof in owners:
+                    raise ValueError(
+                        f"{proof} is listed for {owners[proof]!r} and {entry.name!r}; it can "
+                        "stand for one approver only"
+                    )
+                owners[proof] = entry.name
+        if self.console_key is not None:
+            owner = owners.get(sshsig.parse_public_key(self.console_key).fingerprint)
+            if owner is not None:
+                raise ValueError(
+                    f"consoleKey is also {owner!r}'s own key; give the console its own"
+                )
+        if self.four_eyes and sum(e.can_sign for e in self.entries()) < 2:
+            raise ValueError("fourEyes needs at least two approvers with sshKeys or signIn")
+        return self
+
+    def entries(self) -> list[Approver]:
+        return [Approver(name=a) if isinstance(a, str) else a for a in self.approvers]
+
+    def names(self) -> list[str]:
+        return [e.name for e in self.entries()]
+
+    def find(self, name: str) -> Approver | None:
+        wanted = name.strip().lower()
+        return next((e for e in self.entries() if e.name.strip().lower() == wanted), None)
 
     def allows(self, name: str) -> bool:
-        if not self.approvers:
-            return True
-        return name.strip().lower() in {a.strip().lower() for a in self.approvers}
+        """May ``name`` be the approver of a local, unsigned approval?"""
+        return not self.approvers or self.find(name) is not None
 
 
 _DNS_SUBDOMAIN = re.compile(r"^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$")
@@ -484,6 +574,66 @@ AllowedContext = Annotated[
 ]
 
 
+def _https_or_loopback(url: str) -> str:
+    """An https URL, or plain http to this machine, for trying the console out."""
+    parts = urlsplit(url)
+    local = parts.hostname in {"localhost", "127.0.0.1", "::1"}
+    if not parts.hostname or parts.scheme not in {"https", "http"}:
+        raise ValueError("must be an https URL")
+    if parts.scheme == "http" and not local:
+        raise ValueError("must be an https URL; http is accepted for localhost only")
+    if parts.username or parts.password or parts.query or parts.fragment:
+        raise ValueError("must not have credentials, a query or a fragment")
+    return url
+
+
+class ConsoleSignInSettings(_Model):
+    """An OpenID Connect client for the console: who may open it, and as whom.
+
+    The client secret comes from ``$TREMOR_CONSOLE_CLIENT_SECRET``, never from here.
+    """
+
+    #: Exactly as the provider writes it in its tokens.
+    issuer: Annotated[str, AfterValidator(_https_or_loopback)]
+    client_id: str = Field(min_length=1, max_length=512)
+    #: Where people open the console. Register ``<url>/auth/callback`` with the provider.
+    url: Annotated[str, AfterValidator(_https_or_loopback)]
+    #: The claim that says who somebody is, compared with approvers' ``signIn``.
+    claim: str = Field(default="email", pattern=r"^[A-Za-z0-9_.:/-]{1,200}$")
+    scopes: list[str] = Field(default_factory=lambda: ["openid", "email", "profile"])
+    #: Who may read reports besides the approvers: a claim's value, or ``@example.com`` for
+    #: every address there.
+    viewers: list[str] = Field(default_factory=list)
+
+    @field_validator("url")
+    @classmethod
+    def _origin(cls, url: str) -> str:
+        if urlsplit(url).path not in {"", "/"}:
+            raise ValueError("must not have a path; give the console a host name of its own")
+        return url.rstrip("/").lower()
+
+    @field_validator("scopes")
+    @classmethod
+    def _scopes(cls, scopes: list[str]) -> list[str]:
+        if "openid" not in scopes:
+            raise ValueError("scopes must include openid")
+        return scopes
+
+    @field_validator("viewers")
+    @classmethod
+    def _viewers(cls, viewers: list[str]) -> list[str]:
+        for viewer in viewers:
+            if len(viewer.strip()) < 2 or "*" in viewer:
+                raise ValueError(
+                    f"viewers entry {viewer!r} must be a person, or @example.com for a domain"
+                )
+        return viewers
+
+
+class ConsoleSettings(_Model):
+    sign_in: ConsoleSignInSettings | None = None
+
+
 class ToolConfig(_Model):
     #: API group of Tremor's custom resources. Unset: $TREMOR_API_GROUP, else the default.
     #: Set it once, before installing the CRDs; see tremor.apigroup.
@@ -505,6 +655,7 @@ class ToolConfig(_Model):
     runner: RunnerSettings = Field(default_factory=RunnerSettings)
     reports: ReportSettings = Field(default_factory=ReportSettings)
     telemetry: TelemetrySettings = Field(default_factory=TelemetrySettings)
+    console: ConsoleSettings = Field(default_factory=ConsoleSettings)
 
     @field_validator("owner")
     @classmethod

@@ -1,6 +1,6 @@
 # The console
 
-`tremor console` serves a web page of the runs in a report store: each experiment and its runs, with the probe chart, events, blast radius and approval of each, the findings across them, what to try next, and a PDF report of any run. It only reads. It cannot start, stop or approve a run, and it has no access to a cluster.
+`tremor console` serves a web page of the runs in a report store: each experiment and its runs, with the probe chart, events, blast radius and approval of each, the findings across them, what to try next, and a PDF report of any run. On its own it only reads, and has no access to a cluster. With [sign-in](#sign-in) it can be published, and approvers can [approve experiments](#approving) in it. It cannot start or stop a run.
 
 ## On your machine
 
@@ -27,9 +27,9 @@ console:
 kubectl -n tremor-system port-forward deploy/tremor-console 8765
 ```
 
-**It has no sign-in yet**, so it listens on the pod's own localhost and has no Service. Kubernetes decides who may port-forward: whoever has `pods/portforward` in the namespace can read every report in the store. Do not put a proxy in front of it to publish it.
+Without sign-in it listens on the pod's own localhost and has no Service. Kubernetes decides who may port-forward: whoever has `pods/portforward` in the namespace can read every report in the store. Do not put a proxy in front of it. To publish it, set up [sign-in](#sign-in).
 
-The pod runs as its own service account with no Role and no token. It passes Pod Security `restricted`, mounts the volume read-only, and its NetworkPolicy allows no ingress and no route to the Kubernetes API.
+The pod runs as its own service account with no Role and no token, unless it takes approvals. It passes Pod Security `restricted`, mounts the volume read-only, and its NetworkPolicy allows no ingress and no route to the Kubernetes API.
 
 ### From a volume
 
@@ -45,6 +45,67 @@ The console needs its own identity, which reads and does not write: `s3:ListBuck
 
 If the tool config has a volume and a bucket, the console reads the volume. Set `console.readFrom: bucket` to change that.
 
+## Sign-in
+
+The console signs people in with your OpenID Connect provider, such as Entra ID, Okta, Google, Keycloak or Dex. It is tested against a stand-in provider, not yet against any of these.
+
+1. Register a web application with the provider. Its redirect address is `https://tremor.acme.example/auth/callback`.
+2. Describe it in the tool config:
+
+   ```yaml
+   console:
+     signIn:
+       issuer: https://login.acme.example
+       clientId: tremor-console
+       url: https://tremor.acme.example
+       viewers: ["@acme.example"]      # who may read, besides the approvers
+   ```
+
+3. Put the client secret in a Secret, and name the Secret and your proxy in the chart's values:
+
+   ```sh
+   kubectl -n tremor-system create secret generic tremor-console \
+     --from-file=TREMOR_CONSOLE_CLIENT_SECRET=client-secret.txt
+   ```
+
+   ```yaml
+   console:
+     enabled: true
+     credentials:
+       existingSecret: tremor-console
+     allowFrom:
+       - namespaceSelector:
+           matchLabels:
+             kubernetes.io/metadata.name: ingress-nginx
+   ```
+
+4. Route `url` to the `tremor-console` Service, port 80, from an Ingress or HTTPRoute that terminates TLS and keeps the `Host` header. The chart does not create the route.
+
+Only approvers with `signIn` and `viewers` get in. Everyone else is refused after signing in. A person is identified by the token's `email` claim, which the provider must mark as verified. Set `claim` to use another, such as `preferred_username`, but only one that people cannot change for themselves.
+
+A session lasts eight hours and lives in the pod's memory, so a restart signs everyone out. Removing someone from the tool config restarts the pod, which ends their session. Disabling them at the provider stops the next sign-in, not a session already open.
+
+To try it without publishing, set `url: http://localhost:8765`, register that address with the provider and use `kubectl port-forward`.
+
+## Approving
+
+With sign-in set up, approvers can approve the Experiments in the console's namespace. The Approvals page shows each one with its full spec, who has signed so far and what it waits for.
+
+1. Make a key for the console, its own and with no passphrase, and add it to the console's Secret:
+
+   ```sh
+   ssh-keygen -t ed25519 -N "" -C tremor-console -f console-key
+   kubectl -n tremor-system create secret generic tremor-console \
+     --from-file=TREMOR_CONSOLE_CLIENT_SECRET=client-secret.txt \
+     --from-file=TREMOR_CONSOLE_SIGNING_KEY=console-key \
+     --dry-run=client -o yaml | kubectl apply -f -
+   ```
+
+2. Put `console-key.pub` in `approvals.consoleKey` in the tool config, and give each approver `signIn`. Then delete the local copy of the private key.
+3. Set `console.approvals.enabled: true` in the chart's values. The console's account may then read Experiments and create approvals in the release namespace, and nothing else.
+
+Pressing Approve signs the version on your screen. If the Experiment has changed since, nothing is approved and you are asked to read it again. The runner starts the run as it does for any other approval. See [Approvals](approvals.md) for what is checked, and its limits: whoever can read the signing key can approve as anyone who has `signIn`.
+
 ## What it shows
 
 | Page | What is on it |
@@ -53,6 +114,7 @@ If the tool config has a volume and a bucket, the console reads the volume. Set 
 | Runs | Every stored run, with search and a filter by result. Open one for its probe chart, targets, restore, events, approval, and where its result was sent. |
 | Findings | What `tremor findings` derives, with the evidence behind each. The SRE events tab shows which runs reached which sink. |
 | Insights | What to do next, from fixed rules over the stored runs. |
+| Approvals | Each Experiment in the namespace, who has signed it and what it waits for. Only there once [approving](#approving) is set up. |
 
 A few things to know when you read it:
 

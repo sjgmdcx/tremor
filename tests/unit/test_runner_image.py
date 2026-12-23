@@ -113,6 +113,18 @@ def test_the_unused_async_kubernetes_client_and_its_dependencies_are_left_out() 
     assert not (IMAGE / "melange" / "deps" / "tremor-py-aiohttp.yaml").exists()
 
 
+def test_signature_checks_use_wolfis_openssl_and_leave_the_build_tools_out() -> None:
+    """The PyPI wheel carries its own OpenSSL, which Wolfi's fixes would not reach."""
+    names = {p.name for p in recipes.runtime_closure(recipes.load_lock(ROOT / "uv.lock"))}
+    assert {"cryptography", "cffi", "pyjwt"} <= names
+    packages = _recipe("deps/tremor-py-cryptography")["environment"]["contents"]["packages"]
+    assert {"rust", "openssl-dev"} <= set(packages)
+    # Of cffi only the compiled backend is used at run time; the parser is for builds.
+    assert "pycparser" not in names
+    steps = "\n".join(s.get("runs", "") for s in _recipe("deps/tremor-py-cffi")["pipeline"])
+    assert 'site-packages/cffi"' in steps
+
+
 def test_packages_depend_on_the_minimal_python_runtime() -> None:
     # python-3.13-base is the interpreter and standard library, without the extras
     # (sqlite, readline, the bundled pip wheel) that python-3.13 adds.

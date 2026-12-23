@@ -197,6 +197,33 @@ that sets one of them to something else is refused rather than silently changed.
 {{- $from -}}
 {{- end -}}
 
+{{/*
+Empty without console.signIn in the tool config. "published" when people open it at an
+https URL, "local" when that URL is on localhost, for trying it over port-forward.
+*/}}
+{{- define "tremor.consoleSignIn" -}}
+{{- $signIn := (default dict (include "tremor.toolConfig" . | fromYaml).console).signIn -}}
+{{- if $signIn -}}
+{{- ternary "published" "local" (hasPrefix "https://" (lower (toString $signIn.url))) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* "true" when the console may record approvals, refused unless it can sign them. */}}
+{{- define "tremor.consoleApprovals" -}}
+{{- if .Values.console.approvals.enabled -}}
+{{- if not (include "tremor.consoleSignIn" .) -}}
+{{- fail "console.approvals.enabled needs console.signIn in config.toolConfig, to know who approves" -}}
+{{- end -}}
+{{- if not (default dict (include "tremor.toolConfig" . | fromYaml).approvals).consoleKey -}}
+{{- fail "console.approvals.enabled needs approvals.consoleKey in config.toolConfig: the public half of the console's signing key" -}}
+{{- end -}}
+{{- if not .Values.console.credentials.existingSecret -}}
+{{- fail "console.approvals.enabled needs console.credentials.existingSecret: a Secret with TREMOR_CONSOLE_SIGNING_KEY" -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}
+
 {{/* The runner's metrics port, empty when telemetry.metrics is not configured. */}}
 {{- define "tremor.metricsPort" -}}
 {{- $telemetry := default dict (include "tremor.toolConfig" . | fromYaml).telemetry -}}

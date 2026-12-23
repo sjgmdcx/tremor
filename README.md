@@ -49,7 +49,7 @@ Tremor does not try to out-feature Chaos Mesh, LitmusChaos, Gremlin or the cloud
 
 - **Bring your own fault injection tool.** The experiment file describes the fault, not the tool that injects it. Tremor injects through its own engines, Chaos Mesh or chaosd. For tools it does not drive, such as Gremlin or AWS Fault Injection Service, observe mode applies the same probes and verdict while the tool injects, but Tremor then cannot enforce the blast radius or restore.
 - **Safe by construction.** System namespaces are refused, a label selector is mandatory, pod counts, node counts and durations are capped, and the run always tries to restore before it reports. If the run itself is killed, `tremor recover` undoes what it left behind. One [kill switch](#kill-switch) stops every run in a cluster, and in a cluster the API server itself refuses deletes outside namespaces labelled for chaos.
-- **A named person signs off.** An approval is bound to the exact bytes of the experiment, and `--approved` refuses to run anything else. An AI agent can read, plan and request a run, but cannot approve one through Tremor's tools.
+- **A named person signs off.** An approval is bound to the exact bytes of the experiment, and `--approved` refuses to run anything else. In the cluster the approval must be [signed](docs/approvals.md) with the approver's SSH key or after signing in to the console, and can need two people. An AI agent can read, plan and request a run, but cannot approve one through Tremor's tools.
 - **Evidence as a first-class output.** Every run, including aborted and failed ones, leaves a report. Findings from those reports can become tracked work.
 - **Testable abort paths.** `--expect aborted` passes only if an abort condition tripped and the cluster recovered, which suits a CI gate.
 
@@ -61,14 +61,14 @@ Whether this gap matters to enough teams is an open question we are testing, not
 - **Control:** [plan, approve and run](#staged-commands-and-approval) as separate steps, lifecycle states, [change windows and freeze dates](#change-windows), and one [tool config](#tool-config) for an organisation's settings.
 - **In the cluster:** a [runner](#in-cluster-runner) that starts a Job for each approved `Experiment` resource, a [distroless image](#runner-image) and a Helm chart with separate permissions for each fault type and [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces) that limit where they apply. Experiments can [recur on a schedule](docs/runner.md#schedules).
 - **Results:** [findings](#findings), a signed [webhook](#webhook-sink), [incident.io, PagerDuty and Komodor](#platform-sinks), [GitHub and Jira issues](#trackers), and [draft pull requests](#remediation-proposals-and-draft-prs) that propose a fix for a person to review.
-- **Console:** a read-only [web page](docs/console.md) of stored experiments, runs, findings and insights, with a PDF report of each run, on your machine or as an optional pod.
+- **Console:** a [web page](docs/console.md) of stored experiments, runs, findings and insights, with a PDF report of each run, on your machine or as an optional pod. With sign-in, approvers can approve experiments there.
 - **Agents and other tools:** an [MCP server](#mcp-server-read-tools), [GitHub-hosted runs](#github-hosted-runs), observe mode, and an [AWS FIS](#aws-fis-integration) trigger.
 
 ### Where it is going
 
 - Letting the chaos platforms you already use start a Tremor experiment as one of their own steps and read back its verdict, so Tremor adds to them rather than replacing them. The first candidates are platforms that can run a custom step, such as Steadybit, Harness and Chaos Mesh workflows. A platform would only ask for a run. It could not approve one, and Tremor's own limits would still apply. None of this is built yet.
 - More fault types, such as DNS and HTTP faults.
-- Approving, starting and stopping runs from the [console](docs/console.md), with sign-in.
+- Starting and stopping runs from the [console](docs/console.md).
 - A library of ready-made experiments, and a GitHub Actions workflow that runs them on kind for every pull request.
 
 ## Related repositories
@@ -184,7 +184,7 @@ kubectl -n tremor-system delete configmap tremor-halt
 
 The runner is a Deployment that watches for `Experiment` and `ExperimentApproval` resources, which Flux, Argo CD or `kubectl` can deliver. For each approved experiment it starts one Job. The Job checks the approval against the experiment's current spec, takes a Lease on the blast radius so two runs do not overlap there, injects, restores and records the outcome. Each approval runs once, unless the experiment has a schedule. The runner itself never injects.
 
-`tremor approve FILE --by NAME --as-resource` prints the approval resource. The Helm chart gives the Job no fault permissions until you list the namespaces, or enable the node faults, that it may act on. The namespaces must also carry a label that allows chaos, which the API server enforces with [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces). Control-plane faults cannot run from a pod. CI installs the chart on kind, checks the policies refuse what they should, runs `pod-delete`, `scale-down` and `rollout-restart` experiments through it and stops another with the kill switch. The other faults have not been run from the runner on a real cluster.
+`tremor approve FILE --by NAME --as-resource --sign-with KEY` prints the approval, signed with your SSH key. The runner refuses one that nobody on `approvals.approvers` signed. See [Approvals](docs/approvals.md). The Helm chart gives the Job no fault permissions until you list the namespaces, or enable the node faults, that it may act on. The namespaces must also carry a label that allows chaos, which the API server enforces with [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces). Control-plane faults cannot run from a pod. CI installs the chart on kind, checks the policies refuse what they should, runs `pod-delete`, `scale-down` and `rollout-restart` experiments through it and stops another with the kill switch. The other faults have not been run from the runner on a real cluster.
 
 A Job's disk goes with its pod, so set `reports` in the [tool config](#tool-config) to hand each full report to [a volume or an S3-compatible bucket](docs/runner.md#reports). A run is refused before its fault starts if the report would have nowhere to go.
 
@@ -289,7 +289,7 @@ tremor run experiment.yaml --approved --json    # refuses unless this exact file
 
 `approve` validates the file and writes `tremor-approvals/<experiment>.json` with the file hash, the approver's name and the time. `run --approved` recomputes the hash and exits 2 without touching the cluster if there is no approval or the file has changed by even one byte. The report records `fileHash` and `approvedBy`. Without `--approved`, `run` behaves as before and still records `fileHash`.
 
-An approval is a record, not authentication: `--by` is a name you supply. `approvals.approvers` in the [tool config](#tool-config) limits which names are accepted. Keep `tremor-approvals/` where only reviewers can write, for example a protected branch, and run `--approved` from CI or the console rather than from a developer's shell.
+This approval is a record, not authentication: `--by` is a name you supply. The [in-cluster runner](#in-cluster-runner) needs a [signed one](docs/approvals.md). `approvals.approvers` in the [tool config](#tool-config) limits which names are accepted. Keep `tremor-approvals/` where only reviewers can write, for example a protected branch, and run `--approved` from CI or the console rather than from a developer's shell.
 
 ### Lifecycle states
 
@@ -883,7 +883,11 @@ sinks:                                 # used by every run unless a flag overrid
 trackers:                              # default for track, status and verify; github or jira
   github: {repo: acme/reliability}
 approvals:
-  approvers: [alice, bob]              # who tremor approve --by may name; empty means anyone
+  approvers:                           # empty: anyone locally, nobody in the cluster
+    - {name: alice, sshKeys: [ssh-ed25519 AAAA...]}   # signs with their own key
+    - {name: bob, signIn: bob@acme.example}           # approves in the console
+    - carol                            # a name for tremor approve --by, outside the cluster only
+  fourEyes: false                      # true: two of them must sign
 changeWindows:                         # when runs may start; unset means any time
   timeZone: Europe/Dublin
   allowed:
@@ -1071,7 +1075,7 @@ Opt-in suites run Tremor against EKS, GKE, AKS and OpenShift clusters, a real EC
 - Pod deletion cannot be halted once issued. Restore waits for the owning controller to replace pods; Tremor does not recreate them, so a bare pod with no controller is never restored.
 - Prometheus probes use instant queries that must return one series or a scalar.
 - Probes run in sequence, so a slow probe delays the others in the same round.
-- The [console](docs/console.md) only reads, and has no sign-in: reach it on localhost or with `kubectl port-forward`.
+- The [console](docs/console.md) cannot start or stop runs. Its sign-in has been tested against a stand-in identity provider only.
 - One cluster per run, and no custom fault agents.
 - Node faults: cordon, drain, chaosd host stress and containerd outages are tested against a kind cluster. VM stop (AWS only) and CRI-O outages are tested against fakes. See [Node faults](#node-faults).
 - Control-plane faults run on kind only, and only stop the scheduler or controller manager. See [Control-plane faults](#control-plane-faults).

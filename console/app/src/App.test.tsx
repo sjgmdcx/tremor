@@ -72,7 +72,7 @@ it("opens on the experiments, with the one to look at first", async () => {
   serve({ runs: runList([run(), run({ id: "checkout/2", outcome: "refuted", startedAt: "2026-12-01T10:00:00Z" }), refuted]) });
   open("");
   expect(await screen.findByRole("heading", { level: 1, name: "Experiments" })).toBeTruthy();
-  expect(screen.getByRole("img", { name: /1 held, 1 refuted/ })).toBeTruthy();
+  expect(await screen.findByRole("img", { name: /1 held, 1 refuted/ })).toBeTruthy();
   expect(screen.getByText("cart was refuted in its last run")).toBeTruthy();
   expect(screen.getByRole("link", { name: "View run" }).getAttribute("href")).toBe("#/runs/cart/2");
   expect(screen.getByRole("link", { name: "cart" }).getAttribute("href")).toBe("#/experiments/cart");
@@ -134,6 +134,7 @@ it("shows a run as text, with its evidence and downloads", async () => {
   expect(screen.getByText("kubectl -n shop rollout undo deploy/web")).toBeTruthy();
   expect(screen.getByRole("img", { name: /web: 3 checks, 2 failed/ })).toBeTruthy();
   expect(screen.getByText("1b2c3d4e-uid")).toBeTruthy();
+  expect(screen.getByText(/alice \(a name only, not authenticated\)/)).toBeTruthy();
   const pdf = screen.getByRole("link", { name: /PDF/ });
   expect(pdf.getAttribute("href")).toBe(`./api/v1/runs/${id}/report.pdf`);
   expect(screen.getByText("Fault: pod-delete on 1 target")).toBeTruthy();

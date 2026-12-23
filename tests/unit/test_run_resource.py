@@ -16,10 +16,12 @@ from tremor.killswitch import HaltFlag
 from tremor.kube import IN_CLUSTER
 from tremor.lease import lease_name, try_acquire
 from tremor.resources import approval_manifest, to_manifest
+from tremor.sshsig import public_key_of
 
 from .fakes import FakeClock, FakeEngine, FakeProber
 from .freezes import frozen_today, use_config
 from .runner_fakes import FakeCluster
+from .signers import ALICE, MALLORY, approvals_yaml, sign, signed_approval
 
 NS = "tremor-system"
 JOB = "tremor-demo-survives-pod-loss-0123456789"
@@ -30,11 +32,16 @@ def manifest(valid_yaml: str) -> dict[str, Any]:
     return to_manifest(yaml.safe_load(valid_yaml), namespace=NS)
 
 
+@pytest.fixture(autouse=True)
+def _approvers(_no_user_tool_config: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    use_config(tmp_path, monkeypatch, approvals_yaml())
+
+
 @pytest.fixture
 def cluster(manifest: dict[str, Any]) -> FakeCluster:
     c = FakeCluster()
     c.add_experiment(manifest)
-    approval = approval_manifest(manifest, approval_name="run-1", approved_by="alice", namespace=NS)
+    approval = signed_approval(manifest, "run-1", namespace=NS)
     approval["status"] = {"phase": "Starting", "job": JOB}
     c.add_approval(approval)
     return c
@@ -197,6 +204,67 @@ def test_approver_off_the_list_is_refused(
     _refused(tmp_path, engine, "approvers")
 
 
+def _replace_approval(cluster: FakeCluster, doc: dict[str, Any]) -> None:
+    doc["status"] = {"phase": "Starting", "job": JOB}
+    del cluster.approvals["run-1"]
+    cluster.add_approval(doc)
+
+
+def test_a_name_without_a_signature_is_refused(
+    cluster: FakeCluster, manifest: dict[str, Any], engine: dict[str, Any], tmp_path: Path
+) -> None:
+    doc = approval_manifest(manifest, approval_name="run-1", approved_by="alice", namespace=NS)
+    _replace_approval(cluster, doc)
+    _refused(tmp_path, engine, "not signed")
+
+
+def test_a_forged_signature_is_refused(
+    cluster: FakeCluster, manifest: dict[str, Any], engine: dict[str, Any], tmp_path: Path
+) -> None:
+    doc = approval_manifest(manifest, approval_name="run-1", approved_by="alice", namespace=NS)
+    _replace_approval(cluster, sign(doc, "alice", key=MALLORY))
+    _refused(tmp_path, engine, "none of alice's keys")
+
+
+def test_nobody_can_approve_until_the_config_lists_approvers(
+    cluster: FakeCluster,
+    engine: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    use_config(tmp_path, monkeypatch, "")
+    _refused(tmp_path, engine, "approvals.approvers")
+
+
+def test_the_job_applies_the_four_eyes_rule_itself(
+    cluster: FakeCluster,
+    manifest: dict[str, Any],
+    engine: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    use_config(tmp_path, monkeypatch, approvals_yaml(fourEyes=True))
+    _refused(tmp_path, engine, "second approver")
+    _replace_approval(cluster, signed_approval(manifest, "run-1", "alice", "bob", namespace=NS))
+    code, summary = _run(tmp_path)
+    assert code == 0
+    report = json.loads(Path(summary["reportJson"]).read_text(encoding="utf-8"))
+    assert report["approvedBy"] == "alice, bob"
+    assert [s["approver"] for s in report["approvalSignatures"]] == ["alice", "bob"]
+
+
+def test_the_report_says_how_the_approver_was_authenticated(
+    cluster: FakeCluster, engine: dict[str, Any], tmp_path: Path
+) -> None:
+    _, summary = _run(tmp_path)
+    report = json.loads(Path(summary["reportJson"]).read_text(encoding="utf-8"))
+    (signature,) = report["approvalSignatures"]
+    assert signature["method"] == "ssh"
+    assert signature["keyFingerprint"] == public_key_of(ALICE).fingerprint
+    text = Path(summary["reportMd"]).read_text(encoding="utf-8")
+    assert f"SSH key {public_key_of(ALICE).fingerprint}" in text
+
+
 def test_engine_comes_from_the_tool_config(
     cluster: FakeCluster,
     engine: dict[str, Any],
@@ -204,7 +272,7 @@ def test_engine_comes_from_the_tool_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config = tmp_path / "config.yaml"
-    config.write_text("runner:\n  engine: chaos-mesh\n", encoding="utf-8")
+    config.write_text(approvals_yaml() + "runner:\n  engine: chaos-mesh\n", encoding="utf-8")
     config.chmod(0o600)
     monkeypatch.setenv("TREMOR_CONFIG", str(config))
     code, _ = _run(tmp_path)
@@ -248,7 +316,9 @@ def test_a_job_refuses_when_the_kill_switch_cannot_be_read(
 @pytest.fixture
 def volume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     config = tmp_path / "config.yaml"
-    config.write_text("reports:\n  volume: {claim: tremor-reports}\n", encoding="utf-8")
+    config.write_text(
+        approvals_yaml() + "reports:\n  volume: {claim: tremor-reports}\n", encoding="utf-8"
+    )
     config.chmod(0o600)
     monkeypatch.setenv("TREMOR_CONFIG", str(config))
     root = tmp_path / "volume"
@@ -355,7 +425,7 @@ def test_a_job_refuses_outside_the_change_window(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    use_config(tmp_path, monkeypatch, frozen_today())
+    use_config(tmp_path, monkeypatch, frozen_today(approvals_yaml()))
     _refused(tmp_path, engine, "release-week")
     assert cluster.leases.objects == {}
     outcome = json.loads((tmp_path / "termination-log").read_text(encoding="utf-8"))
@@ -369,7 +439,7 @@ def test_a_window_that_closes_during_the_checks_is_still_a_refusal(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    use_config(tmp_path, monkeypatch, frozen_today())
+    use_config(tmp_path, monkeypatch, frozen_today(approvals_yaml()))
     monkeypatch.setattr(run_resource, "refuse_now", lambda windows, exp: None)
     _refused(tmp_path, engine, "release-week")
     assert cluster.leases.objects == {}
@@ -395,7 +465,7 @@ SINK_CREDENTIALS = (
 @pytest.fixture
 def posts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Every sink configured, with its credential, and the hosts that were sent to."""
-    use_config(tmp_path, monkeypatch, ALL_SINKS)
+    use_config(tmp_path, monkeypatch, approvals_yaml() + ALL_SINKS)
     for name in SINK_CREDENTIALS:
         monkeypatch.setenv(name, "s3cret")
     sent: list[str] = []
@@ -472,7 +542,11 @@ def test_the_stored_report_says_what_the_sinks_did(
     posts: list[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    use_config(tmp_path, monkeypatch, ALL_SINKS + "reports:\n  volume: {claim: tremor-reports}\n")
+    use_config(
+        tmp_path,
+        monkeypatch,
+        approvals_yaml() + ALL_SINKS + "reports:\n  volume: {claim: tremor-reports}\n",
+    )
     _run(tmp_path)
     (stored,) = volume.glob("demo-survives-pod-loss/*/report.json")
     report = json.loads(stored.read_text(encoding="utf-8"))

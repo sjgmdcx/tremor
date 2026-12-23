@@ -11,7 +11,9 @@ Installs Tremor's in-cluster runner into one namespace, with:
 
 Everything passes Pod Security `restricted`: non-root, no capabilities, no privilege escalation, `RuntimeDefault` seccomp and a read-only root filesystem. It needs Kubernetes 1.30 or later and is tested on kind with 1.35 and 1.37. It does not need SSH, host access or a privileged pod, so it suits Talos and other API-only clusters as well as EKS, GKE and AKS. It has not been installed on any of them yet. OpenShift's default `restricted-v2` constraint should refuse the fixed user ID, so there grant `nonroot-v2` to `tremor-runner` and `tremor-job` (from OpenShift's documentation, not yet tried).
 
-`console.enabled` adds a pod that serves stored runs, findings and PDF reports, read-only. It has no sign-in, so it has no Service either: reach it with `kubectl port-forward`. See [The console](../../../docs/console.md).
+`console.enabled` adds a pod that serves stored runs, findings and PDF reports. Without `console.signIn` in the tool config it has no Service: reach it with `kubectl port-forward`. With it, the chart adds a Service for your ingress, and `console.approvals.enabled` lets approvers approve there. See [The console](../../../docs/console.md).
+
+**Nothing runs until an approver can sign.** Give at least one person in `approvals.approvers` an SSH public key, or sign-in. See [Approvals](../../../docs/approvals.md).
 
 ## Install from a fork
 
@@ -51,7 +53,8 @@ Run `TREMOR_CONFIG=config/tremor.yaml uv run tremor manifests` as well, so `depl
 | --- | --- | --- | --- |
 | `tremor-runner` | Release namespace | Read Experiments and approvals, patch their status, create Jobs, read pods (Job results), Leases, ledger ConfigMaps | Delete or create pods, read Secrets, touch any other namespace |
 | `tremor-job` | Release namespace | Read Experiments and approvals, Leases, ledger ConfigMaps | Change Experiments or approvals, read Secrets |
-| `tremor-console`, if enabled | Nowhere | Read the report volume or bucket. It gets no token | Anything in the cluster |
+| `tremor-console`, by default | Nowhere | Read the report volume or bucket. It gets no token | Anything in the cluster |
+| `tremor-console`, with `console.approvals.enabled` | Release namespace | Read Experiments, list approvals, create them and add signatures | Change an Experiment, an approval's status or a stored signature, create Jobs, read Secrets |
 | `tremor-job` | Cluster | Read the `kube-system` Namespace object, whose UID identifies the cluster in reports and `allowedContexts` | Read any other namespace, or anything inside `kube-system` |
 | `tremor-job` | Namespaces you list | What the fault type's ClusterRole allows | Anything in a namespace you did not list |
 
@@ -133,7 +136,7 @@ A run Job's report goes with its pod unless `reports` in the tool config names a
 
 ## Network policy
 
-No pod accepts any ingress, except the runner's metrics port from the peers in `metrics.scrapeFrom`. The console may reach nothing, or DNS and port 443 if it reads a bucket. The runner and run Jobs may reach DNS on port 53 and the Kubernetes API on ports 443 and 6443 (`networkPolicy.apiServer`). Run Jobs need more: the hosts their probes call, sinks, trackers, a reports bucket, an OpenTelemetry collector and chaosd. Add one rule per destination in `networkPolicy.job.extraEgress`. Nothing else is allowed by default, so a probe that times out after install usually means a missing rule.
+No pod accepts any ingress, except the runner's metrics port from the peers in `metrics.scrapeFrom` and a published console from those in `console.allowFrom`. The console may reach nothing, or DNS and port 443 if it reads a bucket or has sign-in, and the Kubernetes API if it takes approvals. The runner and run Jobs may reach DNS on port 53 and the Kubernetes API on ports 443 and 6443 (`networkPolicy.apiServer`). Run Jobs need more: the hosts their probes call, sinks, trackers, a reports bucket, an OpenTelemetry collector and chaosd. Add one rule per destination in `networkPolicy.job.extraEgress`. Nothing else is allowed by default, so a probe that times out after install usually means a missing rule.
 
 Policies only work where the CNI enforces them. kind's default CNI, Calico, Cilium and the managed CNIs on EKS (with network policy enabled), GKE Dataplane V2 and AKS do.
 

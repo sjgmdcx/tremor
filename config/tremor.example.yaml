@@ -70,9 +70,30 @@ trackers: {}
 #     fieldsFile: config/jira-fields.json
 
 # Who may approve experiment files with tremor approve, and who may add the
-# approval label for GitHub-hosted runs. Empty means anyone.
+# approval label for GitHub-hosted runs. Empty means anyone, on your own machine only.
+# In the cluster an approval counts only if someone on this list signed it, so give
+# each person sshKeys, signIn or both. A bare name works outside the cluster.
 approvals:
   approvers: []
+#    - name: alice
+#      sshKeys:                    # the .pub line; the private key stays with alice
+#        - ssh-ed25519 AAAA... alice@laptop
+#    - name: bob
+#      signIn: bob@your-org.example  # approves in the console, once signed in as this
+#   fourEyes: true                # two different approvers must sign each approval
+#   validHours: 168               # how long a signed approval may wait to run
+#   consoleKey: ssh-ed25519 AAAA... tremor-console  # public half of the console's own key
+
+# Sign-in for the web console, with your OpenID Connect provider. Without it the
+# console is reachable by kubectl port-forward only and cannot approve. Register
+# <url>/auth/callback with the provider. See docs/console.md.
+console: {}
+#   signIn:                       # needs TREMOR_CONSOLE_CLIENT_SECRET
+#     issuer: https://login.your-org.example
+#     clientId: tremor-console
+#     url: https://tremor.your-org.example
+#     claim: email                # which claim approvers' signIn is compared with
+#     viewers: ["@your-org.example"]  # who may read reports, besides the approvers
 
 # When runs may start, in timeZone (an IANA name; unset means UTC). A run must fit its
 # fault window and restore timeout before the window closes or a freeze begins. One

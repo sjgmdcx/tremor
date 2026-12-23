@@ -1,5 +1,5 @@
 /** Answers from the server for the tests. */
-import type { FindingList, Run, RunDetail, RunList } from "./api";
+import type { ApprovalItem, ApprovalList, FindingList, Me, Run, RunDetail, RunList } from "./api";
 
 export function run(changes: Partial<Run> = {}): Run {
   return {
@@ -115,5 +115,32 @@ export function detail(changes: Partial<RunDetail> = {}): RunDetail {
       restore: { ok: false, manualActions: ["kubectl -n shop rollout undo deploy/web"] },
     },
     ...changes,
+  };
+}
+
+export const alice: Me = { signIn: true, user: "alice@example.com", approver: "alice", approvals: true };
+
+export function approvals(changes: Partial<ApprovalItem> = {}): ApprovalList {
+  return {
+    namespace: "tremor-system",
+    fourEyes: true,
+    experiments: [
+      {
+        name: "checkout",
+        yaml: "hypothesis: <b>One pod</b> can go\nduration: 30s\n",
+        specHash: "sha256:abc",
+        state: "unapproved",
+        canApprove: true,
+        signedBy: [],
+        phase: null,
+        message: null,
+        schedule: null,
+        problem: null,
+        hypothesis: "One pod can go",
+        faultType: "pod-delete",
+        target: "shop",
+        ...changes,
+      },
+    ],
   };
 }

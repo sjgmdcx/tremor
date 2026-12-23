@@ -54,8 +54,15 @@ spec:
             - specHash
             - approvedBy
             x-kubernetes-validations:
-            - rule: self == oldSelf
-              message: approvals cannot be changed; create a new one
+            - rule: self.experiment == oldSelf.experiment && self.specHash == oldSelf.specHash
+                && self.approvedBy == oldSelf.approvedBy && has(self.approvedAt) ==
+                has(oldSelf.approvedAt) && (!has(self.approvedAt) || self.approvedAt
+                == oldSelf.approvedAt) && has(self.note) == has(oldSelf.note) && (!has(self.note)
+                || self.note == oldSelf.note)
+              message: approvals cannot be changed, only signed; create a new one
+            - rule: '!has(oldSelf.signatures) || (has(self.signatures) && oldSelf.signatures.all(o,
+                self.signatures.exists(n, n.approver == o.approver)))'
+              message: signatures cannot be removed
             properties:
               experiment:
                 type: string
@@ -76,6 +83,41 @@ spec:
               note:
                 type: string
                 maxLength: 2000
+              signatures:
+                type: array
+                description: Proof of who approved. The runner refuses an approval
+                  without one; tremor approve --as-resource --sign-with KEY.
+                maxItems: 10
+                x-kubernetes-list-type: map
+                x-kubernetes-list-map-keys:
+                - approver
+                items:
+                  type: object
+                  required:
+                  - approver
+                  - signedAt
+                  - signature
+                  x-kubernetes-validations:
+                  - rule: self == oldSelf
+                    message: a signature cannot be changed
+                  properties:
+                    approver:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                    method:
+                      type: string
+                      enum:
+                      - ssh
+                      - console
+                      default: ssh
+                    signedAt:
+                      type: string
+                      format: date-time
+                    signature:
+                      type: string
+                      minLength: 1
+                      maxLength: 8192
           status:
             type: object
             x-kubernetes-preserve-unknown-fields: true

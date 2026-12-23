@@ -1,0 +1,12 @@
+# The tool config for the chart's kind test. make helm-up makes an SSH key pair in .kind/
+# and puts its public half here, so no key is ever in git.
+reports:
+  volume:
+    claim: tremor-reports
+    retentionDays: 30
+telemetry:
+  metrics: {}
+approvals:
+  approvers:
+    - name: ci
+      sshKeys: ["APPROVER_PUBLIC_KEY"]

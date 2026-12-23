@@ -72,18 +72,36 @@ credentials:
   existingSecret: ""
 
 # An optional pod that serves stored runs, findings and PDF reports, read-only. It needs
-# reports.volume or reports.bucket in the tool config. It has no sign-in yet, so it
-# listens on the pod's localhost only and has no Service. Open it with
+# reports.volume or reports.bucket in the tool config.
+#
+# Without console.signIn in the tool config it listens on the pod's localhost only and
+# has no Service. Open it with
 #   kubectl -n tremor-system port-forward deploy/tremor-console 8765
 # and browse http://localhost:8765. Whoever may port-forward to it may read every report.
+# With console.signIn it gets a Service (port 80, plain HTTP) for your ingress or gateway.
 console:
   enabled: false
   # volume or bucket. Only needed when the tool config has both; then empty is volume.
   readFrom: ""
   credentials:
-    # A Secret you create with AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY that can read
-    # the bucket. Not needed with workload identity or a volume.
+    # A Secret you create (never this chart). Its keys become the console's environment:
+    #   AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY  to read the bucket, unless it has
+    #                                             workload identity
+    #   TREMOR_CONSOLE_CLIENT_SECRET              for console.signIn in the tool config
+    #   TREMOR_CONSOLE_SIGNING_KEY                for approvals below
     existingSecret: ""
+  # Let approvers approve experiments in the console. Needs console.signIn and
+  # approvals.consoleKey in the tool config. Gives the console's account the right to
+  # read Experiments and create approvals in this namespace. Whoever can read the signing
+  # key can approve as anyone on the list who has signIn.
+  approvals:
+    enabled: false
+  # NetworkPolicy peers that may reach the published console: your ingress controller or
+  # gateway. Empty means nobody.
+  allowFrom: []
+  # - namespaceSelector:
+  #     matchLabels:
+  #       kubernetes.io/metadata.name: ingress-nginx
   resources:
     requests:
       cpu: 20m
@@ -191,8 +209,8 @@ networkPolicy:
   # destination. The default allows none of them.
   job:
     extraEgress: []
-  # DNS and HTTPS when the console reads a bucket, else nothing. Add a rule for a store
-  # on another port.
+  # DNS and HTTPS when the console reads a bucket or has sign-in, and the API server when
+  # it takes approvals, else nothing. Add a rule for a store or provider on another port.
   console:
     extraEgress: []
 

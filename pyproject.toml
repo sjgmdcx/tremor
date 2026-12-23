@@ -11,6 +11,8 @@ dependencies = [
     "pyyaml>=6.0",
     "kubernetes>=31.0.0",
     "tzdata>=2025.1",
+    "cryptography>=46",
+    "pyjwt>=2.10",
 ]
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",

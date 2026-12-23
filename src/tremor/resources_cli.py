@@ -15,15 +15,26 @@ from tremor import crds
 from tremor.manifests import crd_text
 from tremor.resources import (
     LEGACY_API_VERSION,
+    ExperimentApproval,
     ResourceError,
     api_version,
     approval_manifest,
+    default_approval_name,
     document_format,
     retarget_text,
     spec_hash,
     to_manifest,
 )
 from tremor.schema import ExperimentLoadError, experiment_from_document
+from tremor.signed_approval import (
+    NAMESPACE,
+    ApprovalIncompleteError,
+    ApprovalRefusedError,
+    add_signature,
+    authenticate,
+)
+from tremor.sshsig import sign_with_ssh_keygen
+from tremor.toolconfig import ApprovalSettings
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -148,14 +159,57 @@ def cmd_manifests(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def default_approval_name(experiment: str, digest: str, now: datetime) -> str:
-    """``<experiment>-<hash prefix>-<UTC minute>``: unique per approval, at most 63 characters."""
-    stamp = now.strftime("%Y%m%d%H%M")
-    return f"{experiment[:40].rstrip('-')}-{digest.removeprefix('sha256:')[:8]}-{stamp}"
+def _warn(settings: ApprovalSettings, doc: dict[str, Any], *, standing: bool) -> None:
+    """Refuse a signature the runner would refuse, and say what is still missing.
+
+    A config that lists no way to check a signature says nothing about the cluster's, so
+    it only gets a note.
+    """
+    approval = ExperimentApproval.from_resource(doc)
+    signers = [settings.find(s.approver) for s in approval.spec.signatures]
+    if any(entry is None or not entry.ssh_keys for entry in signers):
+        print(
+            "note: the tool config here lists no sshKeys for every signer, so the signatures "
+            "were not checked. The runner will check them against its own",
+            file=sys.stderr,
+        )
+        return
+    try:
+        authenticate(approval, settings, now=datetime.now(timezone.utc), standing=standing)
+    except ApprovalIncompleteError as exc:
+        print(
+            f"note: {exc}. They run: tremor approve FILE --as-resource --by NAME "
+            "--countersign APPROVAL --sign-with KEY",
+            file=sys.stderr,
+        )
 
 
-def approve_as_resource(args: argparse.Namespace) -> int:
-    """Print an ExperimentApproval for the file, to commit where reviewers merge it."""
+def _countersign(
+    path: Path, args: argparse.Namespace, experiment: dict[str, Any]
+) -> dict[str, Any]:
+    """The approval in ``path``, checked to be of the experiment this person has read."""
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        raise ResourceError(f"{path}: cannot read: {exc}") from exc
+    if not isinstance(doc, dict):
+        raise ResourceError(f"{path}: not an ExperimentApproval")
+    spec = ExperimentApproval.from_resource(doc).spec
+    name = str(experiment["metadata"]["name"])
+    if spec.experiment != name:
+        raise ResourceError(f"{path} approves {spec.experiment!r}, not {name!r}")
+    if spec.spec_hash != spec_hash(name, experiment["spec"]):
+        raise ResourceError(f"{path} approves another version of {args.file}")
+    if args.by.strip().lower() in {s.approver.lower() for s in spec.signatures}:
+        raise ResourceError(f"{args.by} has already signed {path}")
+    return doc
+
+
+def approve_as_resource(args: argparse.Namespace, settings: ApprovalSettings) -> int:
+    """Print an ExperimentApproval for the file, to commit where reviewers merge it.
+
+    With ``--countersign`` the file holding one gets another signature instead.
+    """
     data = _read_document(args.file)
     if data is None:
         return EXIT_USAGE
@@ -164,29 +218,52 @@ def approve_as_resource(args: argparse.Namespace) -> int:
         return EXIT_USAGE
     now = datetime.now(timezone.utc).replace(microsecond=0)
     name = str(data["metadata"]["name"])
+    schedule = experiment_from_document(data).schedule
+    target = Path(args.countersign) if args.countersign else None
     try:
-        approval_name = args.approval_name or default_approval_name(
-            name, spec_hash(name, data["spec"]), now
-        )
-        doc = approval_manifest(
-            data,
-            approval_name=approval_name,
-            approved_by=args.by,
-            note=args.note,
-            namespace=args.namespace or data["metadata"].get("namespace"),
-            approved_at=now,
-        )
-    except ResourceError as exc:
+        if target is not None:
+            doc = _countersign(target, args, data)
+        else:
+            approval_name = args.approval_name or default_approval_name(
+                name, spec_hash(name, data["spec"]), now
+            )
+            doc = approval_manifest(
+                data,
+                approval_name=approval_name,
+                approved_by=args.by,
+                note=args.note,
+                namespace=args.namespace or data["metadata"].get("namespace"),
+                approved_at=now,
+            )
+        if args.sign_with:
+            doc = add_signature(
+                doc,
+                approver=args.by,
+                method="ssh",
+                signed_at=now,
+                signer=lambda text: sign_with_ssh_keygen(args.sign_with, text, NAMESPACE),
+            )
+            _warn(settings, doc, standing=schedule is not None)
+        else:
+            print(
+                "note: this approval is not signed, so the in-cluster runner will refuse it. "
+                "Add --sign-with KEY, the SSH key your tool config lists for you",
+                file=sys.stderr,
+            )
+    except (ValueError, ApprovalRefusedError) as exc:
         print(f"not approved: {exc}", file=sys.stderr)
         return EXIT_USAGE
-    schedule = experiment_from_document(data).schedule
     if schedule is not None:
         print(
             f"note: this approves every run on the schedule {schedule.describe()}. Delete the "
             "approval to stop it",
             file=sys.stderr,
         )
-    sys.stdout.write(_dump(doc))
+    if target is not None:
+        target.write_text(_dump(doc), encoding="utf-8")
+        print(f"{target}: signed by {args.by}", file=sys.stderr)
+    else:
+        sys.stdout.write(_dump(doc))
     return EXIT_OK
 
 

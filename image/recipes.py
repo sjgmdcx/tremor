@@ -70,7 +70,9 @@ LICENCES: dict[str, str] = {
     "annotated-types": "MIT",
     "attrs": "MIT",
     "certifi": "MPL-2.0",
+    "cffi": "MIT-0",
     "charset-normalizer": "MIT",
+    "cryptography": "Apache-2.0 OR BSD-3-Clause",
     "durationpy": "MIT",
     "frozenlist": "Apache-2.0",
     "idna": "BSD-3-Clause",
@@ -80,6 +82,7 @@ LICENCES: dict[str, str] = {
     "propcache": "Apache-2.0",
     "pydantic": "MIT",
     "pydantic-core": "MIT",
+    "pyjwt": "MIT",
     "python-dateutil": "BSD-3-Clause",
     "pyyaml": "MIT",
     "requests": "Apache-2.0",
@@ -111,6 +114,16 @@ BUILD_DECISIONS: dict[str, BuildDecision] = {
         "crates pinned by the sdist's Cargo.lock.",
         packages=("build-base", "rust", "python-3.13-dev"),
     ),
+    "cryptography": BuildDecision(
+        note="Checks approval signatures and sign-in tokens. No pure-Python fallback. "
+        "Compiled from source with Rust against Wolfi's OpenSSL, which Python already "
+        "brings into the image; cargo fetches the crates pinned by the sdist's Cargo.lock.",
+        packages=("build-base", "openssl-dev", "pkgconf", "python-3.13-dev", "rust"),
+    ),
+    "cffi": BuildDecision(
+        note="cryptography loads its compiled backend. No pure-Python fallback.",
+        packages=("build-base", "libffi-dev", "pkgconf", "python-3.13-dev"),
+    ),
     "pyyaml": BuildDecision(
         note="Pure-Python loader. The optional libyaml binding is skipped; Tremor's "
         "files are small.",
@@ -132,6 +145,12 @@ class Prune:
 
 
 PRUNE: dict[str, Prune] = {
+    "cffi": Prune(
+        note="Only the compiled _cffi_backend is kept. The Python package and its C parser "
+        "are for building extensions.",
+        paths=("cffi",),
+        dependencies=frozenset({"pycparser"}),
+    ),
     "kubernetes": Prune(
         note="The async client (kubernetes/aio, about 40 MB of source) is removed. Tremor "
         "uses the synchronous client, which never imports it, so aiohttp and its "

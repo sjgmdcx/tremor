@@ -4,6 +4,7 @@ import Box from "@mui/material/Box";
 import CssBaseline from "@mui/material/CssBaseline";
 import { ThemeProvider } from "@mui/material/styles";
 import { useEffect, useMemo } from "react";
+import { Approvals } from "./Approvals";
 import { Events } from "./Events";
 import { ExperimentPage } from "./ExperimentPage";
 import { Experiments } from "./Experiments";
@@ -16,7 +17,9 @@ import { type Route, useRoute } from "./routes";
 import { RunPage } from "./RunPage";
 import { Runs } from "./Runs";
 import { Settings } from "./Settings";
+import { SignIn } from "./SignIn";
 import { theme } from "./theme";
+import { MeContext, useMe, useSession } from "./useMe";
 import { RunsProvider } from "./useRuns";
 
 /** The page's styles carry the nonce, or the security policy would drop them. */
@@ -26,15 +29,26 @@ export function App({ nonce }: { nonce: string }) {
     <CacheProvider value={cache}>
       <ThemeProvider theme={theme} defaultMode="system">
         <CssBaseline enableColorScheme />
-        <RunsProvider>
-          <Shell />
-        </RunsProvider>
+        <Shell />
       </ThemeProvider>
     </CacheProvider>
   );
 }
 
 function Shell() {
+  const session = useSession();
+  if (session.state === "loading") return null;
+  if (session.state === "signed-out") return <SignIn />;
+  return (
+    <MeContext value={session.me}>
+      <RunsProvider>
+        <Pages />
+      </RunsProvider>
+    </MeContext>
+  );
+}
+
+function Pages() {
   const route = useRoute();
   const place = JSON.stringify(route.page === "runs" ? route.page : route);
   // A new page starts at the top.
@@ -51,6 +65,7 @@ function Shell() {
 }
 
 function Current({ route }: { route: Route }) {
+  const me = useMe();
   if (route.page === "runs") return <Runs filters={route.filters} />;
   if (route.page === "run") return <RunPage id={route.id} key={route.id} />;
   if (route.page === "experiment") return <ExperimentPage name={route.name} cluster={route.cluster} />;
@@ -58,6 +73,7 @@ function Current({ route }: { route: Route }) {
   if (route.page === "finding") return <FindingPage id={route.id} cluster={route.cluster} />;
   if (route.page === "events") return <Events />;
   if (route.page === "insights") return <Insights />;
+  if (route.page === "approvals" && me.approvals) return <Approvals />;
   if (route.page === "settings") return <Settings />;
   return <Experiments />;
 }
@@ -88,6 +104,12 @@ const LINKS = [
     icon: "M4 19V9M10 19V5M16 19v-7M22 19H2",
   },
   {
+    href: "#/approvals",
+    label: "Approvals",
+    pages: ["approvals"],
+    icon: "M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6zM8.5 12l2.5 2.5 4.5-5",
+  },
+  {
     href: "#/settings",
     label: "Settings",
     pages: ["settings"],
@@ -96,6 +118,8 @@ const LINKS = [
 ];
 
 function Nav({ page }: { page: Route["page"] }) {
+  const me = useMe();
+  const links = LINKS.filter((link) => me.approvals || link.label !== "Approvals");
   return (
     <Box
       component="nav"
@@ -122,7 +146,7 @@ function Nav({ page }: { page: Route["page"] }) {
         alt="Tremor"
         sx={{ display: { xs: "none", md: "block" }, width: 40, mx: "auto", mb: 1.5 }}
       />
-      {LINKS.map((link) => {
+      {links.map((link) => {
         const here = link.pages.includes(page);
         return (
           <Box

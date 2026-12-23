@@ -6,6 +6,7 @@ import Typography from "@mui/material/Typography";
 import { useState } from "react";
 import {
   downloadUrl,
+  type Report,
   type Run,
   type RunDetail,
   runPath,
@@ -206,7 +207,7 @@ function Detail({ run: { summary, story, report, sha256 }, open }: { run: RunDet
               ["Fault", `${summary.faultType}, ${seconds(report.experiment.duration)} planned`],
               ...only("Effect", summary.effect),
               ...only("Schedule", story.schedule),
-              ["Approved by", summary.approvedBy ?? "not recorded"],
+              ["Approved by", approval(summary.approvedBy, report)],
               ["Started by", summary.startedBy ?? "not recorded"],
               ["Approved file hash", <Code key="hash">{report.fileHash ?? "not recorded"}</Code>],
             ]}
@@ -229,6 +230,15 @@ function Detail({ run: { summary, story, report, sha256 }, open }: { run: RunDet
       </Cards>
     </>
   );
+}
+
+function approval(name: string | null, report: Report): string {
+  if (!name) return "not recorded";
+  const signed = report.approvalSignatures ?? [];
+  if (signed.length === 0) return `${name} (a name only, not authenticated)`;
+  return signed
+    .map((s) => `${s.approver} (${s.method === "ssh" ? "signed with SSH key" : "signed in to the console, key"} ${s.keyFingerprint})`)
+    .join("; ");
 }
 
 const upper = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);

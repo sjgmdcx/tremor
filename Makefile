@@ -141,15 +141,23 @@ helm-lint:
 helm-image:
 	kind load image-archive $(RUNNER_ARCHIVE) --name $(CLUSTER)
 
+# The key that signs the kind test's approvals.
+.kind/approver:
+	mkdir -p .kind
+	ssh-keygen -q -t ed25519 -N "" -C kind-test -f $@
+
 # Installs into a namespace that enforces Pod Security "restricted", as a fork should.
-helm-up: demo-up
+helm-up: demo-up .kind/approver
 	kubectl --context kind-$(CLUSTER) create namespace $(HELM_NAMESPACE) --dry-run=client -o yaml | \
 		kubectl --context kind-$(CLUSTER) apply -f -
 	kubectl --context kind-$(CLUSTER) label namespace $(HELM_NAMESPACE) --overwrite \
 		pod-security.kubernetes.io/enforce=restricted pod-security.kubernetes.io/enforce-version=latest
 	kubectl --context kind-$(CLUSTER) -n $(HELM_NAMESPACE) apply -f tests/integration/helm/reports-claim.yaml
+	sed "s|APPROVER_PUBLIC_KEY|$$(cat .kind/approver.pub)|" \
+		tests/integration/helm/tool-config.yaml > .kind/tool-config.yaml
 	helm upgrade --install tremor deploy/helm/tremor --kube-context kind-$(CLUSTER) \
-		--namespace $(HELM_NAMESPACE) -f tests/integration/helm/values-kind.yaml --wait --timeout 5m
+		--namespace $(HELM_NAMESPACE) -f tests/integration/helm/values-kind.yaml \
+		--set-file config.toolConfig=.kind/tool-config.yaml --wait --timeout 5m
 
 e2e-helm: helm-up
 	TREMOR_KIND_HELM=1 TREMOR_OWNER=tremor-ci uv run pytest -m kind_helm -v

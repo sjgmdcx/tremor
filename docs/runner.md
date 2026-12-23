@@ -6,9 +6,9 @@ Experiments and approvals are Kubernetes resources, so a GitOps tool can deliver
 ## Flow
 
 1. An `Experiment` is applied to the `tremor-system` namespace.
-2. A person approves its exact spec, by creating an `ExperimentApproval`. `tremor approve --as-resource` prints one. The approval stores the spec hash.
-3. The runner checks the approval against the Experiment, the approvers list and the blast-radius Lease. It records the Job name on the approval, then creates the Job.
-4. The Job runs `tremor run-resource`. It checks the approval again, takes the blast-radius Lease, injects the fault, restores and releases the Lease.
+2. A person on the approvers list approves its exact spec by creating a signed `ExperimentApproval`, with `tremor approve --as-resource --sign-with KEY` or in the [console](console.md#approving). The approval stores the spec hash. See [Approvals](approvals.md).
+3. The runner checks the approval and its signatures against the Experiment, the approvers list and the blast-radius Lease. It records the Job name on the approval, then creates the Job.
+4. The Job runs `tremor run-resource`. It checks the approval and its signatures again, takes the blast-radius Lease, injects the fault, restores and releases the Lease.
 5. The Job hands its full report to the stores you configure (see [Reports](#reports)).
 6. The Job writes its outcome to its termination message. The runner copies it to the approval status and the Experiment's `lastRun`.
 
@@ -38,7 +38,7 @@ A time that does not run is recorded in `runs`, and as the Experiment's `lastRef
 
 The schedule stops when:
 
-- the approval is deleted, or its approver is taken off `approvals.approvers`
+- the approval is deleted (see [its limits](approvals.md#limits)), or someone who signed it is taken off `approvals.approvers`
 - the Experiment's spec changes, which makes the approval `Stale`
 - the last day in `until` has passed
 - a Job ends without a result or its restore fails. The approval becomes `Failed`, so the next run does not start on top of possible damage. Approve again once the target is healthy.
@@ -48,6 +48,7 @@ A refuted run does not stop it. A second approval of the same spec waits, and ta
 ## Safety
 
 - The runner never injects. Jobs run as `tremor-job` with only the permissions their fault needs.
+- No run starts on an approval that nobody on the approvers list signed. One waiting for its second signature is `Pending`.
 - No run starts outside the [change windows](../README.md#change-windows) in the tool config. An approval picked up outside one is `Refused` and spent, so it does not start hours later when nobody is watching. Approve again inside a window.
 - One run per blast radius, enforced by a Lease. Node faults share one cluster-wide key.
 - The API server refuses a pod delete or eviction in a namespace not labelled for chaos, and any Job from the runner that is not a run Job. See the [chart README](../deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces).

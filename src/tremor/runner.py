@@ -54,6 +54,7 @@ from tremor.platforms import PlatformDelivery
 from tremor.probes import ProbeEvaluator, ProbeOutcome, Prober
 from tremor.schema import Experiment, HttpProbe, PrometheusProbe
 from tremor.sensitivity import CONDITIONAL, INTERNAL, PUBLIC, level
+from tremor.signed_approval import Proof
 from tremor.sink import SinkDelivery
 from tremor.symptoms import RESTORE_SLOW_FRACTION, Symptom
 
@@ -130,6 +131,8 @@ class RunResult(BaseModel):
     started_by: str | None = level(PUBLIC, default=None)
     file_hash: str | None = level(PUBLIC, default=None)
     approved_by: str | None = level(PUBLIC, default=None)
+    #: How each approver was authenticated. Empty when ``approved_by`` is only a claim.
+    approval_signatures: list[Proof] = level(PUBLIC, default_factory=list)
     status: RunStatus = level(PUBLIC)
     verdict: Verdict = level(PUBLIC)
     symptoms: list[Symptom] = level(PUBLIC, default_factory=list)
@@ -421,6 +424,7 @@ def refused_run(
     started_by: str | None = None,
     file_hash: str | None = None,
     approved_by: str | None = None,
+    approval_signatures: Sequence[Proof] = (),
 ) -> RunResult:
     """The record of a run that was asked for but not allowed to start."""
     now = datetime.now(timezone.utc)
@@ -434,6 +438,7 @@ def refused_run(
         started_by=started_by,
         file_hash=file_hash,
         approved_by=approved_by,
+        approval_signatures=list(approval_signatures),
         status=RunStatus.REFUSED,
         verdict=Verdict.INCONCLUSIVE,
         dry_run=False,
@@ -458,6 +463,7 @@ def run_experiment(
     started_by: str | None = None,
     file_hash: str | None = None,
     approved_by: str | None = None,
+    approval_signatures: Sequence[Proof] = (),
     checkpoint: Callable[[RunResult], None] | None = None,
     ledger: Ledger | None = None,
     kill_switch: KillSwitch | None = None,
@@ -500,6 +506,7 @@ def run_experiment(
             started_by=started_by,
             file_hash=file_hash,
             approved_by=approved_by,
+            approval_signatures=list(approval_signatures),
             ledger=None
             if ledger is None
             else LedgerNote(location=ledger.store.location, entry=entry_name(run_id), state="open"),
@@ -697,6 +704,7 @@ def run_experiment(
         started_by=started_by,
         file_hash=file_hash,
         approved_by=approved_by,
+        approval_signatures=list(approval_signatures),
         status=status,
         verdict=_verdict(
             status,

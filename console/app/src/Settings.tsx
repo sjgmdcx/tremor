@@ -1,8 +1,11 @@
 import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
 import Link from "@mui/material/Link";
 import { useColorScheme } from "@mui/material/styles";
 import Typography from "@mui/material/Typography";
+import { signOut } from "./api";
 import { Page, Section, Small } from "./parts";
+import { useMe } from "./useMe";
 import { useRuns } from "./useRuns";
 
 const THEMES = [
@@ -12,6 +15,7 @@ const THEMES = [
 ] as const;
 
 export function Settings() {
+  const me = useMe();
   const { mode, setMode } = useColorScheme();
   const { data } = useRuns();
   return (
@@ -51,6 +55,19 @@ export function Settings() {
         </Box>
         <Small>Kept in this browser.</Small>
       </Section>
+      {me.signIn && (
+        <Section title="Account">
+          <Typography>Signed in as {me.user}</Typography>
+          <Small>
+            {me.approver ? `You approve experiments as ${me.approver}.` : "You can read reports, not approve."}
+          </Small>
+          <Box>
+            <Button variant="outlined" onClick={() => void signOut()}>
+              Sign out
+            </Button>
+          </Box>
+        </Section>
+      )}
       <Section title="Reports">
         {data && (
           <Typography>

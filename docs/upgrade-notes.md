@@ -2,6 +2,26 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## Authenticated approvals
+
+**Do this before you upgrade a cluster**
+
+- Give at least one approver `sshKeys` or `signIn` in `approvals.approvers`. The runner and run Jobs now refuse every approval that a listed approver has not signed, whatever `--by` says. There is no switch for the old behaviour. See [Approvals](approvals.md).
+- Add `--sign-with KEY` to every `tremor approve --as-resource`, in scripts too.
+- Approve again anything that is waiting, and every schedule. Their unsigned approvals become `Refused`.
+- Apply the new `experimentapprovals` CRD, which adds `spec.signatures`, if you install the CRDs yourself. `helm upgrade` does it unless `crds.install` is false.
+
+**New**
+
+- `approvals.fourEyes` asks for two signers, and `approvals.validHours` (168 by default) limits how old a signature may be.
+- `console.signIn` in the tool config publishes the console behind your OpenID Connect provider, and the chart's `console.approvals.enabled` lets approvers approve there. Both are off by default. See [The console](console.md#sign-in).
+- `report.json` has `approvalSignatures`.
+- Tremor now depends on `cryptography` and PyJWT, and the image build compiles the first against Wolfi's OpenSSL.
+
+**Unchanged**
+
+- `tremor approve --by` without `--as-resource`, and `tremor run --approved`. A list of bare names still works for them.
+
 ## Sinks from run Jobs
 
 **Do this if your tool config has `sinks` and you use the in-cluster runner**

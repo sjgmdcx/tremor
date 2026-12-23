@@ -16,6 +16,7 @@ import type { Outcome, Run } from "./api";
 import { OUTCOMES, shortUid, symptom } from "./format";
 import { MONO } from "./theme";
 import type { Loaded } from "./useLoad";
+import { useMe } from "./useMe";
 import { useRuns } from "./useRuns";
 
 const TONES: Record<Outcome, Tone> = {
@@ -191,17 +192,33 @@ export function StripKey() {
   );
 }
 
-/** Which cluster the runs are from, top right on every page. */
+/** Which cluster the runs are from and who is reading them, top right on every page. */
 function TopBar() {
+  const { user } = useMe();
   const runs = useRuns().data?.runs ?? [];
   const clusters = new Set(runs.map((run) => run.cluster ?? run.context ?? "not recorded"));
   const first = runs[0];
   return (
-    <Box sx={{ display: "flex", justifyContent: "flex-end", minHeight: 44, alignItems: "center", pt: 1.75 }}>
+    <Box
+      sx={{
+        display: "flex",
+        flexWrap: "wrap",
+        justifyContent: "flex-end",
+        gap: "8px 16px",
+        minHeight: 44,
+        alignItems: "center",
+        pt: 1.75,
+      }}
+    >
       {first && (
         <Chip>
           {clusters.size > 1 ? `${clusters.size} clusters` : (first.context ?? "Cluster not recorded")}
         </Chip>
+      )}
+      {user && (
+        <Link href="#/settings" color="textSecondary" sx={{ fontSize: 14 }}>
+          Signed in as {user}
+        </Link>
       )}
     </Box>
   );

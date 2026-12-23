@@ -6,6 +6,7 @@ export type Route =
   | { page: "runs"; filters: Filters }
   | { page: "run"; id: string }
   | { page: "findings" }
+  | { page: "approvals" }
   | { page: "finding"; id: string; cluster: string | null }
   | { page: "events" }
   | { page: "insights" }
@@ -46,7 +47,7 @@ export function parseRoute(hash: string): Route {
   if (page === "findings") {
     return first ? { page: "finding", id: first, cluster } : { page: "findings" };
   }
-  if (page === "events" || page === "insights" || page === "settings") return { page };
+  if (page === "events" || page === "insights" || page === "approvals" || page === "settings") return { page };
   return { page: "experiments" };
 }
 

@@ -59,10 +59,23 @@ def test_approval_crd_is_immutable_and_structured() -> None:
     spec = _version(crd)["schema"]["openAPIV3Schema"]["properties"]["spec"]
     assert set(spec["required"]) == {"experiment", "specHash", "approvedBy"}
     assert spec["properties"]["specHash"]["pattern"] == "^sha256:[0-9a-f]{64}$"
-    assert {
-        "rule": "self == oldSelf",
-        "message": "approvals cannot be changed; create a new one",
-    } in spec["x-kubernetes-validations"]
+    messages = [v["message"] for v in spec["x-kubernetes-validations"]]
+    assert "approvals cannot be changed, only signed; create a new one" in messages
+
+
+def test_signatures_are_kept_apart_by_approver() -> None:
+    """So a second approver's signature is added, and never overwrites the first."""
+    spec = _version(crds.approval_crd())["schema"]["openAPIV3Schema"]["properties"]["spec"]
+    signatures = spec["properties"]["signatures"]
+    assert signatures["x-kubernetes-list-type"] == "map"
+    assert signatures["x-kubernetes-list-map-keys"] == ["approver"]
+    item = signatures["items"]
+    assert set(item["required"]) == {"approver", "signedAt", "signature"}
+    assert item["properties"]["method"] == {
+        "type": "string",
+        "enum": ["ssh", "console"],
+        "default": "ssh",
+    }
 
 
 def test_crds_use_the_configured_group(monkeypatch: pytest.MonkeyPatch) -> None:

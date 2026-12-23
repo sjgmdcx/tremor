@@ -23,6 +23,7 @@ from tremor.resources import (
 from tremor.toolconfig import ToolConfig
 
 from .runner_fakes import FakeCluster
+from .signers import APPROVALS, approver, sign, signed_approval
 
 NS = "tremor-system"
 NOW = datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc)
@@ -43,6 +44,8 @@ def cluster(manifest: dict[str, Any]) -> FakeCluster:
 def _ctx(config: ToolConfig | None = None, **runner: Any) -> RunnerContext:
     settings = {"jobImage": "registry.example/tremor-runner@sha256:" + "a" * 64, **runner}
     base = (config or ToolConfig()).model_dump(by_alias=True, exclude_none=True)
+    if config is None or not config.approvals.approvers:
+        base["approvals"] = APPROVALS
     base["runner"] = {**base.get("runner", {}), **settings}
     return RunnerContext(namespace=NS, config=ToolConfig.model_validate(base), holder="runner-0")
 
@@ -52,7 +55,10 @@ def _approve(
 ) -> None:
     by = kw.pop("approved_by", "alice")
     cluster.add_approval(
-        approval_manifest(manifest, approval_name=name, approved_by=by, namespace=NS), **kw
+        signed_approval(
+            manifest, name, *([by] if isinstance(by, str) else by), namespace=NS, at=NOW
+        ),
+        **kw,
     )
 
 
@@ -134,7 +140,7 @@ def test_approver_not_on_the_list_is_refused(
     cluster: FakeCluster, manifest: dict[str, Any]
 ) -> None:
     _approve(cluster, manifest, approved_by="mallory")
-    config = ToolConfig.model_validate({"approvals": {"approvers": ["alice"]}})
+    config = ToolConfig.model_validate({"approvals": {"approvers": [approver("alice")]}})
     _reconcile(cluster, _ctx(config))
     status = _apr_status(cluster)
     assert status["phase"] == "Refused"
@@ -143,6 +149,42 @@ def test_approver_not_on_the_list_is_refused(
 
 
 # --- starting a run -----------------------------------------------------------------
+
+
+def test_an_unsigned_approval_is_refused(cluster: FakeCluster, manifest: dict[str, Any]) -> None:
+    cluster.add_approval(
+        approval_manifest(manifest, approval_name="run-1", approved_by="alice", namespace=NS)
+    )
+    _reconcile(cluster)
+    status = _apr_status(cluster)
+    assert status["phase"] == "Refused"
+    assert "not signed" in status["message"]
+    assert cluster.jobs == {}
+
+
+def test_four_eyes_waits_for_the_second_signature(
+    cluster: FakeCluster, manifest: dict[str, Any]
+) -> None:
+    config = ToolConfig.model_validate({"approvals": {**APPROVALS, "fourEyes": True}})
+    _approve(cluster, manifest)
+    _reconcile(cluster, _ctx(config))
+    status = _apr_status(cluster)
+    assert status["phase"] == "Pending"
+    assert "second approver" in status["message"]
+    assert cluster.jobs == {}
+    cluster.approvals["run-1"] = sign(cluster.approvals["run-1"], "bob", at=NOW)
+    _reconcile(cluster, _ctx(config))
+    assert _apr_status(cluster)["phase"] == "Starting"
+    assert len(cluster.jobs) == 1
+
+
+def test_an_approval_that_waited_too_long_is_refused(
+    cluster: FakeCluster, manifest: dict[str, Any]
+) -> None:
+    _approve(cluster, manifest)
+    reconcile_once(cluster, cluster.leases, _ctx(), now=NOW + timedelta(days=8))
+    assert _apr_status(cluster)["phase"] == "Refused"
+    assert "validHours" in _apr_status(cluster)["message"]
 
 
 def test_matching_approval_starts_one_job(cluster: FakeCluster, manifest: dict[str, Any]) -> None:
@@ -222,7 +264,12 @@ def test_job_passes_pod_security_restricted(cluster: FakeCluster, manifest: dict
 
 def test_no_image_means_no_job(cluster: FakeCluster, manifest: dict[str, Any]) -> None:
     _approve(cluster, manifest)
-    ctx = RunnerContext(namespace=NS, config=ToolConfig(), holder="runner-0", default_image=None)
+    ctx = RunnerContext(
+        namespace=NS,
+        config=ToolConfig.model_validate({"approvals": APPROVALS}),
+        holder="runner-0",
+        default_image=None,
+    )
     _reconcile(cluster, ctx)
     assert cluster.jobs == {}
     assert "image" in _apr_status(cluster)["message"]
@@ -233,7 +280,10 @@ def test_default_image_comes_from_the_runner(
 ) -> None:
     _approve(cluster, manifest)
     ctx = RunnerContext(
-        namespace=NS, config=ToolConfig(), holder="runner-0", default_image="img@sha256:" + "b" * 64
+        namespace=NS,
+        config=ToolConfig.model_validate({"approvals": APPROVALS}),
+        holder="runner-0",
+        default_image="img@sha256:" + "b" * 64,
     )
     _reconcile(cluster, ctx)
     (job,) = cluster.jobs.values()

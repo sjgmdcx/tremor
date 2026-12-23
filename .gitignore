@@ -228,5 +228,8 @@ tremor-reports/
 tremor-findings/
 .chaosd/
 
+# The approver's key for the kind test, made by `make helm-up`
+.kind/
+
 # Built by `make console`
 src/tremor/console/static/

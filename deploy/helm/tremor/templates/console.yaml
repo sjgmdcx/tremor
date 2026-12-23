@@ -1,8 +1,11 @@
 {{- if .Values.console.enabled }}
 {{- $from := include "tremor.consoleReadsFrom" . }}
 {{- $console := .Values.console }}
-# Reads stored reports and serves them on the pod's own localhost, so the only way in is
-# kubectl port-forward. There is no Service: the console has no sign-in yet.
+{{- $signIn := include "tremor.consoleSignIn" . }}
+{{- $approvals := include "tremor.consoleApprovals" . }}
+{{- $published := eq $signIn "published" }}
+# Reads stored reports and serves them. Without console.signIn in the tool config it
+# listens on the pod's own localhost, so the only way in is kubectl port-forward.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -34,7 +37,7 @@ spec:
         {{- end }}
     spec:
       serviceAccountName: {{ include "tremor.consoleName" . }}
-      automountServiceAccountToken: false
+      automountServiceAccountToken: {{ ternary "true" "false" (not (empty $approvals)) }}
       enableServiceLinks: false
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
@@ -59,15 +62,25 @@ spec:
             {{- else }}
             - --report-dir=/var/lib/tremor/reports
             {{- end }}
+            {{- if $signIn }}
+            - --sign-in
+            {{- end }}
+            {{- if $approvals }}
+            - --approvals
+            {{- end }}
           env:
             - name: TREMOR_CONFIG
               value: /etc/tremor/config.yaml
-          {{- if and (eq $from "bucket") $console.credentials.existingSecret }}
+          {{- if and (or $signIn (eq $from "bucket")) $console.credentials.existingSecret }}
           envFrom:
             - secretRef:
                 name: {{ $console.credentials.existingSecret }}
           {{- end }}
           ports:
+            {{- if $published }}
+            - name: http
+              containerPort: 8765
+            {{- end }}
             - name: health
               containerPort: 8766
           livenessProbe:
@@ -122,8 +135,8 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
 ---
-# No Role is bound to this account. It exists so the pod does not run as "default", and
-# for workload identity when the reports are in a bucket.
+# Without console.approvals no Role is bound to this account. It exists so the pod does
+# not run as "default", and for workload identity when the reports are in a bucket.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -137,10 +150,68 @@ metadata:
     {{- toYaml . | nindent 4 }}
   {{- end }}
 automountServiceAccountToken: false
+{{- if $published }}
+---
+# Plain HTTP inside the cluster: put a proxy that terminates TLS for console.signIn.url
+# in front, and name it in console.allowFrom.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "tremor.consoleName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    app.kubernetes.io/component: console
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "tremor.consoleSelector" . | nindent 4 }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
+{{- end }}
+{{- if $approvals }}
+---
+# To show Experiments and record signed approvals. It cannot change an Experiment, an
+# approval's status or start a Job, and a stored signature cannot be changed (see the CRD).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "tremor.consoleName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [{{ include "tremor.apiGroup" . | quote }}]
+    resources: ["experiments"]
+    verbs: ["get", "list"]
+  - apiGroups: [{{ include "tremor.apiGroup" . | quote }}]
+    resources: ["experimentapprovals"]
+    verbs: ["list", "create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "tremor.consoleName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "tremor.consoleName" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "tremor.consoleName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
 {{- if .Values.networkPolicy.enabled }}
 {{- $extra := .Values.networkPolicy.console.extraEgress }}
 ---
-# No ingress, and no way to the Kubernetes API. With a volume, no egress at all.
+# Ingress only when published, from console.allowFrom. Egress only to what is switched
+# on: the bucket, the identity provider and, to approve, the Kubernetes API.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -153,10 +224,19 @@ spec:
     matchLabels:
       {{- include "tremor.consoleSelector" . | nindent 6 }}
   policyTypes: ["Ingress", "Egress"]
+  {{- if and $published $console.allowFrom }}
+  ingress:
+    - from:
+        {{- toYaml $console.allowFrom | nindent 8 }}
+      ports:
+        - port: 8765
+          protocol: TCP
+  {{- else }}
   ingress: []
-  {{- if or (eq $from "bucket") $extra }}
+  {{- end }}
+  {{- if or (eq $from "bucket") $signIn $extra }}
   egress:
-    {{- if eq $from "bucket" }}
+    {{- if or (eq $from "bucket") $signIn }}
     {{- if .Values.networkPolicy.dns.enabled }}
     - ports:
         - port: 53
@@ -164,10 +244,22 @@ spec:
         - port: 53
           protocol: TCP
     {{- end }}
-    # The bucket and, for workload identity, the cloud's token service.
+    # The bucket, the cloud's token service for workload identity, the identity provider.
     - ports:
         - port: 443
           protocol: TCP
+    {{- end }}
+    {{- if $approvals }}
+    - to:
+        {{- range .Values.networkPolicy.apiServer.cidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        {{- range .Values.networkPolicy.apiServer.ports }}
+        - port: {{ . }}
+          protocol: TCP
+        {{- end }}
     {{- end }}
     {{- with $extra }}
     {{- toYaml . | nindent 4 }}
