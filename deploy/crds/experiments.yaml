@@ -98,6 +98,7 @@ spec:
                     - network-bandwidth
                     - pod-stress
                     - container-kill
+                    - external
               blastRadius:
                 type: object
                 x-kubernetes-preserve-unknown-fields: true

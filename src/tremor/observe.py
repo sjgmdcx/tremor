@@ -17,7 +17,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from tremor.runner import ProbeResult, _tolerance_exceeded
+from tremor.runner import ProbeResult, refuted_so_far
 from tremor.schema import Experiment
 
 VERDICT_PATH = "/verdict"
@@ -37,7 +37,7 @@ class VerdictState:
     def add(self, result: ProbeResult) -> None:
         with self._lock:
             self._results.append(result)
-            if _tolerance_exceeded(self._experiment, self._results):
+            if refuted_so_far(self._experiment, self._results):
                 self._verdict = REFUTED
 
     def finish(self, verdict: str) -> None:
