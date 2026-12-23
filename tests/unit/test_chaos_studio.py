@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +14,7 @@ from tremor.chaos_studio import (
     ChaosStudioError,
     ChaosStudioWatch,
     parse_resource_id,
+    send,
 )
 from tremor.report import render_markdown
 from tremor.runner import RunResult, RunStatus, Verdict, run_experiment
@@ -401,6 +404,34 @@ def test_another_azure_cloud_has_its_own_address(valid_yaml: str, azure: FakeCha
 def test_the_address_must_be_a_plain_https_origin(url: str) -> None:
     with pytest.raises(ChaosStudioError, match="https"):
         ChaosStudioClient(parse_resource_id(EXPERIMENT_ID), lambda: "t", management_url=url)
+
+
+def test_the_transport_keeps_errors_and_follows_no_redirect() -> None:
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            moved = self.path == "/moved"
+            self.send_response(302 if moved else 429)
+            self.send_header("Location", "/elsewhere")
+            self.send_header("Retry-After", "7")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return None
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        status, headers, body = send("GET", f"{base}/busy", {}, None)
+        assert (status, headers["retry-after"], body) == (429, "7", b"{}")
+        assert send("GET", f"{base}/moved", {}, None)[0] == 302
+    finally:
+        server.shutdown()
+        server.server_close()
+    with pytest.raises(ChaosStudioError, match="could not reach Azure") as caught:
+        send("GET", f"{base}/busy", {}, None)
+    assert caught.value.transient
 
 
 # --- the report and the command --------------------------------------------------------

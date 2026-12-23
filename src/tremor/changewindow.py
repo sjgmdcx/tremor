@@ -12,8 +12,9 @@
 A run may start only if its fault window and its restore timeout both fit before
 the window closes or a freeze begins. So a run never has to be cut short because
 of the clock, and one that has started is left to finish. Dry runs, which change
-nothing, and ``tremor observe``, ``fis`` and ``chaos-studio`` are not limited. An in-cluster run
-that only watches is: refusing it tells the tool that polls its verdict not to go ahead.
+nothing, and ``tremor observe``, ``fis`` and ``chaos-studio`` are not limited. An
+in-cluster run that only watches is: refusing it tells the tool that polls its verdict
+not to go ahead.
 """
 
 from __future__ import annotations

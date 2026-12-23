@@ -1,3 +1,9 @@
+# Azure Chaos Studio injects the fault. Tremor watches, and with --cancel-on-abort stops it:
+#
+#   tremor chaos-studio examples/azure/zone-outage.tremor.yaml --cancel-on-abort \
+#     --resource-id "$RESOURCE_ID"
+#
+# See docs/azure-chaos-studio.md.
 apiVersion: tremor.sjgmdcx.github.io/v1alpha1
 kind: Experiment
 metadata:

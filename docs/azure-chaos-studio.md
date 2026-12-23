@@ -60,10 +60,10 @@ Give Tremor's identity a custom role with only these actions, scoped to the expe
 
 With `--cancel-on-abort`, Tremor cancels the execution when:
 
-- an abort condition trips. It then waits up to 120 seconds for Azure to confirm, and longer if the file sets `restore.timeoutSeconds`, before the final check.
+- an abort condition trips. It then waits for Azure to confirm before the final check, for up to `restore.timeoutSeconds` (120 unless the file sets it).
 - it is interrupted with Ctrl-C or SIGTERM. It does not wait for Azure then.
 - steady state fails while an execution is already queued.
-- it can no longer read the execution from Azure.
+- a queued execution does not run within `--wait-seconds`, or Azure stops answering while Tremor waits for it.
 
 A probe that exceeds `toleratedFailures` without tripping an abort condition refutes the hypothesis but cancels nothing, as in any other run. If the cancel itself fails, Tremor says so on stderr and in the report. The fault may then still be on, so cancel it in Azure.
 
