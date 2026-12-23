@@ -1,0 +1,23 @@
+# The parts of a Krkn-AI config that concern Tremor. Merge them into the file that
+# `krkn_ai discover` writes for your cluster. See docs/krkn-ai.md.
+genetic:
+  # Seconds. Checked between generations, so leave room for a whole one before the hour is up.
+  duration: 2400
+fitness_function:
+  # Krkn-AI insists on a PromQL query. Use one that says something about your app.
+  query: 'sum(kube_pod_container_status_restarts_total{namespace="tremor-demo"})'
+  include_health_check_failure: true
+  # This would score how fast Tremor answers, not how fast your app does.
+  include_health_check_response_time: false
+health_checks:
+  # Keep polling after a failure, so that a long outage scores higher than a short one.
+  stop_watcher_on_failure: false
+  applications:
+    - name: tremor
+      url: http://localhost:9465/verdict/demo-survives-a-krkn-ai-search?require=steady
+      status_code: 200
+      timeout: 4
+      interval: 2
+      headers:
+        # Filled in from `-p __TREMOR_TOKEN=...`. The two underscores keep it out of the results.
+        Authorization: Bearer $__TREMOR_TOKEN

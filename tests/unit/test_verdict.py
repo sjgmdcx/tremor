@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from tremor.runner import Verdict, run_experiment
+from tremor.runner import ProbeResult, Verdict, run_experiment
 from tremor.schema import parse_experiment
 from tremor.verdict import (
     STALE_SECONDS,
@@ -61,9 +61,16 @@ def _finished(verdict: str | None, ago: float = 60, phase: str = "Completed") ->
     return {"lastRun": {**run, "verdict": verdict} if verdict else run}
 
 
-def _live(verdict: str, ago: float = 1, job: str = "job-1") -> LiveVerdict:
+def _live(
+    verdict: str, ago: float = 1, job: str = "job-1", steady: bool | None = None
+) -> LiveVerdict:
     return LiveVerdict(
-        experiment=NAME, job=job, run_id="r1", verdict=verdict, at=NOW - timedelta(seconds=ago)
+        experiment=NAME,
+        job=job,
+        run_id="r1",
+        verdict=verdict,
+        at=NOW - timedelta(seconds=ago),
+        steady=steady,
     )
 
 
@@ -178,6 +185,48 @@ def test_requiring_running_passes_only_while_somebody_is_watching() -> None:
     store.live[NAME] = _live("held")
     assert _verdict(store, require="running") == (503, "held")
     assert _verdict(_store(_finished("held")), require="running") == (503, "held")
+
+
+def test_requiring_steady_asks_about_now_and_not_about_the_whole_run() -> None:
+    """For a tool that injects one fault after another and scores each by the same check."""
+    store = _store(_running())
+    assert _verdict(store, require="steady") == (503, "starting")
+    store.live[NAME] = _live("running", steady=True)
+    assert _verdict(store, require="steady") == (200, "running")
+    store.live[NAME] = _live("refuted", steady=False)
+    assert _verdict(store, require="steady") == (503, "refuted")
+    # The app came back. The run stays refuted, and the next fault starts from a pass.
+    store.live[NAME] = _live("refuted", steady=True)
+    answer = judge(store, NAME, now=NOW, require="steady")
+    assert (answer.code, answer.body["verdict"], answer.body["steady"]) == (200, "refuted", True)
+    assert _verdict(store) == (503, "refuted")
+    assert _verdict(store, require="running") == (503, "refuted")
+
+
+@pytest.mark.parametrize(
+    "live",
+    [
+        _live("starting", steady=True),
+        _live("running"),  # a Job from before this option existed
+        _live("running", ago=STALE_SECONDS + 1, steady=True),
+        _live("refuted", ago=STALE_SECONDS + 1, steady=True),
+        _live("inconclusive", steady=True),  # the kill switch
+        _live("held", steady=True),
+        _live("running", job="job-0", steady=True),
+    ],
+)
+def test_steady_needs_a_job_that_is_watching(live: LiveVerdict) -> None:
+    store = _store(_running())
+    store.live[NAME] = live
+    answer = judge(store, NAME, now=NOW, require="steady")
+    assert answer.code == 503
+    assert "steady" not in answer.body
+
+
+def test_steady_never_passes_once_the_run_is_over() -> None:
+    store = _store(_finished("held"))
+    store.live[NAME] = _live("held", steady=True)
+    assert _verdict(store, require="steady") == (503, "held")
 
 
 def _approve(store: FakeVerdictStore, name: str, status: dict[str, Any], of: str = NAME) -> None:
@@ -300,6 +349,39 @@ def test_a_failed_first_check_is_not_called_a_refutation(valid_yaml: str) -> Non
     assert store.history == ["running", "inconclusive"]
 
 
+def test_the_feed_says_whether_every_probe_passed_its_latest_check(valid_yaml: str) -> None:
+    store = FakeVerdictStore()
+    exp = parse_experiment(valid_yaml)
+    name = exp.metadata.name
+    probes = [p.name for p in exp.steady_state.probes]
+    feed = VerdictFeed(store, exp, job="job-1", owner_uid="uid-1")
+
+    def check(probe: str, ok: bool) -> None:
+        feed.probe(
+            ProbeResult(
+                name=probe, type="http", phase="during", ok=ok, detail="", at=NOW, elapsed_seconds=1
+            )
+        )
+
+    feed.start("r1")
+    for probe in probes[:-1]:
+        check(probe, True)
+    _until(lambda: name in store.live)
+    assert store.live[name].steady is False  # one has not been checked yet
+    check(probes[-1], True)
+    # Published at once, not at the next beat.
+    _until(lambda: store.live[name].steady is True)
+    for _ in range(3):
+        check(probes[0], False)
+    _until(lambda: (store.live[name].verdict, store.live[name].steady) == ("refuted", False))
+    check(probes[0], True)
+    _until(lambda: (store.live[name].verdict, store.live[name].steady) == ("refuted", True))
+    # Nobody watches after this, so there is no "now" to answer for.
+    feed.finish("refuted")
+    feed.close()
+    assert store.live[name].steady is None
+
+
 def test_the_feed_beats_while_nothing_changes(valid_yaml: str) -> None:
     store = FakeVerdictStore()
     exp = parse_experiment(valid_yaml)
@@ -363,6 +445,9 @@ def test_each_experiment_has_one_config_map_that_goes_with_it() -> None:
     (owner,) = body["metadata"]["ownerReferences"]
     assert (owner["kind"], owner["name"], owner["uid"]) == ("Experiment", NAME, "uid-1")
     assert store.read_live(NAME) == _live("held")
+    for steady in (True, False, None):  # a patch leaves out nothing that an earlier one set
+        store.write_live(_live("running", steady=steady), "uid-1")
+        assert store.read_live(NAME) == _live("running", steady=steady)
 
 
 def test_a_record_that_makes_no_sense_is_not_believed() -> None:
@@ -452,6 +537,8 @@ def test_a_token_in_the_url_does_not_count(url: str) -> None:
         ("/", 404),
         (f"/verdict/{NAME}?require=held&maxAge=600", 200),
         (f"/verdict/{NAME}?require=running", 503),
+        (f"/verdict/{NAME}?require=steady", 503),
+        (f"/verdict/{NAME}?require=steady&maxAge=600", 503),
         (f"/verdict/{NAME}?require=running&require=held", 400),
         (f"/verdict/{NAME}?requires=held", 400),
         (f"/verdict/{NAME}?require=passed", 400),

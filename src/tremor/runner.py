@@ -128,6 +128,28 @@ class LedgerNote(BaseModel):
     detail: str | None = level(INTERNAL, default=None)
 
 
+class ObservedScenario(BaseModel):
+    """One of the faults another tool injected during a watch; see :mod:`tremor.krkn_ai`."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    tool: str = level(PUBLIC)
+    #: The tool's own name for its run, and for the scenario in it.
+    run: str = level(PUBLIC)
+    generation: int = level(PUBLIC)
+    id: str = level(PUBLIC)
+    name: str = level(PUBLIC)
+    return_code: int = level(PUBLIC)
+    #: The run whose checks this record is cut from. Null if none covered the scenario.
+    watch_run_id: str | None = level(PUBLIC, default=None)
+    #: What the tool aimed at. Free-form, so it can name anything.
+    parameters: dict[str, str] = level(INTERNAL, default_factory=dict)
+
+    @property
+    def label(self) -> str:
+        return f"{self.tool} scenario {self.id} ({self.name})"
+
+
 #: Version of the ``report.json`` layout. Bump it on any incompatible change.
 RUN_RECORD_SCHEMA_VERSION = 1
 
@@ -168,6 +190,8 @@ class RunResult(BaseModel):
     sink: SinkDelivery | None = level(PUBLIC, default=None)
     platform_sinks: list[PlatformDelivery] = level(PUBLIC, default_factory=list)
     blast_radius_enforced: bool = level(PUBLIC, default=True)
+    #: Set when this record covers one scenario of another tool's run, not a whole watch.
+    scenario: ObservedScenario | None = level(PUBLIC, default=None)
     #: The experiment file's contract state after this run; see :mod:`tremor.lifecycle`.
     lifecycle_state: LifecycleState | None = level(PUBLIC, default=None)
     ledger: LedgerNote | None = level(PUBLIC, default=None)
@@ -445,6 +469,16 @@ def refuted_so_far(experiment: Experiment, results: list[ProbeResult]) -> bool:
     return False
 
 
+def steady_now(experiment: Experiment, results: Sequence[ProbeResult]) -> bool:
+    """Whether every probe passed its latest check. False until each has been checked."""
+    latest: dict[str, bool] = {}
+    for r in reversed(results):
+        latest.setdefault(r.name, r.ok)
+        if len(latest) == len(experiment.steady_state.probes):
+            break
+    return all(latest.get(p.name, False) for p in experiment.steady_state.probes)
+
+
 def _verdict(
     status: RunStatus,
     dry_run: bool,
@@ -467,7 +501,7 @@ def _verdict(
     return Verdict.REFUTED
 
 
-def _symptoms(
+def observed_symptoms(
     *,
     status: RunStatus,
     tripped: bool,
@@ -876,7 +910,7 @@ def run_experiment(
         approval_signatures=list(approval_signatures),
         status=status,
         verdict=verdict,
-        symptoms=_symptoms(
+        symptoms=observed_symptoms(
             status=status,
             tripped=tripped,
             probe_results=session.results,
