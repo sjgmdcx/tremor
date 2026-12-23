@@ -1,0 +1,32 @@
+# Azure Chaos Studio injects the fault. Tremor watches, and with --cancel-on-abort stops it:
+#
+#   tremor chaos-studio examples/azure/zone-outage.tremor.yaml --cancel-on-abort \
+#     --resource-id "$RESOURCE_ID"
+#
+# See docs/azure-chaos-studio.md.
+apiVersion: tremor/v1alpha1
+kind: Experiment
+metadata:
+  name: checkout-survives-zone-outage
+  description: The nodes in one availability zone shut down.
+hypothesis: Checkout keeps answering while one zone's nodes are down.
+steadyState:
+  allowedHosts:
+    - checkout.example.com
+  intervalSeconds: 5
+  probes:
+    - name: checkout-responds
+      type: http
+      url: https://checkout.example.com/healthz
+      toleratedFailures: 2
+fault:
+  type: external
+  tool: Azure Chaos Studio
+  description: Shut down the scale set instances in one zone for 10 minutes
+blastRadius:
+  namespace: checkout
+  labelSelector: app=checkout
+abortConditions:
+  - probe: checkout-responds
+    consecutiveFailures: 3
+duration: 600s

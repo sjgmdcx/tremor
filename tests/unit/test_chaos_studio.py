@@ -227,7 +227,7 @@ def test_a_tripped_abort_condition_cancels_the_execution_at_once(
     assert result.external_run is not None
     assert result.external_run.status.lower() in {"cancelled", "canceled"}
     assert result.halt_note is not None
-    assert "cancelled" in result.halt_note.lower()
+    assert "it is now cancel" in result.halt_note.lower()
 
 
 def test_without_the_flag_nothing_is_cancelled(valid_yaml: str, azure: FakeChaosStudio) -> None:
@@ -359,7 +359,7 @@ def test_waits_for_a_scenario_that_is_cleaning_up(valid_yaml: str, clock: FakeCl
 
 
 def test_a_passing_error_does_not_end_the_watch(valid_yaml: str, azure: FakeChaosStudio) -> None:
-    busy = (503, {"error": {"code": "ServerBusy", "message": "later"}}, {})
+    busy: Any = (503, {"error": {"code": "ServerBusy", "message": "later"}}, {})
     azure.trouble = [None, busy, ChaosStudioError("could not reach Azure: reset", transient=True)]
 
     assert _run(valid_yaml, azure).verdict is Verdict.HELD
