@@ -153,7 +153,7 @@ def test_the_endpoint_takes_steady_and_no_other_requirement(valid_yaml: str) -> 
 
     def code(query: str) -> int:
         try:
-            with urllib.request.urlopen(url + query, timeout=5) as answer:
+            with urllib.request.urlopen(url + query, timeout=5) as answer:  # noqa: S310
                 return int(answer.status)
         except urllib.error.HTTPError as exc:
             return exc.code

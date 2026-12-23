@@ -976,7 +976,7 @@ def test_another_tools_fault_is_watched_and_the_tool_told_to_stop(tmp_path: Path
     probe = {"name": "fragile-responds", "type": "http", "url": f"http://{host}/"}
     name = _start(
         tmp_path,
-        duration="60s",
+        duration="90s",
         steadyState={
             "allowedHosts": [host],
             "intervalSeconds": 1,
@@ -988,17 +988,20 @@ def test_another_tools_fault_is_watched_and_the_tool_told_to_stop(tmp_path: Path
         restore=None,
     )
     check = f"?approval={name}&require=running"
+    steady = f"?approval={name}&require=steady"
 
-    def wait_until(passes: bool) -> None:
+    def wait_until(passes: bool, query: str = check) -> None:
         deadline = time.monotonic() + 120
-        while ((polled := _poll_verdict(check, by="demo"))[0] == 200) is not passes:
+        while ((polled := _poll_verdict(query, by="demo"))[0] == 200) is not passes:
             assert time.monotonic() < deadline, f"{polled}\n{_approval_status(name)}"
             time.sleep(1)
 
     wait_until(True)
+    wait_until(True, steady)
     try:
         kubectl("-n", DEMO, "scale", "deploy/fragile", "--replicas=0")
         wait_until(False)
+        wait_until(False, steady)
         # wget shows no body with an error status, so read what the Job published.
         published = "jsonpath={.data.verdict}"
         live = kubectl(
@@ -1009,6 +1012,9 @@ def test_another_tools_fault_is_watched_and_the_tool_told_to_stop(tmp_path: Path
     finally:
         kubectl("-n", DEMO, "scale", "deploy/fragile", "--replicas=1")
         kubectl("-n", DEMO, "rollout", "status", "deploy/fragile", "--timeout=120s")
+    # What Krkn-AI polls: the app is well again, though this run stays refuted.
+    wait_until(True, steady)
+    assert _poll_verdict(check, by="demo")[0] == 503
     status = _wait_for(name, FINISHED)
     detail = f"{status}\n{_logs(status.get('job'))}"
     # The service came back during the watch, and the refutation still stands.
@@ -1016,6 +1022,7 @@ def test_another_tools_fault_is_watched_and_the_tool_told_to_stop(tmp_path: Path
     assert status.get("verdict") == "refuted", detail
     assert "restoreOk" not in status, detail
     assert _poll_verdict(check, by="demo")[0] == 503
+    assert _poll_verdict(steady, by="demo")[0] == 503  # nobody is watching any more
 
 
 def test_the_kill_switch_stops_a_run_and_holds_the_next(

@@ -15,9 +15,10 @@ from __future__ import annotations
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any
+from typing import Any, Literal
+from urllib.parse import parse_qs, urlsplit
 
-from tremor.runner import ProbeResult, refuted_so_far
+from tremor.runner import ProbeResult, refuted_so_far, steady_now
 from tremor.schema import Experiment
 
 VERDICT_PATH = "/verdict"
@@ -32,6 +33,7 @@ class VerdictState:
         self._experiment = experiment
         self._results: list[ProbeResult] = []
         self._verdict = RUNNING
+        self._over = False
         self._lock = threading.Lock()
 
     def add(self, result: ProbeResult) -> None:
@@ -43,12 +45,18 @@ class VerdictState:
     def finish(self, verdict: str) -> None:
         with self._lock:
             self._verdict = verdict
+            self._over = True
 
-    def status(self) -> tuple[int, dict[str, Any]]:
+    def status(self, require: Literal["steady"] | None = None) -> tuple[int, dict[str, Any]]:
+        """200 until the run is refuted. With ``steady``, 200 while every probe passed its
+        latest check, whatever came before, and never once the run is over."""
         with self._lock:
             verdict = self._verdict
-        code = 503 if verdict == REFUTED else 200
-        return code, {"verdict": verdict, "experiment": self._experiment.metadata.name}
+            steady = not self._over and steady_now(self._experiment, self._results)
+        body: dict[str, Any] = {"verdict": verdict, "experiment": self._experiment.metadata.name}
+        if require is None:
+            return 503 if verdict == REFUTED else 200, body
+        return 200 if steady else 503, {**body, "steady": steady}
 
 
 def serve_verdict(state: VerdictState, host: str, port: int) -> ThreadingHTTPServer:
@@ -56,10 +64,15 @@ def serve_verdict(state: VerdictState, host: str, port: int) -> ThreadingHTTPSer
 
     class _Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            if self.path.split("?", 1)[0] != VERDICT_PATH:
+            url = urlsplit(self.path)
+            if url.path != VERDICT_PATH:
                 self._send(404, {"error": "not found"})
                 return
-            code, body = state.status()
+            required = parse_qs(url.query, keep_blank_values=True).get("require")
+            if required not in (None, ["steady"]):
+                self._send(400, {"error": "the only requirement here is require=steady"})
+                return
+            code, body = state.status("steady" if required else None)
             self._send(code, body)
 
         def _send(self, code: int, body: dict[str, Any]) -> None:
