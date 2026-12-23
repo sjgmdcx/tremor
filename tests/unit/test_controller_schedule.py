@@ -17,10 +17,11 @@ from tremor.controller import (
     reconcile_once,
 )
 from tremor.killswitch import HaltFlag
-from tremor.resources import approval_manifest, to_manifest
+from tremor.resources import to_manifest
 from tremor.toolconfig import ToolConfig
 
 from .runner_fakes import FakeCluster
+from .signers import APPROVALS, approver, signed_approval
 
 NS = "tremor-system"
 EXP = "demo-survives-pod-loss"
@@ -54,7 +55,7 @@ def cluster(manifest: dict[str, Any]) -> FakeCluster:
 
 def _approve(cluster: FakeCluster, manifest: dict[str, Any], name: str = "standing") -> None:
     cluster.add_approval(
-        approval_manifest(manifest, approval_name=name, approved_by="alice", namespace=NS),
+        signed_approval(manifest, name, namespace=NS, at=MONDAY),
         created="2026-12-21T12:00:00Z",
     )
 
@@ -62,7 +63,9 @@ def _approve(cluster: FakeCluster, manifest: dict[str, Any], name: str = "standi
 def _tick(cluster: FakeCluster, now: datetime, **config: Any) -> ReconcileResult:
     ctx = RunnerContext(
         namespace=NS,
-        config=ToolConfig.model_validate({"runner": {"jobImage": IMAGE}, **config}),
+        config=ToolConfig.model_validate(
+            {"runner": {"jobImage": IMAGE}, "approvals": APPROVALS, **config}
+        ),
         holder="runner-0",
     )
     return reconcile_once(cluster, cluster.leases, ctx, now=now)
@@ -260,7 +263,7 @@ def test_changing_the_schedule_needs_a_new_approval(cluster: FakeCluster) -> Non
 
 def test_an_approver_taken_off_the_list_stops_the_schedule(cluster: FakeCluster) -> None:
     _tick(cluster, MONDAY)
-    _tick(cluster, TUESDAY, approvals={"approvers": ["bob"]})
+    _tick(cluster, TUESDAY, approvals={"approvers": [approver("bob")]})
     assert _apr(cluster)["phase"] == "Refused"
     assert cluster.jobs == {}
 
@@ -348,7 +351,7 @@ def test_the_end_of_a_schedule_is_not_a_run(manifest: dict[str, Any]) -> None:
     late = FakeCluster()
     late.add_experiment(manifest)
     late.add_approval(
-        approval_manifest(manifest, approval_name="late", approved_by="alice", namespace=NS),
+        signed_approval(manifest, "late", namespace=NS, at=MONDAY),
         created="2026-12-23T12:00:00Z",
     )
     assert _tick(late, TUESDAY + WEEK).finished == []

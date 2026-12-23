@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
+import yaml
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from tremor import sshsig
@@ -31,6 +32,11 @@ def approver(name: str) -> dict[str, Any]:
 
 #: The tool config's approvals section with alice and bob on the list.
 APPROVALS: dict[str, Any] = {"approvers": [approver("alice"), approver("bob")]}
+
+
+def approvals_yaml(**extra: Any) -> str:
+    """The same section as text, to start or end a tool config file with."""
+    return yaml.safe_dump({"approvals": {**APPROVALS, **extra}})
 
 
 def sign(
