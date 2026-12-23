@@ -182,6 +182,10 @@ faults:
   # Needs runner.engine: chaos-mesh in the tool config.
   network:
     namespaces: []
+    # Also allow faults between those pods and the API server (peer: {apiServer: true}).
+    # Lets run Jobs list the cluster's admission webhooks and EndpointSlices in the default
+    # namespace, and read Services in the namespaces above.
+    apiServer: false
   # CPU and memory stress inside pods through a Chaos Mesh StressChaos. Needs
   # runner.engine: chaos-mesh in the tool config.
   podStress:

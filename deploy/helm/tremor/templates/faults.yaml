@@ -18,6 +18,9 @@ kind node, which no pod can do, so the chart has no way to enable them.
 {{- include "tremor.checkNamespaces" (list . "scaleDown" $f.scaleDown.namespaces) }}
 {{- include "tremor.checkNamespaces" (list . "rolloutRestart" $f.rolloutRestart.namespaces) }}
 {{- include "tremor.checkNamespaces" (list . "network" $f.network.namespaces) }}
+{{- if and $f.network.apiServer (not $f.network.namespaces) }}
+{{- fail "faults.network.apiServer needs at least one namespace in faults.network.namespaces" }}
+{{- end }}
 {{- include "tremor.checkNamespaces" (list . "podStress" $f.podStress.namespaces) }}
 # pod-delete: find the target pods, delete them, wait for their replacements.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -114,6 +117,12 @@ rules:
   - apiGroups: ["chaos-mesh.org"]
     resources: ["networkchaos"]
     verbs: ["get", "create", "delete"]
+  {{- if $f.network.apiServer }}
+  # To tell whether a target pod answers for an admission webhook.
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get"]
+  {{- end }}
   {{- if $events }}
   # To say on each target what was done to it.
   - apiGroups: [""]
@@ -431,6 +440,68 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: {{ $runner }}
+    namespace: {{ $ns }}
+{{- end }}
+{{- if $f.network.apiServer }}
+---
+# For faults between pods and the API server: where it is, and which webhooks could block
+# undoing the fault.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $full }}-api-server-address
+  namespace: default
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["services"]
+    resourceNames: ["kubernetes"]
+    verbs: ["get"]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $full }}-api-server-address
+  namespace: default
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $full }}-api-server-address
+subjects:
+  - kind: ServiceAccount
+    name: {{ $job }}
+    namespace: {{ $ns }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-read-webhooks
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: ["admissionregistration.k8s.io"]
+    resources: ["validatingwebhookconfigurations", "mutatingwebhookconfigurations"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $full }}-read-webhooks
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $full }}-read-webhooks
+subjects:
+  - kind: ServiceAccount
+    name: {{ $job }}
     namespace: {{ $ns }}
 {{- end }}
 {{- range $f.network.namespaces }}
