@@ -73,6 +73,15 @@ metrics:
   podMonitor:
     enabled: false                # needs the Prometheus Operator
 
+# Who may poll run verdicts, if verdictEndpoint is set in config/tremor.yaml.
+verdictEndpoint:
+  credentials:
+    existingSecret: ""            # a Secret with TREMOR_VERDICT_TOKEN
+  allowFrom: []
+  # - namespaceSelector:
+  #     matchLabels:
+  #       kubernetes.io/metadata.name: chaos-mesh
+
 networkPolicy:
   job:
     # One rule per probe host, sink and tracker your experiments call.

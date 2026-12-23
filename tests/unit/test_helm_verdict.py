@@ -87,6 +87,12 @@ def test_the_runner_gets_the_token_and_nothing_else_from_the_secret(tmp_path: Pa
     assert restricted_violations(_pod(docs)) == []
 
 
+def test_an_empty_key_is_off_in_the_chart_as_in_tremor(tmp_path: Path) -> None:
+    config: dict[str, Any] = {"verdictEndpoint": None}
+    assert ToolConfig.model_validate(config).verdict_endpoint is None
+    assert not of_kind(render(tmp_path, _values(config)), "Service")
+
+
 def test_it_needs_a_secret(tmp_path: Path) -> None:
     values = _values(credentials={"existingSecret": ""})
     result = render_raw({**base_values(), **values}, tmp_path)

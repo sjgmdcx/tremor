@@ -193,6 +193,20 @@ metrics:
     # Unset uses Prometheus's own default.
     interval: ""
 
+# Who may poll the verdict of a run, at http://<release>-verdict/verdict/<experiment>. The
+# endpoint itself is verdictEndpoint in the tool config, off unless set; nothing here
+# applies without it. See docs/verdict-endpoint.md.
+verdictEndpoint:
+  credentials:
+    # A Secret you create (never this chart) with the key TREMOR_VERDICT_TOKEN: the bearer
+    # token callers send. Required with the endpoint. The runner gets this one key.
+    existingSecret: ""
+  # NetworkPolicy peers let in to the port. Empty lets nobody in, for example:
+  #   - namespaceSelector:
+  #       matchLabels:
+  #         kubernetes.io/metadata.name: chaos-mesh
+  allowFrom: []
+
 networkPolicy:
   enabled: true
   # Where the Kubernetes API server is. The defaults cover kind, EKS, GKE and AKS;
