@@ -5,14 +5,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
+from tremor import cli
 from tremor.chaos_studio import (
     ChaosStudioClient,
     ChaosStudioError,
     ChaosStudioWatch,
     parse_resource_id,
 )
-
-from tremor import cli
 from tremor.report import render_markdown
 from tremor.runner import RunResult, RunStatus, Verdict, run_experiment
 from tremor.schema import parse_experiment
@@ -430,8 +430,10 @@ def _cli(
     monkeypatch.setattr("tremor.chaos_studio.azure_token", lambda url: lambda: "a-token")
     monkeypatch.setattr("tremor.chaos_studio.send", azure)
     return cli.main(
-        ["chaos-studio", str(file), "--resource-id", azure.base]
-        + ["--report-dir", str(file.parent / "reports"), *flags]
+        [
+            *("chaos-studio", str(file), "--resource-id", azure.base),
+            *("--report-dir", str(file.parent / "reports"), *flags),
+        ]
     )
 
 
