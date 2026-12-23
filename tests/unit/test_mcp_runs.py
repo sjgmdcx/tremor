@@ -283,7 +283,7 @@ def test_an_old_answer_says_it_is_old(tmp_path: Path) -> None:
 def test_a_run_without_an_end_counts_as_still_going(tmp_path: Path) -> None:
     run = result()
     path = tmp_path / "reports" / store(tmp_path / "reports", run) / "report.json"
-    data = {**record(run), "status": "in_progress", "finishedAt": None}
+    data = {**record(run), "status": "in-progress", "finishedAt": None}
     path.write_text(json.dumps(data), encoding="utf-8")
     later = (run.started_at + timedelta(hours=1)).isoformat()
 
