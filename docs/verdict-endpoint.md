@@ -8,7 +8,7 @@ Other chaos tools can poll the [in-cluster runner](runner.md) to learn how a Tre
 | --- | --- | --- |
 | 200 | `running` | A run is in progress, its Job is watching the probes and nothing has refuted it |
 | 200 | `held` | The latest run held, and finished less than an hour ago |
-| 503 | `starting` | A run was started, but its Job is not watching yet |
+| 503 | `starting` | A run was started, but its Job is not watching yet. For a [watch-only run](runner.md#watch-only-runs), also until its first checks have passed |
 | 503 | `refuted` | A probe failed more than it may, an abort condition tripped or the target was not restored |
 | 503 | `inconclusive` | The run proved nothing, for example because the kill switch stopped it |
 | 503 | `refused`, `failed` | The run was not allowed to start, was missed, or ended without a result |
@@ -28,6 +28,7 @@ Options go in the query. One that is misspelt gets a 400, not a pass:
 
 - `approval=NAME` answers for the run of one `ExperimentApproval`, and never for an earlier run. Use it whenever you know the name. For an approval with a [schedule](runner.md#schedules), it is the latest run on it.
 - `require=held` turns `running` into a 503, for a check made once at the end.
+- `require=running` turns `held` into a 503, for a tool that injects its own fault and must stop when nobody is watching any more.
 - `maxAge=SECONDS` changes how long a finished run counts, from the default 3600.
 
 ## Switch it on
@@ -79,7 +80,7 @@ The endpoint is plain HTTP. Do not send the token across a network you do not tr
 
 These follow each vendor's documentation as of December 2026. **None has been run against the platform itself.** The endpoint is polled in CI on kind from another namespace.
 
-Start the other tool's fault once the endpoint says `running`. Before that a check gets a 503.
+Unless Tremor should inject a fault too, poll an Experiment that [only watches](runner.md#watch-only-runs) and add `?require=running` to the URLs below. Start the other tool's fault once the endpoint says `running`. Before that a check gets a 503.
 
 ### Chaos Mesh
 
@@ -109,7 +110,7 @@ The token sits in the Workflow as plain text, so give Chaos Mesh one of its own 
 
 ### Gremlin
 
-A [custom Health Check](https://gremlin.com/docs/platform-health-checks-custom): the URL, an `Authorization` header under Authentication, and status code 200. Gremlin polls every 15 to 60 seconds and, unless you raise the timeout, expects an answer within one second. It needs a route in from outside the cluster, or Gremlin's private network agent.
+A custom Health Check. See [Gremlin Health Checks](gremlin.md) for the whole set-up.
 
 ### Steadybit
 
@@ -136,7 +137,7 @@ A Job that cannot write it carries on with its run, and the endpoint answers 503
 
 ## Limits
 
-- It serves runs started by the in-cluster runner, and those always inject a fault of their own. A run that only watches while another tool injects is still [`tremor observe`](../README.md#observe-mode), which has its own endpoint without a token.
+- It serves runs started by the in-cluster runner. [`tremor observe`](../README.md#observe-mode) has its own endpoint, without a token, for tools on the same host.
 - Whoever can write ConfigMaps in the runner's namespace can fake the verdict of a run in progress. They could already tamper with the fault ledger.
 - The Job's and the runner's clocks must agree to within about 25 seconds, or a run in progress reads `unknown`.
 - There is no limit on how often a caller may poll. Each poll costs the Kubernetes API one or two reads.

@@ -18,6 +18,18 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 
 - Experiments with `labelSelector` and `maxPods` pick pods as before.
 
+## Watch-only runs and Gremlin Health Checks
+
+**Check this**
+
+- Apply the new `experiments` CRD, which accepts the `external` fault type, if you install the CRDs yourself. `helm upgrade` does it unless `crds.install` is false.
+- A tripped abort condition now refutes a `tremor observe` or `tremor fis` run, as it does any other. Those runs used to ignore `abortConditions` and count only `toleratedFailures`. They still never abort.
+
+**New**
+
+- An Experiment with `fault.type: external` makes the in-cluster runner watch while another tool injects. See [Watch-only runs](runner.md#watch-only-runs).
+- The verdict endpoint takes `require=running`. See [Gremlin Health Checks](gremlin.md).
+
 ## Kubernetes probes
 
 **New**

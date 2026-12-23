@@ -1,0 +1,35 @@
+# Gremlin cuts the app off from its cache and Tremor only watches. Gremlin's Health Check
+# polls Tremor's verdict and halts the attack when it is no longer 200. See docs/gremlin.md.
+# Tremor injects nothing, but the run still needs a signed approval.
+apiVersion: tremor.sjgmdcx.github.io/v1alpha1
+kind: Experiment
+metadata:
+  name: demo-survives-a-cache-outage
+  namespace: tremor-system
+spec:
+  description: Gremlin blackholes traffic to the cache while Tremor checks that the demo app answers.
+  hypothesis: The demo app keeps answering while its cache is unreachable.
+  steadyState:
+    allowedHosts:
+      - demo.tremor-demo.svc.cluster.local
+    intervalSeconds: 5
+    probes:
+      - name: demo-responds
+        type: http
+        url: http://demo.tremor-demo.svc.cluster.local/
+        expectStatus: 200
+        timeoutSeconds: 2
+        toleratedFailures: 2
+  fault:
+    type: external
+    tool: Gremlin
+    description: Blackhole attack from the demo pods to the cache on port 6379 for 5 minutes
+  # What Gremlin is set to hit. Tremor cannot enforce it.
+  blastRadius:
+    namespace: tremor-demo
+    labelSelector: app=demo
+  abortConditions:
+    - probe: demo-responds
+      consecutiveFailures: 2
+  # Longer than Gremlin's 5 minutes, so that Tremor is still watching when it ends.
+  duration: 10m
