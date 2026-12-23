@@ -174,3 +174,17 @@ that sets one of them to something else is refused rather than silently changed.
 {{- $reports := default dict (include "tremor.toolConfig" . | fromYaml).reports -}}
 {{- default "" (default dict $reports.volume).claim -}}
 {{- end -}}
+
+{{/* The runner's metrics port, empty when telemetry.metrics is not configured. */}}
+{{- define "tremor.metricsPort" -}}
+{{- $telemetry := default dict (include "tremor.toolConfig" . | fromYaml).telemetry -}}
+{{- if hasKey $telemetry "metrics" -}}
+{{- default 9464 (default dict $telemetry.metrics).port | int -}}
+{{- end -}}
+{{- end -}}
+
+{{/* "true" unless telemetry.events is false: may run Jobs write Events on their targets? */}}
+{{- define "tremor.events" -}}
+{{- $telemetry := default dict (include "tremor.toolConfig" . | fromYaml).telemetry -}}
+{{- if ne (toString (get $telemetry "events")) "false" -}}true{{- end -}}
+{{- end -}}

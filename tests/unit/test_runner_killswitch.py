@@ -82,6 +82,7 @@ def test_a_run_aborts_within_one_interval_and_restores(
 def test_a_stopped_run_proves_nothing(experiment: Experiment) -> None:
     result, _ = _run(experiment, TimedSwitch(FakeClock(), on_at=7))
     assert result.verdict is Verdict.INCONCLUSIVE
+    assert result.abort_cause == "kill-switch"
     assert not any(r.phase == "after" for r in result.probe_results)
 
 

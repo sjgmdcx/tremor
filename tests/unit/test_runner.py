@@ -148,6 +148,7 @@ def test_interrupt_aborts_halts_and_restores(experiment: Experiment) -> None:
 
     assert result.status is RunStatus.ABORTED
     assert result.abort_reason == "interrupted by operator"
+    assert result.abort_cause == "interrupted"
     assert result.verdict is Verdict.INCONCLUSIVE
     assert "halt" in engine.calls
     assert "restore" in engine.calls
@@ -350,3 +351,13 @@ def test_failures_before_the_fault_do_not_count_as_during(valid_yaml: str) -> No
     result, _, _, _ = _run(_no_abort(valid_yaml), prober=prober)
     assert result.status is RunStatus.NOT_STEADY
     assert result.verdict is Verdict.INCONCLUSIVE
+
+
+def test_abort_cause_says_what_stopped_the_run(experiment: Experiment) -> None:
+    clean, _, _, _ = _run(experiment)
+    assert clean.abort_cause is None
+    tripped, _, _, _ = _run(
+        experiment, prober=FakeProber(script={"demo-responds": [True, True, False, False]})
+    )
+    assert tripped.abort_cause == "probe"
+    assert json.loads(tripped.model_dump_json(by_alias=True))["abortCause"] == "probe"

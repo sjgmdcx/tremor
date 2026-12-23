@@ -1,9 +1,10 @@
 {{- if .Values.networkPolicy.enabled }}
 {{- $np := .Values.networkPolicy }}
+{{- $metricsPort := include "tremor.metricsPort" . }}
 {{- range $who := list "runner" "job" }}
 ---
-# No ingress: neither the runner nor a run Job serves anything. Egress to DNS and the
-# Kubernetes API only, plus the fork's own rules.
+# No ingress, except to the runner's metrics from the scrapers in metrics.scrapeFrom.
+# Egress to DNS and the Kubernetes API only, plus the fork's own rules.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -20,7 +21,16 @@ spec:
       {{- include "tremor.jobSelector" $ | nindent 6 }}
       {{- end }}
   policyTypes: ["Ingress", "Egress"]
+  {{- if and (eq $who "runner") $metricsPort $.Values.metrics.scrapeFrom }}
+  ingress:
+    - from:
+        {{- toYaml $.Values.metrics.scrapeFrom | nindent 8 }}
+      ports:
+        - port: {{ $metricsPort }}
+          protocol: TCP
+  {{- else }}
   ingress: []
+  {{- end }}
   egress:
     {{- if $np.dns.enabled }}
     - ports:

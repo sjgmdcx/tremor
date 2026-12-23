@@ -53,6 +53,15 @@ faults:
   runtimeOutage:
     enabled: false
 
+# Who may scrape the runner's metrics, if telemetry.metrics is set in config/tremor.yaml.
+metrics:
+  scrapeFrom: []
+  # - namespaceSelector:
+  #     matchLabels:
+  #       kubernetes.io/metadata.name: monitoring
+  podMonitor:
+    enabled: false                # needs the Prometheus Operator
+
 networkPolicy:
   job:
     # One rule per probe host, sink and tracker your experiments call.
