@@ -21,9 +21,22 @@ def make_pod(
     terminating: bool = False,
     labels: dict[str, str] | None = None,
     host_network: bool | None = None,
+    containers: dict[str, str | None] | None = None,
+    restart_policy: str = "Always",
 ) -> SimpleNamespace:
+    """``containers`` maps each container's name to its memory limit."""
+    named = {"web": "64Mi"} if containers is None else containers
     return SimpleNamespace(
-        spec=SimpleNamespace(host_network=host_network),
+        spec=SimpleNamespace(
+            host_network=host_network,
+            restart_policy=restart_policy,
+            containers=[
+                SimpleNamespace(
+                    name=c, resources=SimpleNamespace(limits={"memory": m} if m else None)
+                )
+                for c, m in named.items()
+            ],
+        ),
         metadata=SimpleNamespace(
             name=name,
             labels=labels or {"app": "demo"},
@@ -32,6 +45,7 @@ def make_pod(
         status=SimpleNamespace(
             phase=phase,
             conditions=[SimpleNamespace(type="Ready", status="True" if ready else "False")],
+            container_statuses=[SimpleNamespace(name=c, restart_count=0) for c in named],
         ),
     )
 
@@ -172,8 +186,9 @@ class FakeApiException(Exception):
 class FakeCustomObjectsApi:
     """Records Chaos Mesh objects and, like its controller, acts on them.
 
-    ``core`` is the FakeCoreV1Api whose pods the "controller" deletes for a PodChaos. A
-    NetworkChaos leaves pods alone and also reports the pods at the other end.
+    ``core`` is the FakeCoreV1Api whose pods the "controller" deletes for a pod-kill. A
+    container-kill leaves the pod and restarts the container. A NetworkChaos or StressChaos
+    leaves pods alone, and a NetworkChaos also reports the pods at the other end.
     """
 
     core: FakeCoreV1Api
@@ -184,6 +199,8 @@ class FakeCustomObjectsApi:
     fail_create: Exception | None = None
     #: Create the object before raising ``fail_create``, like a request that timed out.
     create_then_fail: bool = False
+    #: Whether the kubelet brings killed containers back.
+    restart_containers: bool = True
     #: Events the controller publishes on each record.
     record_events: list[dict[str, Any]] = field(default_factory=list)
     #: Like a Chaos Mesh finalizer: a deleted object stays visible for this many
@@ -203,11 +220,17 @@ class FakeCustomObjectsApi:
             raise self.fail_create
         assert (group, version) == ("chaos-mesh.org", "v1alpha1")
         assert plural == body["kind"].lower()
-        assert plural in {"podchaos", "networkchaos"}
+        assert plural in {"podchaos", "networkchaos", "stresschaos"}
         obj = {**body, "status": {}}
         spec = body["spec"]
         victims = self._select(spec)
-        if plural == "podchaos":
+        containers = spec.get("containerNames")
+        if spec.get("action") == "container-kill" and self.restart_containers:
+            for pod in self.core.pods:
+                for container in pod.status.container_statuses:
+                    if pod.metadata.name in victims and container.name in containers:
+                        container.restart_count += 1
+        if spec.get("action") == "pod-kill":
             self.core.pods = [p for p in self.core.pods if p.metadata.name not in victims]
         picked = [(".", name) for name in victims]
         if "target" in spec:
@@ -219,7 +242,7 @@ class FakeCustomObjectsApi:
             status["experiment"] = {
                 "containerRecords": [
                     {
-                        "id": f"{namespace}/{name}",
+                        "id": "/".join([namespace, name, *(containers or [])]),
                         "selectorKey": key,
                         "injectedCount": 1,
                         "phase": "Injected",

@@ -94,3 +94,10 @@ def test_a_record_with_odd_shapes_does_not_crash() -> None:
     data["injection"]["startedAt"] = None
     data["restore"] = None
     assert tell(data, "held")["events"]
+
+
+def test_a_container_kill_does_not_call_the_pod_a_container() -> None:
+    data = record(result())
+    data["injection"]["faultType"] = "container-kill"
+    (fault,) = [e for e in tell(data, "held")["events"] if e["kind"] == "fault"]
+    assert fault["text"].startswith("Killed one container in ")
