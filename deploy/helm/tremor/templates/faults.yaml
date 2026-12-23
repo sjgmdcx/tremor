@@ -12,11 +12,13 @@ kind node, which no pod can do, so the chart has no way to enable them.
 {{- $runner := include "tremor.runnerName" . }}
 {{- $ns := .Release.Namespace }}
 {{- $f := .Values.faults }}
+{{- $events := include "tremor.events" . }}
 {{- include "tremor.checkNamespaces" (list . "podDelete" $f.podDelete.namespaces) }}
 {{- include "tremor.checkNamespaces" (list . "podDeleteChaosMesh" $f.podDeleteChaosMesh.namespaces) }}
 {{- include "tremor.checkNamespaces" (list . "scaleDown" $f.scaleDown.namespaces) }}
 {{- include "tremor.checkNamespaces" (list . "rolloutRestart" $f.rolloutRestart.namespaces) }}
 {{- include "tremor.checkNamespaces" (list . "network" $f.network.namespaces) }}
+{{- include "tremor.checkNamespaces" (list . "podStress" $f.podStress.namespaces) }}
 # pod-delete: find the target pods, delete them, wait for their replacements.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -29,9 +31,15 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "delete"]
+  {{- if $events }}
+  # To say on each target what was done to it.
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create"]
+  {{- end }}
 ---
-# pod-delete through Chaos Mesh: create a PodChaos, watch it inject, delete it. Pods are
-# only read; Chaos Mesh kills them.
+# pod-delete and container-kill through Chaos Mesh: create a PodChaos, watch it inject,
+# delete it. Pods are only read; Chaos Mesh kills them. RBAC cannot tell the two apart.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -46,6 +54,12 @@ rules:
   - apiGroups: ["chaos-mesh.org"]
     resources: ["podchaos"]
     verbs: ["get", "create", "delete"]
+  {{- if $events }}
+  # To say on each target what was done to it.
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create"]
+  {{- end }}
 ---
 # Recovery by the runner (tremor recover): delete a PodChaos that a dead Job left.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -76,6 +90,12 @@ rules:
   - apiGroups: ["chaos-mesh.org"]
     resources: ["networkchaos"]
     verbs: ["get", "create", "delete"]
+  {{- if $events }}
+  # To say on each target what was done to it.
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create"]
+  {{- end }}
 ---
 # Recovery by the runner (tremor recover): delete a NetworkChaos that a dead Job left.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -88,6 +108,42 @@ metadata:
 rules:
   - apiGroups: ["chaos-mesh.org"]
     resources: ["networkchaos"]
+    verbs: ["delete"]
+---
+# pod-stress through Chaos Mesh: create a StressChaos, watch it inject, delete it. Chaos
+# Mesh runs the stress inside the container's own cgroup.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-fault-pod-stress
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: pod-stress
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: ["chaos-mesh.org"]
+    resources: ["stresschaos"]
+    verbs: ["get", "create", "delete"]
+  {{- if $events }}
+  # To say on each target what was done to it.
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create"]
+  {{- end }}
+---
+# Recovery by the runner (tremor recover): delete a StressChaos that a dead Job left.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-recover-pod-stress
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: pod-stress
+rules:
+  - apiGroups: ["chaos-mesh.org"]
+    resources: ["stresschaos"]
     verbs: ["delete"]
 ---
 # node-cordon: mark nodes unschedulable and back. Pods are read cluster-wide to check
@@ -214,6 +270,12 @@ rules:
   - apiGroups: ["autoscaling"]
     resources: ["horizontalpodautoscalers"]
     verbs: ["list"]
+  {{- if $events }}
+  # To say on each target what was done to it.
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create"]
+  {{- end }}
 ---
 # Recovery by the runner (tremor recover): scale back a workload a dead Job left down.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -244,6 +306,12 @@ rules:
   - apiGroups: ["apps"]
     resources: ["deployments", "statefulsets"]
     verbs: ["get", "patch"]
+  {{- if $events }}
+  # To say on each target what was done to it.
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create"]
+  {{- end }}
 ---
 # Recovery by the runner (tremor recover): roll back a restart that never finished.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -343,6 +411,40 @@ subjects:
     name: {{ $runner }}
     namespace: {{ $ns }}
 {{- end }}
+{{- range $f.podStress.namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $full }}-fault-pod-stress
+  namespace: {{ . }}
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $full }}-fault-pod-stress
+subjects:
+  - kind: ServiceAccount
+    name: {{ $job }}
+    namespace: {{ $ns }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $full }}-recover-pod-stress
+  namespace: {{ . }}
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $full }}-recover-pod-stress
+subjects:
+  - kind: ServiceAccount
+    name: {{ $runner }}
+    namespace: {{ $ns }}
+{{- end }}
 {{- /* Workload faults: the Job injects, and the runner may only undo. */ -}}
 {{- range $fault := list "scale-down" "rollout-restart" }}
 {{- range $target := (index $f ($fault | camelcase | untitle)).namespaces }}
@@ -385,6 +487,39 @@ subjects:
     name: {{ $job }}
     namespace: {{ $ns }}
 {{- end }}
+{{- end }}
+{{- $nodes := or $f.nodeCordon.enabled $f.nodeDrain.enabled $f.nodeStop.enabled $f.hostStress.enabled $f.runtimeOutage.enabled }}
+{{- if and $events $nodes }}
+---
+# Events on nodes. Nodes have no namespace, and the API server accepts Events on such
+# objects only in "default".
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $full }}-node-events
+  namespace: default
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $full }}-node-events
+  namespace: default
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $full }}-node-events
+subjects:
+  - kind: ServiceAccount
+    name: {{ $job }}
+    namespace: {{ $ns }}
 {{- end }}
 {{- if or $f.nodeCordon.enabled $f.nodeDrain.enabled }}
 ---

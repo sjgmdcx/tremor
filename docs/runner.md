@@ -80,7 +80,7 @@ reports:
 ```
 
 - **Checked before the fault.** The Job writes and removes a small file on the volume, and overwrites `<prefix>/.tremor-write-check` in the bucket. If either fails, the run is `Refused` and nothing is injected. The approval is spent, so approve again once the store works.
-- **Layout.** `<experiment>/<run>/report.json` and `report.md`, as `tremor run` writes locally. `tremor findings --report-dir DIR` reads a mounted volume or a synced copy of the bucket's prefix.
+- **Layout.** `<experiment>/<run>/report.json` and `report.md`, as `tremor run` writes locally. `tremor findings --report-dir DIR` reads a mounted volume or a synced copy of the bucket's prefix. The [console](console.md) reads either store.
 - **Status.** `reports` on the approval and on the Experiment's `lastRun` lists each store with `delivered` and a `location` or an `error`. A hand-off that fails after the run does not change the verdict.
 - **Not redacted.** The report can hold probe URLs, error text and the context name. Keep the volume and the bucket private.
 - **Without `reports`**, a report is lost when its pod goes, at most `runner.jobTtlSeconds` after the run.
@@ -125,6 +125,10 @@ The bucket's lifecycle rule sets how long reports are kept, so a Job never needs
 ```json
 {"ID": "tremor-reports", "Status": "Enabled", "Filter": {"Prefix": "tremor-reports/"}, "Expiration": {"Days": 90}}
 ```
+
+## Telemetry
+
+Set `telemetry` in the tool config to serve Prometheus metrics from the runner and to send each run's trace to a collector. Events on targets are on by default. See [Telemetry](telemetry.md).
 
 ## Install
 

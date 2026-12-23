@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from tremor.engines.base import EngineError, Injection, RestoreResult, TargetSnapshot
-from tremor.schema import Experiment, PodDeleteFault, is_network_fault
+from tremor.schema import Experiment, PodDeleteFault, is_in_pod_fault
 
 #: Default per-request timeout for Kubernetes API calls, in seconds.
 DEFAULT_REQUEST_TIMEOUT = 10.0
@@ -111,7 +111,7 @@ class KubernetesEngine:
     def inject(self, experiment: Experiment, *, dry_run: bool = False) -> Injection:
         fault = experiment.fault
         if not isinstance(fault, PodDeleteFault):
-            hint = "; it needs --engine chaos-mesh" if is_network_fault(experiment) else ""
+            hint = "; it needs --engine chaos-mesh" if is_in_pod_fault(experiment) else ""
             raise EngineError(f"the {self.name} pod engine cannot run fault {fault.type!r}{hint}")
         br = experiment.blast_radius
         eligible = self.running_pods(br.namespace, br.label_selector)
@@ -144,20 +144,32 @@ class KubernetesEngine:
             "recovery is left to the owning controller"
         )
 
-    def restore(self, experiment: Experiment, before: TargetSnapshot | None) -> RestoreResult:
+    def restore(
+        self,
+        experiment: Experiment,
+        before: TargetSnapshot | None,
+        *,
+        outstanding: Callable[[], str | None] | None = None,
+    ) -> RestoreResult:
+        """Wait for the ready count to return to its baseline.
+
+        ``outstanding`` names anything else that has not recovered yet, or returns None.
+        """
         want = max(len(before.ready), 1) if before is not None else 1
         timeout = experiment.restore.timeout_seconds
         start = self._clock()
         ready = 0
         last_error: str | None = None
+        waiting_for: str | None = None
         while True:
             try:
+                waiting_for = outstanding() if outstanding is not None else None
                 ready = len(self.snapshot(experiment).ready)
                 last_error = None
             except EngineError as exc:
                 last_error = str(exc)
             waited = self._clock() - start
-            if last_error is None and ready >= want:
+            if last_error is None and waiting_for is None and ready >= want:
                 return RestoreResult(
                     ok=True,
                     detail=f"{ready}/{want} pods ready after {waited:.1f}s",
@@ -165,6 +177,8 @@ class KubernetesEngine:
                 )
             if waited >= timeout:
                 detail = f"{ready}/{want} pods ready after {waited:.1f}s (timeout {timeout}s)"
+                if waiting_for:
+                    detail += f"; {waiting_for}"
                 if last_error:
                     detail += f"; last error: {last_error}"
                 return RestoreResult(ok=False, detail=detail, waited_seconds=waited)

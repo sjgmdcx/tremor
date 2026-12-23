@@ -1,4 +1,5 @@
 {{- $image := include "tremor.image" . }}
+{{- $metricsPort := include "tremor.metricsPort" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -69,6 +70,12 @@ spec:
             - name: TREMOR_OWNER
               value: {{ . | quote }}
             {{- end }}
+          {{- if $metricsPort }}
+          ports:
+            - name: metrics
+              containerPort: {{ $metricsPort }}
+              protocol: TCP
+          {{- end }}
           volumeMounts:
             - name: config
               mountPath: /etc/tremor
@@ -123,4 +130,33 @@ spec:
   selector:
     matchLabels:
       {{- include "tremor.runnerSelector" . | nindent 6 }}
+{{- end }}
+{{- if .Values.metrics.podMonitor.enabled }}
+{{- if not $metricsPort }}
+{{- fail "metrics.podMonitor.enabled needs telemetry.metrics in config.toolConfig, which makes the runner serve metrics" }}
+{{- end }}
+---
+# For the Prometheus Operator. It scrapes each replica: the standby reports that it is
+# not leading, and nothing about the cluster.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ include "tremor.runnerName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    app.kubernetes.io/component: runner
+    {{- with .Values.metrics.podMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "tremor.runnerSelector" . | nindent 6 }}
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      {{- with .Values.metrics.podMonitor.interval }}
+      interval: {{ . }}
+      {{- end }}
 {{- end }}

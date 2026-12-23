@@ -7,7 +7,7 @@ NODES_CLUSTER ?= tremor-nodes
 
 .PHONY: check psa-check kind-up demo-up chaos-mesh-up experiment experiment-chaos-mesh abort-demo e2e e2e-chaos-mesh kind-down \
 	kind-nodes-up nodes-demo-up e2e-nodes e2e-runtime kind-nodes-down e2e-control-plane \
-	helm-lint helm-image helm-up e2e-helm crds
+	helm-lint helm-image helm-up e2e-helm crds console console-check
 
 check:
 	uv run ruff check .
@@ -15,6 +15,19 @@ check:
 	uv run mypy
 	uv run tremor manifests --check
 	uv run pytest
+
+# The web pages `tremor console` serves, built into the Python package. Needs Node 22.
+# Install scripts stay off: nothing here needs one.
+console: console/app/node_modules
+	npm --prefix console/app run build
+
+console-check: console/app/node_modules
+	npm --prefix console/app run typecheck
+	npm --prefix console/app test
+
+console/app/node_modules: console/app/package-lock.json
+	npm --prefix console/app ci --ignore-scripts --no-audit --no-fund
+	touch $@
 
 kind-up:
 	kind create cluster --name $(CLUSTER) --image kindest/node:$(K8S_VERSION) \
@@ -134,6 +147,7 @@ helm-up: demo-up
 		kubectl --context kind-$(CLUSTER) apply -f -
 	kubectl --context kind-$(CLUSTER) label namespace $(HELM_NAMESPACE) --overwrite \
 		pod-security.kubernetes.io/enforce=restricted pod-security.kubernetes.io/enforce-version=latest
+	kubectl --context kind-$(CLUSTER) -n $(HELM_NAMESPACE) apply -f tests/integration/helm/reports-claim.yaml
 	helm upgrade --install tremor deploy/helm/tremor --kube-context kind-$(CLUSTER) \
 		--namespace $(HELM_NAMESPACE) -f tests/integration/helm/values-kind.yaml --wait --timeout 5m
 

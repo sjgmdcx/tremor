@@ -11,7 +11,7 @@ Installs Tremor's in-cluster runner into one namespace, with:
 
 Everything passes Pod Security `restricted`: non-root, no capabilities, no privilege escalation, `RuntimeDefault` seccomp and a read-only root filesystem. It needs Kubernetes 1.30 or later and is tested on kind with 1.35 and 1.37. It does not need SSH, host access or a privileged pod, so it suits Talos and other API-only clusters as well as EKS, GKE and AKS. It has not been installed on any of them yet. OpenShift's default `restricted-v2` constraint should refuse the fixed user ID, so there grant `nonroot-v2` to `tremor-runner` and `tremor-job` (from OpenShift's documentation, not yet tried).
 
-The optional console pod is not part of this chart yet.
+`console.enabled` adds a pod that serves stored runs, findings and PDF reports, read-only. It has no sign-in, so it has no Service either: reach it with `kubectl port-forward`. See [The console](../../../docs/console.md).
 
 ## Install from a fork
 
@@ -51,6 +51,7 @@ Run `TREMOR_CONFIG=config/tremor.yaml uv run tremor manifests` as well, so `depl
 | --- | --- | --- | --- |
 | `tremor-runner` | Release namespace | Read Experiments and approvals, patch their status, create Jobs, read pods (Job results), Leases, ledger ConfigMaps | Delete or create pods, read Secrets, touch any other namespace |
 | `tremor-job` | Release namespace | Read Experiments and approvals, Leases, ledger ConfigMaps | Change Experiments or approvals, read Secrets |
+| `tremor-console`, if enabled | Nowhere | Read the report volume or bucket. It gets no token | Anything in the cluster |
 | `tremor-job` | Cluster | Read the `kube-system` Namespace object, whose UID identifies the cluster in reports and `allowedContexts` | Read any other namespace, or anything inside `kube-system` |
 | `tremor-job` | Namespaces you list | What the fault type's ClusterRole allows | Anything in a namespace you did not list |
 
@@ -102,11 +103,12 @@ Every fault ClusterRole is rendered whether or not it is used, so a cluster owne
 
 | Values key | ClusterRole | Bound by | Allows |
 | --- | --- | --- | --- |
-| `faults.podDelete.namespaces` | `tremor-fault-pod-delete` | RoleBinding per namespace | get, list, delete pods |
-| `faults.podDeleteChaosMesh.namespaces` | `tremor-fault-pod-delete-chaos-mesh` | RoleBinding per namespace | get, list pods; get, create, delete PodChaos |
-| `faults.scaleDown.namespaces` | `tremor-fault-scale-down` | RoleBinding per namespace | get, list pods; get Deployments and StatefulSets; get, patch their scale; list HorizontalPodAutoscalers |
-| `faults.rolloutRestart.namespaces` | `tremor-fault-rollout-restart` | RoleBinding per namespace | get, list pods; get, patch Deployments and StatefulSets. The restart guard limits the patch to the restart annotation, so keep `guardRails.enabled` on |
-| `faults.network.namespaces` | `tremor-fault-network` | RoleBinding per namespace | get, list pods; get, create, delete NetworkChaos. Covers latency, loss, partition and bandwidth |
+| `faults.podDelete.namespaces` | `tremor-fault-pod-delete` | RoleBinding per namespace | get, list, delete pods; create events |
+| `faults.podDeleteChaosMesh.namespaces` | `tremor-fault-pod-delete-chaos-mesh` | RoleBinding per namespace | get, list pods; get, create, delete PodChaos; create events. Covers `container-kill` too, because RBAC cannot tell the two apart |
+| `faults.scaleDown.namespaces` | `tremor-fault-scale-down` | RoleBinding per namespace | get, list pods; get Deployments and StatefulSets; get, patch their scale; list HorizontalPodAutoscalers; create events |
+| `faults.rolloutRestart.namespaces` | `tremor-fault-rollout-restart` | RoleBinding per namespace | get, list pods; get, patch Deployments and StatefulSets; create events. The restart guard limits the patch to the restart annotation, so keep `guardRails.enabled` on |
+| `faults.network.namespaces` | `tremor-fault-network` | RoleBinding per namespace | get, list pods; get, create, delete NetworkChaos; create events. Covers latency, loss, partition and bandwidth |
+| `faults.podStress.namespaces` | `tremor-fault-pod-stress` | RoleBinding per namespace | get, list pods; get, create, delete StressChaos; create events |
 | `faults.nodeCordon.enabled` | `tremor-fault-node-cordon` | ClusterRoleBinding | get, list, patch nodes; get, list pods |
 | `faults.nodeDrain.enabled` | `tremor-fault-node-drain` | ClusterRoleBinding | node-cordon plus create pod evictions |
 | `faults.nodeStop.enabled` | `tremor-fault-node-stop` | ClusterRoleBinding | get, list nodes and pods. The stop itself uses cloud credentials |
@@ -115,7 +117,9 @@ Every fault ClusterRole is rendered whether or not it is used, so a cluster owne
 
 `kube-system`, `kube-public`, `kube-node-lease` and the release namespace are refused as fault namespaces. Control-plane faults cannot be enabled: they stop components through `docker exec` on a kind node, which no pod can do.
 
-`tremor recover` runs inside the runner, so some faults give the runner an undo right as well: `tremor-recover-chaos-mesh` (delete PodChaos, in the Chaos Mesh namespaces), `tremor-recover-network` (delete NetworkChaos, in the network fault namespaces), `tremor-recover-scale-down` (get and patch scale) and `tremor-recover-rollout-restart` (get and patch workloads), each in that fault's namespaces, and `tremor-recover-nodes` (get and patch nodes, to uncordon, when node-cordon or node-drain is on).
+`tremor recover` runs inside the runner, so some faults give the runner an undo right as well: `tremor-recover-chaos-mesh` (delete PodChaos, in the Chaos Mesh namespaces), `tremor-recover-network` (delete NetworkChaos, in the network fault namespaces), `tremor-recover-pod-stress` (delete StressChaos, in the pod stress namespaces), `tremor-recover-scale-down` (get and patch scale) and `tremor-recover-rollout-restart` (get and patch workloads), each in that fault's namespaces, and `tremor-recover-nodes` (get and patch nodes, to uncordon, when node-cordon or node-drain is on).
+
+Any node fault also gives the Job account `create` on events in the `default` namespace, through the Role `tremor-node-events`: that is where Events on nodes go. `telemetry.events: false` in the tool config removes every right to create events.
 
 Node faults also need `allowedContexts: [in-cluster]` in the tool config, or an entry with the cluster's UID (see [Naming a cluster by its UID](../../../README.md#naming-a-cluster-by-its-uid)). For `node-stop`, give the Job account workload identity through `serviceAccounts.job.annotations` (EKS IRSA or Pod Identity, GKE Workload Identity, AKS Workload Identity). Recovering a stopped VM runs in the runner, so it needs the same identity on `serviceAccounts.runner.annotations`. `host-stress` and `runtime-outage` need chaosd on the nodes, which Talos does not allow.
 
@@ -123,9 +127,13 @@ Node faults also need `allowedContexts: [in-cluster]` in the tool config, or an 
 
 A run Job's report goes with its pod unless `reports` in the tool config names a volume, a bucket or both. The chart passes that section through and does not create the PersistentVolumeClaim. See [Reports](../../../docs/runner.md#reports) for the claim, the bucket permissions and retention.
 
+## Metrics
+
+`telemetry.metrics` in the tool config makes the runner serve Prometheus metrics. `metrics.scrapeFrom` names the NetworkPolicy peers that may reach them, nobody by default, and `metrics.podMonitor.enabled` adds a PodMonitor for the Prometheus Operator. See [Telemetry](../../../docs/telemetry.md).
+
 ## Network policy
 
-Neither pod accepts any ingress. Both may reach DNS on port 53 and the Kubernetes API on ports 443 and 6443 (`networkPolicy.apiServer`). Run Jobs need more: the hosts their probes call, sinks, trackers, a reports bucket and chaosd. Add one rule per destination in `networkPolicy.job.extraEgress`. Nothing else is allowed by default, so a probe that times out after install usually means a missing rule.
+No pod accepts any ingress, except the runner's metrics port from the peers in `metrics.scrapeFrom`. The console may reach nothing, or DNS and port 443 if it reads a bucket. The runner and run Jobs may reach DNS on port 53 and the Kubernetes API on ports 443 and 6443 (`networkPolicy.apiServer`). Run Jobs need more: the hosts their probes call, sinks, trackers, a reports bucket, an OpenTelemetry collector and chaosd. Add one rule per destination in `networkPolicy.job.extraEgress`. Nothing else is allowed by default, so a probe that times out after install usually means a missing rule.
 
 Policies only work where the CNI enforces them. kind's default CNI, Calico, Cilium and the managed CNIs on EKS (with network policy enabled), GKE Dataplane V2 and AKS do.
 

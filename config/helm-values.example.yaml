@@ -27,6 +27,11 @@ image:
 credentials:
   existingSecret: ""
 
+# The optional web console: stored runs, findings and PDF reports, read-only. Needs
+# reports in config/tremor.yaml. Reach it with kubectl port-forward deploy/tremor-console 8765.
+console:
+  enabled: false
+
 # Grant faults only where you run experiments. Nothing is granted by default. Each
 # namespace also needs the label <API group>/chaos=allowed, or the API server refuses.
 faults:
@@ -40,6 +45,8 @@ faults:
     namespaces: []
   network:                        # needs Chaos Mesh, and runner.engine: chaos-mesh
     namespaces: []
+  podStress:                      # needs Chaos Mesh, and runner.engine: chaos-mesh
+    namespaces: []
   nodeCordon:
     enabled: false
   nodeDrain:
@@ -50,6 +57,15 @@ faults:
     enabled: false
   runtimeOutage:
     enabled: false
+
+# Who may scrape the runner's metrics, if telemetry.metrics is set in config/tremor.yaml.
+metrics:
+  scrapeFrom: []
+  # - namespaceSelector:
+  #     matchLabels:
+  #       kubernetes.io/metadata.name: monitoring
+  podMonitor:
+    enabled: false                # needs the Prometheus Operator
 
 networkPolicy:
   job:

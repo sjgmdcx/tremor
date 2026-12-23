@@ -12,8 +12,10 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import time
+import urllib.request
 from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
@@ -46,6 +48,7 @@ CONTEXT = os.environ.get("TREMOR_KIND_CONTEXT", "kind-tremor")
 NS = "tremor-system"
 RUNNER = f"system:serviceaccount:{NS}:tremor-runner"
 JOB = f"system:serviceaccount:{NS}:tremor-job"
+CONSOLE = f"system:serviceaccount:{NS}:tremor-console"
 
 
 def kubectl(*args: str, stdin: str | None = None, check: bool = True) -> str:
@@ -102,6 +105,9 @@ def test_crds_are_in_the_group_the_values_chose() -> None:
         (JOB, "get", "secrets", NS, False),
         (JOB, "create", "pods", "tremor-demo", False),
         (JOB, "patch", f"experiments.{api_group()}", NS, False),
+        (JOB, "create", "events", "tremor-demo", True),
+        (JOB, "create", "events", "default", False),
+        (RUNNER, "create", "events", "tremor-demo", False),
         # The runner schedules and reads; it never injects and reads no Secrets.
         (RUNNER, "create", "jobs.batch", NS, True),
         (RUNNER, "create", "jobs.batch", "tremor-demo", False),
@@ -112,6 +118,11 @@ def test_crds_are_in_the_group_the_values_chose() -> None:
         (RUNNER, "get", "secrets", NS, False),
         (RUNNER, "patch", "nodes", None, False),
         (RUNNER, "list", "pods", "default", False),
+        # The console reads its volume and nothing in the cluster.
+        (CONSOLE, "get", "configmaps", NS, False),
+        (CONSOLE, "get", "secrets", NS, False),
+        (CONSOLE, "list", "pods", NS, False),
+        (CONSOLE, "list", f"experiments.{api_group()}", NS, False),
     ],
 )
 def test_accounts_have_only_what_the_chart_grants(
@@ -149,7 +160,7 @@ def test_tremor_accounts_cannot_change_the_tool_config() -> None:
 
 DEMO = "tremor-demo"
 UNLABELLED = "tremor-unlabelled"
-CHAOS_KINDS = ("PodChaos", "NetworkChaos")
+CHAOS_KINDS = ("PodChaos", "NetworkChaos", "StressChaos")
 
 
 def _chaos_crd(kind: str) -> dict[str, Any]:
@@ -218,7 +229,7 @@ def widened() -> Iterator[str]:
                 },
                 {
                     "apiGroups": ["chaos-mesh.org"],
-                    "resources": ["podchaos", "networkchaos"],
+                    "resources": ["podchaos", "networkchaos", "stresschaos"],
                     "verbs": ["get", "create", "delete"],
                 },
             ],
@@ -310,6 +321,12 @@ def _pod_chaos(namespace: str, *selects: str) -> str:
 def _network_chaos(namespace: str, **target: Any) -> str:
     spec = {"action": "partition", "direction": "both", **_pods(namespace), **target}
     return _create_chaos("NetworkChaos", namespace, spec)
+
+
+def _stress_chaos(namespace: str, *selects: str) -> str:
+    stressors = {"cpu": {"workers": 1, "load": 50}}
+    spec = {"stressors": stressors, "containerNames": ["web"], **_pods(*selects)}
+    return _create_chaos("StressChaos", namespace, spec)
 
 
 def _create_chaos(kind: str, namespace: str, spec: dict[str, Any]) -> str:
@@ -450,6 +467,15 @@ def test_a_chaos_mesh_object_cannot_reach_another_namespace(
 ) -> None:
     for selects in ([UNLABELLED], [DEMO, UNLABELLED], []):
         assert "its own namespace only" in _pod_chaos(DEMO, *selects)
+
+
+def test_pod_stress_is_held_to_its_own_labelled_namespace(
+    widened: str, demo_labelled: None
+) -> None:
+    assert "created" in _stress_chaos(DEMO, DEMO)
+    assert "is not labelled" in _stress_chaos(UNLABELLED, UNLABELLED)
+    for selects in ([UNLABELLED], [DEMO, UNLABELLED], []):
+        assert "its own namespace only" in _stress_chaos(DEMO, *selects)
 
 
 def test_a_network_fault_cannot_reach_another_namespace_through_its_peer(
@@ -624,13 +650,8 @@ def _approval_status(name: str) -> dict[str, Any]:
 
 @pytest.fixture
 def reports_reader() -> dict[str, Any]:
-    """Create the reports volume claim. Returns a pod that can read the volume.
-
-    values-kind.yaml sets reports.volume, so every run Job needs the claim.
-    """
-    claim, reader = yaml.safe_load_all((HERE / "reports.yaml").read_text(encoding="utf-8"))
-    kubectl("-n", NS, "apply", "-f", "-", stdin=yaml.safe_dump(claim))
-    return dict(reader)
+    """A pod that can read the volume that `make helm-up` made the claim for."""
+    return dict(yaml.safe_load((HERE / "reports.yaml").read_text(encoding="utf-8")))
 
 
 def _read_stored_report(location: str, reader: dict[str, Any]) -> dict[str, Any]:
@@ -649,6 +670,47 @@ def _read_stored_report(location: str, reader: dict[str, Any]) -> dict[str, Any]
     )
     report: dict[str, Any] = json.loads(kubectl("-n", NS, "logs", "reports-reader"))
     return report
+
+
+@contextlib.contextmanager
+def _port_forward() -> Iterator[str]:
+    """The only way in to the console, as a user takes it. Yields its address."""
+    command = ["kubectl", "--context", CONTEXT, "-n", NS, "port-forward"]
+    with subprocess.Popen(  # noqa: S603
+        [*command, "deploy/tremor-console", ":8765"], stdout=subprocess.PIPE, text=True
+    ) as forward:
+        try:
+            assert forward.stdout is not None
+            line = forward.stdout.readline()  # Forwarding from 127.0.0.1:41234 -> 8765
+            assert "Forwarding from" in line, line
+            yield f"http://{line.split()[2]}"
+        finally:
+            forward.terminate()
+
+
+def _check_console(run: str, report: dict[str, Any]) -> None:
+    """The console pod serves the page, the run and its PDF, from the image's own files."""
+    kubectl("-n", NS, "rollout", "status", "deploy/tremor-console", "--timeout=120s")
+
+    def read(url: str) -> bytes:
+        with urllib.request.urlopen(url, timeout=30) as answer:  # noqa: S310
+            return bytes(answer.read())
+
+    with _port_forward() as base:
+        page = read(f"{base}/").decode()
+        assert "Tremor console" in page
+        (script,) = re.findall(r'src="\./(assets/[^"]+\.js)"', page)
+        assert len(read(f"{base}/{script}")) > 100_000
+
+        # The list is read again after a short while, so allow for one old answer.
+        deadline = time.monotonic() + 60
+        while run not in {r["id"] for r in json.loads(read(f"{base}/api/v1/runs"))["runs"]}:
+            assert time.monotonic() < deadline, f"{run} is not listed"
+            time.sleep(2)
+        detail = json.loads(read(f"{base}/api/v1/runs/{run}"))
+        assert detail["report"] == report
+        assert detail["summary"]["outcome"] == "held"
+        assert read(f"{base}/api/v1/runs/{run}/report.pdf").startswith(b"%PDF-")
 
 
 def _start(tmp_path: Path, duration: str | None = None, **spec: Any) -> str:
@@ -693,6 +755,37 @@ def _logs(job: str | None) -> str:
 FINISHED = {"Completed", "Failed", "Refused"}
 
 
+def _run_events(run_id: str) -> dict[str, dict[str, Any]]:
+    """The Events a run wrote in the demo namespace, by reason."""
+    out = kubectl("-n", DEMO, "get", "events", "--field-selector", "source=tremor", "-o", "json")
+    return {e["reason"]: e for e in json.loads(out)["items"] if run_id in e["message"]}
+
+
+def _runner_metrics() -> str:
+    """Every replica's metrics, through a port-forward, which no NetworkPolicy blocks."""
+    selector = "app.kubernetes.io/name=tremor,app.kubernetes.io/component=runner"
+    pods = kubectl("-n", NS, "get", "pods", "-l", selector, "-o", "name").split()
+    assert pods
+    text = ""
+    for pod in pods:
+        forward = subprocess.Popen(  # noqa: S603
+            ["kubectl", "--context", CONTEXT, "-n", NS, "port-forward", pod, ":metrics"],  # noqa: S607
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            assert forward.stdout is not None
+            line = forward.stdout.readline()  # Forwarding from 127.0.0.1:PORT -> 9464
+            port = line.split("127.0.0.1:")[1].split()[0]
+            url = f"http://127.0.0.1:{port}/metrics"
+            with urllib.request.urlopen(url, timeout=10) as resp:
+                text += resp.read().decode("utf-8")
+        finally:
+            forward.terminate()
+            forward.wait()
+    return text
+
+
 def test_a_run_in_an_unlabelled_namespace_changes_nothing(
     tmp_path: Path, reports_reader: dict[str, Any]
 ) -> None:
@@ -725,6 +818,19 @@ def test_a_basic_run_with_only_the_charts_permissions(
     (job_pod,) = pod["items"]
     assert job_pod["spec"]["serviceAccountName"] == "tremor-job"
 
+    # The deleted pod says who deleted it, and the leader counted the run.
+    events = _run_events(status["runId"])
+    assert set(events) == {"ChaosInjected", "ChaosRestored"}, detail
+    assert events["ChaosInjected"]["involvedObject"]["kind"] == "Pod"
+    assert events["ChaosInjected"]["involvedObject"]["uid"]
+    # Counted just after the status is written.
+    time.sleep(5)
+    metrics = _runner_metrics()
+    counted = r'tremor_verdicts_total\{experiment="demo-in-cluster",verdict="held"\} [1-9]'
+    assert re.search(counted, metrics), metrics
+    assert "tremor_orphaned_faults 0" in metrics
+    assert "tremor_ledger_readable 1" in metrics
+
     (stored,) = status["reports"]
     assert stored["delivered"] is True, stored
     kubectl("-n", NS, "delete", "job", str(job), "--cascade=foreground", "--wait")
@@ -732,6 +838,7 @@ def test_a_basic_run_with_only_the_charts_permissions(
     assert report["runId"] == status["runId"]
     assert report["verdict"] == "held"
     assert report["approvedBy"] == "ci"
+    _check_console(stored["location"].removeprefix("pvc/tremor-reports/"), report)
     # Read with the Job account's own permission.
     uid = kubectl("get", "namespace", "kube-system", "-o", "jsonpath={.metadata.uid}")
     assert report["clusterUid"] == uid
@@ -759,6 +866,12 @@ def test_workload_faults_run_with_only_the_charts_permissions(
     assert status.get("restoreOk") is True, detail
     demo = json.loads(kubectl("-n", DEMO, "get", "deployment", "demo", "-o", "json"))
     assert demo["spec"]["replicas"] == demo["status"]["readyReplicas"] == 3
+    # The workload says who changed it.
+    events = _run_events(status["runId"])
+    assert set(events) == {"ChaosInjected", "ChaosRestored"}, detail
+    involved = events["ChaosInjected"]["involvedObject"]
+    assert (involved["kind"], involved["name"]) == ("Deployment", "demo")
+    assert involved["uid"] == demo["metadata"]["uid"]
 
 
 def test_the_kill_switch_stops_a_run_and_holds_the_next(

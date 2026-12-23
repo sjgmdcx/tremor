@@ -148,7 +148,7 @@ class _HTTPServer6(ThreadingHTTPServer):
     address_family = socket.AF_INET6
 
 
-def _host_name(header: str) -> str:
+def host_name(header: str) -> str:
     """The name part of a Host header, without port or IPv6 brackets."""
     value = header.strip().lower()
     if value.startswith("["):
@@ -209,7 +209,7 @@ def make_http_server(mcp: MCPServer, settings: HTTPSettings) -> ThreadingHTTPSer
             if self.path.split("?", 1)[0] != ENDPOINT:
                 self._refuse(404, "not found")
                 return False
-            if _host_name(self.headers.get("Host", "")) not in hosts:
+            if host_name(self.headers.get("Host", "")) not in hosts:
                 self._refuse(403, "host not allowed")
                 return False
             origin = self.headers.get("Origin")

@@ -1,0 +1,179 @@
+{{- if .Values.console.enabled }}
+{{- $from := include "tremor.consoleReadsFrom" . }}
+{{- $console := .Values.console }}
+# Reads stored reports and serves them on the pod's own localhost, so the only way in is
+# kubectl port-forward. There is no Service: the console has no sign-in yet.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "tremor.consoleName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    app.kubernetes.io/component: console
+spec:
+  replicas: 1
+  # A ReadWriteOnce volume attaches to one node, so the old pod goes first.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "tremor.consoleSelector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "tremor.consoleSelector" . | nindent 8 }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- with $console.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include "tremor.toolConfig" . | sha256sum }}
+        {{- with $console.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "tremor.consoleName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: console
+          image: {{ include "tremor.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - console
+            - --port=8765
+            - --health-port=8766
+            {{- if eq $from "bucket" }}
+            - --bucket
+            {{- else }}
+            - --report-dir=/var/lib/tremor/reports
+            {{- end }}
+          env:
+            - name: TREMOR_CONFIG
+              value: /etc/tremor/config.yaml
+          {{- if and (eq $from "bucket") $console.credentials.existingSecret }}
+          envFrom:
+            - secretRef:
+                name: {{ $console.credentials.existingSecret }}
+          {{- end }}
+          ports:
+            - name: health
+              containerPort: 8766
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: health
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            # Until the first read of the store is done, which a large one makes slow.
+            timeoutSeconds: 10
+          volumeMounts:
+            - name: config
+              mountPath: /etc/tremor
+              readOnly: true
+            {{- if eq $from "volume" }}
+            - name: reports
+              mountPath: /var/lib/tremor/reports
+              readOnly: true
+            {{- end }}
+          resources:
+            {{- toYaml $console.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "tremor.configName" . }}
+        {{- if eq $from "volume" }}
+        - name: reports
+          persistentVolumeClaim:
+            claimName: {{ include "tremor.reportsClaim" . }}
+            readOnly: true
+        {{- end }}
+      {{- with $console.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $console.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $console.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+# No Role is bound to this account. It exists so the pod does not run as "default", and
+# for workload identity when the reports are in a bucket.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "tremor.consoleName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    app.kubernetes.io/component: console
+  {{- with .Values.serviceAccounts.console.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+automountServiceAccountToken: false
+{{- if .Values.networkPolicy.enabled }}
+{{- $extra := .Values.networkPolicy.console.extraEgress }}
+---
+# No ingress, and no way to the Kubernetes API. With a volume, no egress at all.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "tremor.consoleName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "tremor.consoleSelector" . | nindent 6 }}
+  policyTypes: ["Ingress", "Egress"]
+  ingress: []
+  {{- if or (eq $from "bucket") $extra }}
+  egress:
+    {{- if eq $from "bucket" }}
+    {{- if .Values.networkPolicy.dns.enabled }}
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    {{- end }}
+    # The bucket and, for workload identity, the cloud's token service.
+    - ports:
+        - port: 443
+          protocol: TCP
+    {{- end }}
+    {{- with $extra }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- else }}
+  egress: []
+  {{- end }}
+{{- end }}
+{{- end }}

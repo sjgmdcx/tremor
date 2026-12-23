@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import time
+import uuid
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -35,6 +36,7 @@ from tremor.approval import (
 )
 from tremor.changewindow import Refusal, refuse_now
 from tremor.cluster import ClusterIdentity, ClusterIdentityError, read_cluster_uid
+from tremor.console import server as console_server
 from tremor.drafting import CommandDrafter, DraftError
 from tremor.engines.base import Engine, EngineError
 from tremor.findings import (
@@ -71,6 +73,7 @@ from tremor.ledger import (
 )
 from tremor.lifecycle import LifecycleState, current_state, state_after_run
 from tremor.localtime import show
+from tremor.otlp import OtlpError, exporter_headers
 from tremor.platforms import (
     INCIDENT_IO_TOKEN_ENV,
     KOMODOR_API_KEY_ENV,
@@ -102,19 +105,22 @@ from tremor.runner import (
     run_experiment,
 )
 from tremor.schema import (
+    ContainerKillFault,
     ControlPlaneStopFault,
     Experiment,
     ExperimentLoadError,
-    NetworkFault,
+    InPodFault,
+    PodStressFault,
     RolloutRestartFault,
     ScaleDownFault,
     is_control_plane_fault,
-    is_network_fault,
+    is_in_pod_fault,
     is_node_fault,
     is_workload_fault,
     load_experiment,
 )
 from tremor.sink import SINK_SECRET_ENV, SinkError, build_event, deliver, validate_sink_url
+from tremor.telemetry import RunTelemetry
 from tremor.toolconfig import (
     CONFIG_ENV,
     AllowedCluster,
@@ -230,6 +236,14 @@ def build_kill_switch(context: str | None, namespace: str) -> ConfigMapSwitch:
     return ConfigMapSwitch(client.CoreV1Api(_api_client(context)), namespace)
 
 
+def build_event_apis(context: str | None) -> tuple[object, object]:
+    """The core and apps API clients that write Events on a run's targets."""
+    from kubernetes import client
+
+    api_client = _api_client(context)
+    return client.CoreV1Api(api_client), client.AppsV1Api(api_client)
+
+
 def build_undoers(context: str | None) -> dict[str, Undoer]:
     """How ``tremor recover`` carries out each kind of undo step.
 
@@ -339,8 +353,8 @@ def _node_preflight(
     return config, context
 
 
-def _network_preflight(exp: Experiment, engine: str) -> bool:
-    """Whether ``engine`` can run a network fault exactly as written. Prints why not."""
+def _in_pod_preflight(exp: Experiment, engine: str) -> bool:
+    """Whether ``engine`` can run a fault inside pods exactly as written. Prints why not."""
     from tremor.engines.chaos_mesh import ChaosMeshEngine, check_supported
 
     if engine != ChaosMeshEngine.name:
@@ -427,7 +441,7 @@ def _target_text(exp: Experiment) -> str:
             f"{exp.fault.type} on node(s) {', '.join(exp.nodes.names)}, watching pods matching "
             f"{br.label_selector!r} in namespace {br.namespace!r}"
         )
-    effect = f" ({exp.fault.summary()})" if isinstance(exp.fault, NetworkFault) else ""
+    effect = f" ({exp.fault.summary()})" if isinstance(exp.fault, InPodFault) else ""
     return (
         f"{exp.fault.type}{effect} on up to {br.max_pods} pod(s) "
         f"matching {br.label_selector!r} in namespace {br.namespace!r}"
@@ -914,6 +928,12 @@ def execute_run(
             lifecycle=lifecycle_before,
         )
     secret = os.environ.get(SINK_SECRET_ENV)
+    otlp = tool_config.telemetry.otlp
+    try:
+        otlp_headers = exporter_headers(otlp.endpoint) if otlp is not None else {}
+    except OtlpError as exc:
+        print(f"telemetry: {exc}; nothing was run", file=sys.stderr)
+        return EXIT_USAGE, None
     context: str | None = args.context
     node_config: ToolConfig | None = None
     control_plane = is_control_plane_fault(exp)
@@ -925,7 +945,7 @@ def execute_run(
         if preflight is None:
             return EXIT_USAGE, None
         node_config, context = preflight
-    elif is_network_fault(exp) and not _network_preflight(exp, args.engine):
+    elif is_in_pod_fault(exp) and not _in_pod_preflight(exp, args.engine):
         return EXIT_USAGE, None
     if is_workload_fault(exp) and args.engine != "kubernetes":
         print(
@@ -981,6 +1001,15 @@ def execute_run(
         json_path, _ = write_report(provisional, args.report_dir)
         report_out.append(json_path.parent)
 
+    run_id = uuid.uuid4().hex[:12]
+    telemetry = RunTelemetry(
+        tool_config,
+        exp,
+        run_id,
+        event_apis=lambda: build_event_apis(context),
+        headers=otlp_headers,
+        dry_run=args.dry_run,
+    )
     with handle_sigterm():
         result = run_experiment(
             exp,
@@ -996,6 +1025,9 @@ def execute_run(
             checkpoint=checkpoint if control_plane else None,
             ledger=ledger,
             kill_switch=kill_switch,
+            run_id=run_id,
+            observers=telemetry.observers,
+            on_result=telemetry.probe,
             sleep=_sleep,
             clock=_clock,
         )
@@ -1003,6 +1035,7 @@ def execute_run(
     json_path, md_path = write_report(
         result, args.report_dir, out_dir=report_out[0] if report_out else None
     )
+    telemetry.finish(result)
     code = EXIT_OK if _succeeded(result, args.expect) else EXIT_RUN_FAILED
     if result.restore is not None and result.restore.manual_actions:
         print("MANUAL RESTORE NEEDED: Tremor could not undo the fault. Run:", file=sys.stderr)
@@ -1019,6 +1052,8 @@ def execute_run(
         "status": result.status.value,
         "verdict": result.verdict.value,
         "restoreOk": None if result.restore is None else result.restore.ok,
+        "restoreSeconds": None if result.restore is None else result.restore.waited_seconds,
+        "abortCause": result.abort_cause,
         "lifecycleState": result.lifecycle_state.value,
         "runId": result.run_id,
         "ledgerState": None if result.ledger is None else result.ledger.state,
@@ -1041,6 +1076,8 @@ def execute_run(
         if not delivery.delivered:
             print(f"sink: not delivered after {delivery.attempts} attempt(s)", file=sys.stderr)
     _send_to_platforms(args, result, json_path)
+    for problem in telemetry.close():
+        print(problem, file=sys.stderr)
     if args.json:
         print(json.dumps(summary))
         return code, summary
@@ -1079,6 +1116,12 @@ def lifecycle_of(file: str, exp: Experiment, approvals_dir: str, report_dir: str
     )
 
 
+def _plan_key(fault: InPodFault) -> str:
+    if isinstance(fault, PodStressFault):
+        return "podStress"
+    return "containerKill" if isinstance(fault, ContainerKillFault) else "network"
+
+
 def build_plan(
     file: str, exp: Experiment, approvals_dir: str, report_dir: str = DEFAULT_REPORT_DIR
 ) -> dict[str, object]:
@@ -1104,12 +1147,12 @@ def build_plan(
         ),
         **(
             {
-                "network": {
+                _plan_key(exp.fault): {
                     "summary": exp.fault.summary(),
                     **exp.fault.model_dump(by_alias=True, exclude={"type"}, exclude_none=True),
                 }
             }
-            if isinstance(exp.fault, NetworkFault)
+            if isinstance(exp.fault, InPodFault)
             else {}
         ),
         "durationSeconds": exp.duration_seconds,
@@ -1765,6 +1808,7 @@ def _parser() -> argparse.ArgumentParser:
     resources_cli.add_parsers(sub)
     run_resource.add_parser(sub)
     runner_loop.add_parser(sub)
+    console_server.add_parser(sub, DEFAULT_REPORT_DIR)
 
     findings = sub.add_parser("findings", help="derive findings from past run reports")
     findings.add_argument("--report-dir", default=DEFAULT_REPORT_DIR, help="default: %(default)s")

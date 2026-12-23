@@ -16,6 +16,11 @@ config:
       volume:
         claim: tremor-reports
         retentionDays: 30
+    telemetry:
+      metrics: {}
+
+console:
+  enabled: true
 
 faults:
   podDelete:

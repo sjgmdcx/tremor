@@ -53,6 +53,10 @@ the experiment. It lives at ``$TREMOR_CONFIG`` or ``~/.config/tremor/config.yaml
     reports:                           # where run Jobs hand the full report; one or both
       volume: {claim: tremor-reports, retentionDays: 90}   # unset retention keeps all
       bucket: {name: acme-chaos, region: eu-west-1, prefix: tremor-reports}
+    telemetry:
+      metrics: {port: 9464}            # the runner's /metrics; off unless set
+      events: true                     # Kubernetes Events on targets; the default
+      otlp: {endpoint: http://otel-collector.monitoring:4318}   # off unless set
 
 Credentials never go in this file. Each sink, tracker and bucket reads its credential from
 an environment variable, which a pod fills from a Secret. Unknown keys are refused,
@@ -94,6 +98,7 @@ from tremor.apigroup import validate_api_group
 from tremor.changewindow import ChangeWindowSettings
 from tremor.cluster import ClusterIdentityError, read_cluster_uid
 from tremor.github_runs import GitHubRunConfig, ProjectConfig
+from tremor.otlp import OtlpError, validate_endpoint
 from tremor.platforms import validate_platform_url
 from tremor.project import validate_owner
 from tremor.schema import (
@@ -401,6 +406,39 @@ class ReportSettings(_Model):
     bucket: BucketReportSettings | None = None
 
 
+class MetricsSettings(_Model):
+    """The runner's Prometheus endpoint, ``/metrics``. Off unless this section is present."""
+
+    port: int = Field(default=9464, ge=1024, le=65535)
+
+
+def _otlp_endpoint(url: str) -> str:
+    try:
+        validate_endpoint(url)
+    except OtlpError as exc:
+        raise ValueError(str(exc)) from exc
+    return url
+
+
+class OtlpSettings(_Model):
+    """Where runs send OpenTelemetry spans and logs. Off unless this section is present."""
+
+    #: Base URL of an OTLP/HTTP receiver. Plain http is allowed, as collectors inside a
+    #: cluster rarely have TLS, but never together with a credential.
+    endpoint: Annotated[str, AfterValidator(_otlp_endpoint)]
+    #: Added to every span and log record, such as ``k8s.cluster.name``.
+    resource_attributes: dict[str, str] = Field(default_factory=dict)
+
+
+class TelemetrySettings(_Model):
+    """What Tremor tells the systems that watch the cluster. None of it can change a run."""
+
+    metrics: MetricsSettings | None = None
+    #: Kubernetes Events on the pods, workloads and nodes a run targets.
+    events: bool = True
+    otlp: OtlpSettings | None = None
+
+
 def _exact_name(name: str) -> str:
     if not name.strip() or any(c in name for c in "*?[]"):
         raise ValueError(f"allowedContexts entry {name!r} must be an exact context name")
@@ -466,6 +504,7 @@ class ToolConfig(_Model):
     ledger: LedgerSettings = Field(default_factory=LedgerSettings)
     runner: RunnerSettings = Field(default_factory=RunnerSettings)
     reports: ReportSettings = Field(default_factory=ReportSettings)
+    telemetry: TelemetrySettings = Field(default_factory=TelemetrySettings)
 
     @field_validator("owner")
     @classmethod
