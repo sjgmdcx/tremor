@@ -317,14 +317,20 @@ class _Session:
         """Run every probe once, at the same time. True if all of them passed.
 
         ``judge`` sees each result as it arrives. Once it returns True the round waits only
-        :data:`_ABORT_GRACE_SECONDS` more. However the round ends, the results it has are
-        recorded in the order of the experiment file.
+        :data:`_ABORT_GRACE_SECONDS` more. ``on_result`` hears of each result as it arrives.
+        However the round ends, those it has are recorded in the order of the experiment file.
         """
         expected = len(self.experiment.steady_state.probes)
         done: dict[int, ProbeResult] = {}
         stop = threading.Event()
         answers = self._start(phase, stop)
         give_up: float | None = None
+
+        def take(index: int, result: ProbeResult) -> None:
+            done[index] = result
+            if self.on_result is not None:
+                self.on_result(result)
+
         try:
             while len(done) < expected:
                 if phase == "during" and self.poll_stop is not None:
@@ -338,19 +344,15 @@ class _Session:
                     index, result = answers.get(timeout=wait)
                 except queue.Empty:
                     continue
-                done[index] = result
+                take(index, result)
                 if judge is not None and judge(index, result) and give_up is None:
                     give_up = time.monotonic() + _ABORT_GRACE_SECONDS
         finally:
             stop.set()
             with suppress(queue.Empty):
                 while True:
-                    index, result = answers.get_nowait()
-                    done[index] = result
-            for _, result in sorted(done.items(), key=lambda item: item[0]):
-                self.results.append(result)
-                if self.on_result is not None:
-                    self.on_result(result)
+                    take(*answers.get_nowait())
+            self.results += [done[index] for index in sorted(done)]
         return len(done) == expected and all(r.ok for r in done.values())
 
     def check_all(self, phase: str) -> bool:
