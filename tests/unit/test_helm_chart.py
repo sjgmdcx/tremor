@@ -383,6 +383,36 @@ def test_network_faults_and_their_recovery(tmp_path: Path) -> None:
     assert not rbac.can(RUNNER, "create", "networkchaos", group=group, namespace="shop")
 
 
+def test_the_api_server_peer_is_a_separate_opt_in(tmp_path: Path) -> None:
+    network = {"namespaces": ["shop"]}
+    hooks = ("validatingwebhookconfigurations", "mutatingwebhookconfigurations")
+    admission, discovery = "admissionregistration.k8s.io", "discovery.k8s.io"
+
+    off = Rbac(render(tmp_path, {"faults": {"network": network}}))
+    assert not off.can(JOB, "list", hooks[0], group=admission)
+    assert not off.can(JOB, "list", "endpointslices", group=discovery, namespace="default")
+
+    on = Rbac(render(tmp_path, {"faults": {"network": {**network, "apiServer": True}}}))
+    for hook in hooks:
+        assert on.can(JOB, "list", hook, group=admission)
+        assert not on.can(JOB, "patch", hook, group=admission)
+        assert not on.can(RUNNER, "list", hook, group=admission)
+    # Where the API server is, and nothing about any other Service there.
+    assert on.can(JOB, "list", "endpointslices", group=discovery, namespace="default")
+    assert on.can(JOB, "get", "services", namespace="default", name="kubernetes")
+    assert not on.can(JOB, "get", "services", namespace="default", name="other")
+    # Which pods answer for a webhook.
+    assert on.can(JOB, "get", "services", namespace="shop", name="hook")
+    assert not on.can(JOB, "get", "services", namespace="other", name="hook")
+
+
+def test_the_api_server_peer_needs_a_namespace(tmp_path: Path) -> None:
+    values = {**base_values(), "faults": {"network": {"apiServer": True}}}
+    result = render_raw(values, tmp_path)
+    assert result.returncode != 0
+    assert "faults.network.namespaces" in result.stderr
+
+
 def test_network_faults_refuse_protected_namespaces(tmp_path: Path) -> None:
     values = {**base_values(), "faults": {"network": {"namespaces": ["kube-system"]}}}
     result = render_raw(values, tmp_path)
