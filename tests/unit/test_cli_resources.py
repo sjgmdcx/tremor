@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import shutil
+import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -15,6 +18,10 @@ from tremor.resources import (
     spec_hash,
     to_manifest,
 )
+from tremor.signed_approval import authenticate
+from tremor.toolconfig import load_tool_config
+
+from .freezes import use_config
 
 
 @pytest.fixture
@@ -126,6 +133,119 @@ def test_approve_as_resource_refuses_a_legacy_file(
 ) -> None:
     assert cli.main(["approve", str(experiment_file), "--by", "alice", "--as-resource"]) == 2
     assert "tremor convert" in capsys.readouterr().err
+
+
+needs_ssh_keygen = pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
+
+
+def _key(tmp_path: Path, name: str) -> Path:
+    path = tmp_path / f"id_{name}"
+    command = ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(path)]
+    subprocess.run(command, check=True)  # noqa: S603
+    return path
+
+
+@pytest.fixture
+def people(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
+    """Alice and bob, each with a key the tool config lists, and four eyes on."""
+    keys = {name: _key(tmp_path, name) for name in ("alice", "bob", "mallory")}
+    approvers = [
+        {"name": n, "sshKeys": [keys[n].with_suffix(".pub").read_text().strip()]}
+        for n in ("alice", "bob")
+    ]
+    config = yaml.safe_dump({"approvals": {"approvers": approvers, "fourEyes": True}})
+    use_config(tmp_path, monkeypatch, config)
+    return keys
+
+
+def _approve(file: Path, by: str, *extra: str) -> int:
+    return cli.main(["approve", str(file), "--by", by, "--as-resource", *extra])
+
+
+@needs_ssh_keygen
+def test_two_people_sign_an_approval(
+    resource_file: Path,
+    tmp_path: Path,
+    people: dict[str, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert _approve(resource_file, "alice", "--sign-with", str(people["alice"])) == 0
+    out = capsys.readouterr()
+    assert "second approver" in out.err
+    approval = tmp_path / "approval.yaml"
+    approval.write_text(out.out, encoding="utf-8")
+    countersign = ("--countersign", str(approval), "--sign-with", str(people["bob"]))
+    assert _approve(resource_file, "bob", *countersign) == 0
+    parsed = ExperimentApproval.from_resource(yaml.safe_load(approval.read_text()))
+    proofs = authenticate(
+        parsed,
+        load_tool_config().approvals,
+        now=datetime.now(timezone.utc),
+        standing=False,
+    )
+    assert [p.approver for p in proofs] == ["alice", "bob"]
+
+
+@needs_ssh_keygen
+def test_signing_with_a_key_the_config_does_not_list_for_you_is_refused(
+    resource_file: Path, people: dict[str, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _approve(resource_file, "alice", "--sign-with", str(people["mallory"])) == 2
+    out = capsys.readouterr()
+    assert "none of alice's keys" in out.err
+    assert out.out == ""
+
+
+@needs_ssh_keygen
+def test_countersigning_checks_the_experiment_you_reviewed(
+    resource_file: Path,
+    tmp_path: Path,
+    people: dict[str, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert _approve(resource_file, "alice", "--sign-with", str(people["alice"])) == 0
+    approval = tmp_path / "approval.yaml"
+    approval.write_text(capsys.readouterr().out, encoding="utf-8")
+    before = approval.read_text()
+    other = yaml.safe_load(resource_file.read_text())
+    other["spec"]["duration"] = "45s"
+    resource_file.write_text(yaml.safe_dump(other), encoding="utf-8")
+    countersign = ("--countersign", str(approval), "--sign-with", str(people["bob"]))
+    assert _approve(resource_file, "bob", *countersign) == 2
+    assert "another version" in capsys.readouterr().err
+    assert approval.read_text() == before
+
+
+@needs_ssh_keygen
+def test_nobody_countersigns_their_own_approval(
+    resource_file: Path,
+    tmp_path: Path,
+    people: dict[str, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert _approve(resource_file, "alice", "--sign-with", str(people["alice"])) == 0
+    approval = tmp_path / "approval.yaml"
+    approval.write_text(capsys.readouterr().out, encoding="utf-8")
+    countersign = ("--countersign", str(approval), "--sign-with", str(people["alice"]))
+    assert _approve(resource_file, "Alice", *countersign) == 2
+    assert "already signed" in capsys.readouterr().err
+
+
+def test_an_unsigned_resource_says_the_runner_will_refuse_it(
+    resource_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _approve(resource_file, "alice") == 0
+    assert "--sign-with" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "extra", [("--sign-with", "key"), ("--countersign", "a.yaml", "--sign-with", "key")]
+)
+def test_signing_is_for_resources_only(
+    resource_file: Path, extra: tuple[str, ...], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["approve", str(resource_file), "--by", "alice", *extra]) == 2
+    assert "--as-resource" in capsys.readouterr().err
 
 
 def test_approve_as_resource_checks_the_approver_list(
