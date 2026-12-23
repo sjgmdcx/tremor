@@ -10,13 +10,14 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from tremor import signed_approval, sshsig
+from tremor import sshsig
 from tremor.resources import ExperimentApproval, approval_manifest, to_manifest
 from tremor.signed_approval import (
     ApprovalIncompleteError,
     ApprovalRefusedError,
     Proof,
     authenticate,
+    message,
 )
 from tremor.toolconfig import ApprovalSettings
 
@@ -73,12 +74,12 @@ def test_a_signature_by_someone_else_is_refused(manifest: dict[str, Any]) -> Non
 
 def test_an_approver_off_the_list_is_refused(manifest: dict[str, Any]) -> None:
     doc = signed_approval(manifest, "run-1", "mallory", at=NOW)
-    with pytest.raises(ApprovalRefusedError, match="not in approvals.approvers"):
+    with pytest.raises(ApprovalRefusedError, match=r"not in approvals.approvers"):
         _check(doc)
 
 
 def test_an_empty_list_lets_nobody_approve(approval: dict[str, Any]) -> None:
-    with pytest.raises(ApprovalRefusedError, match="not in approvals.approvers"):
+    with pytest.raises(ApprovalRefusedError, match=r"not in approvals.approvers"):
         _check(approval, ApprovalSettings())
 
 
@@ -231,8 +232,8 @@ def test_the_signed_text_is_fixed(manifest: dict[str, Any]) -> None:
         manifest, approval_name="run-1", approved_by="Zoë", approved_at=NOW, note='a "b" <c>'
     )
     parsed = ExperimentApproval.from_resource(doc)
-    message = signed_approval.message(parsed, approver="Zoë", method="ssh", signed_at=NOW)
-    assert message.decode() == (
+    text = message(parsed, approver="Zoë", method="ssh", signed_at=NOW)
+    assert text.decode() == (
         '{"approval":"run-1","approvedAt":"2026-12-23T12:00:00Z","approvedBy":"Zoë",'
         '"approver":"Zoë","experiment":"demo-survives-pod-loss","method":"ssh",'
         '"note":"a \\"b\\" <c>","signedAt":"2026-12-23T12:00:00Z",'

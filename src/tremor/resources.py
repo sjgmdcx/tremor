@@ -21,7 +21,8 @@ with ``metadata.description`` moved to ``spec.description`` because Kubernetes
 drops unknown metadata keys. Tremor still reads old files and ``tremor convert``
 rewrites them.
 
-An ``ExperimentApproval`` approves one exact spec, by hash, for one run. The hash
+An ``ExperimentApproval`` approves one exact spec, by hash, for one run. Who approved is
+proved by its signatures; see :mod:`tremor.signed_approval`. The hash
 covers the experiment's name and its spec as JSON with sorted keys, so it is the
 same whether it is worked out from a file or from the object the API server
 returns.
@@ -41,7 +42,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 from pydantic.alias_generators import to_camel
 
 from tremor.apigroup import API_GROUP_ENV
@@ -237,7 +238,22 @@ class _Model(BaseModel):
 
 
 DnsLabel = Annotated[str, StringConstraints(pattern=_DNS_LABEL.pattern)]
+#: Room for an RSA 8192 signature, which carries the public key as well.
+MAX_SIGNATURE_LENGTH = 8192
+MAX_SIGNATURES = 10
 NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=253)]
+
+
+#: How an approver was authenticated; see tremor.signed_approval.
+Method = Literal["ssh", "console"]
+
+
+class ApprovalSignature(_Model):
+    approver: NonBlank
+    method: Method = "ssh"
+    signed_at: AwareDatetime
+    #: An SSH signature, as ``ssh-keygen -Y sign`` writes it.
+    signature: Annotated[str, StringConstraints(min_length=1, max_length=MAX_SIGNATURE_LENGTH)]
 
 
 class ApprovalSpec(_Model):
@@ -248,6 +264,8 @@ class ApprovalSpec(_Model):
     approved_by: NonBlank
     approved_at: datetime | None = None
     note: str | None = Field(default=None, max_length=2000)
+    #: Proof of who approved. The runner refuses an approval without one.
+    signatures: list[ApprovalSignature] = Field(default_factory=list, max_length=MAX_SIGNATURES)
 
 
 class ApprovalMeta(BaseModel):
@@ -296,7 +314,7 @@ def approval_manifest(
         "approvedBy": approved_by.strip(),
     }
     if approved_at is not None:
-        body["approvedAt"] = approved_at.isoformat().replace("+00:00", "Z")
+        body["approvedAt"] = approved_at.isoformat(timespec="seconds").replace("+00:00", "Z")
     if note:
         body["note"] = note
     meta: dict[str, Any] = {"name": approval_name}

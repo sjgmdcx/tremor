@@ -15,10 +15,12 @@ from tremor.killswitch import HaltFlag
 from tremor.kube import IN_CLUSTER
 from tremor.lease import lease_name, try_acquire
 from tremor.resources import approval_manifest, to_manifest
+from tremor.sshsig import public_key_of
 
 from .fakes import FakeClock, FakeEngine, FakeProber
 from .freezes import frozen_today, use_config
 from .runner_fakes import FakeCluster
+from .signers import ALICE, APPROVALS, MALLORY, sign, signed_approval
 
 NS = "tremor-system"
 JOB = "tremor-demo-survives-pod-loss-0123456789"
@@ -33,7 +35,7 @@ def manifest(valid_yaml: str) -> dict[str, Any]:
 def cluster(manifest: dict[str, Any]) -> FakeCluster:
     c = FakeCluster()
     c.add_experiment(manifest)
-    approval = approval_manifest(manifest, approval_name="run-1", approved_by="alice", namespace=NS)
+    approval = signed_approval(manifest, "run-1", namespace=NS)
     approval["status"] = {"phase": "Starting", "job": JOB}
     c.add_approval(approval)
     return c

@@ -386,7 +386,7 @@ def summary(
         lines.append(f"tracker: jira {config.trackers.jira.project}")
     else:
         lines.append("tracker: none")
-    approvers = config.approvals.approvers
+    approvers = config.approvals.names()
     lines.append(f"approvers: {', '.join(approvers) if approvers else 'anyone'}")
     windows = config.change_windows
     if windows.allowed:

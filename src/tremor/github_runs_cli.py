@@ -172,7 +172,7 @@ def _start_on_label(args: argparse.Namespace, runs: GitHubRuns) -> int:
     raw = args.approvers if args.approvers is not None else os.environ.get(APPROVERS_ENV, "")
     approvers = [name.strip() for name in raw.split(",") if name.strip()]
     if not approvers and args.approvers is None:
-        approvers = list(_tool_config().approvals.approvers)
+        approvers = _tool_config().approvals.names()
     if not approvers:
         print(
             f"no approvers: set --approvers, {APPROVERS_ENV} or approvals.approvers in the "
