@@ -31,7 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from tremor.engines.base import NATIVE_ENGINE
 from tremor.resources import EXPERIMENT_KIND, api_version, label_prefix
 from tremor.schema import MAX_PODS_CEILING, DnsLabel, ObjectName, parse_experiment, probe_host
-from tremor.toolconfig import ToolConfigError, load_tool_config
+from tremor.toolconfig import ToolConfig, ToolConfigError, load_tool_config
 
 WorkloadType = Literal["web", "worker", "stateful"]
 WORKLOAD_TYPES: tuple[WorkloadType, ...] = ("web", "worker", "stateful")
@@ -106,7 +106,7 @@ class LeftOut(Exception):
     """The experiment could not run on this workload."""
 
 
-def _scalar(value: str) -> str:
+def scalar(value: str) -> str:
     """A string as YAML, quoted if it would otherwise read as something else."""
     text: str = yaml.safe_dump(value, width=float("inf"), allow_unicode=True)
     return text.removesuffix("\n").removesuffix("\n...")
@@ -120,7 +120,7 @@ def _service(t: Target) -> str:
     return f"{t.name} still answers" if t.url else f"the rest of {t.name} stays available"
 
 
-def _loses_a_pod(t: Target) -> Starter:
+def loses_a_pod(t: Target) -> Starter:
     if t.type == "stateful":
         about = (
             "One pod is deleted, as in a node drain or an eviction. Its replacement has to\n"
@@ -188,7 +188,7 @@ def _restarts(t: Target) -> Starter:
         ),
         description=f"Restart the rollout of {t.name}.",
         hypothesis=f"While every pod is replaced, {_service(t)}, and the rollout finishes in time.",
-        fault=(f"type: rollout-restart\nworkload:\n  kind: {t.kind}\n  name: {_scalar(t.name)}"),
+        fault=(f"type: rollout-restart\nworkload:\n  kind: {t.kind}\n  name: {scalar(t.name)}"),
         radius=f"maxPods: {t.replicas}  # a restart replaces every pod",
         at_least=t.replicas - down,
         chart_fault="rolloutRestart",
@@ -234,7 +234,7 @@ def _cut_off(t: Target) -> Starter:
 
 def _busy_cpu(t: Target) -> Starter:
     container = (
-        f"container: {_scalar(t.container)}"
+        f"container: {scalar(t.container)}"
         if t.container
         else "# container: NAME  # needed if the pods have more than one, sidecars included"
     )
@@ -253,7 +253,7 @@ def _busy_cpu(t: Target) -> Starter:
 
 
 Case = tuple[str, Callable[[Target], Starter]]
-_LOSES_A_POD: Case = ("loses-a-pod", _loses_a_pod)
+_LOSES_A_POD: Case = ("loses-a-pod", loses_a_pod)
 _LOSES_HALF: Case = ("loses-half-its-pods", _loses_half)
 _RESTARTS: Case = ("restarts", _restarts)
 _SLOW_POD: Case = ("has-a-slow-pod", _slow_pod)
@@ -302,12 +302,12 @@ def render(t: Target, case: str, s: Starter) -> str:
         http = f"""\
 - name: responds
   type: http
-  url: {_scalar(t.url)}
+  url: {scalar(t.url)}
   expectStatus: 200
   timeoutSeconds: 2
   toleratedFailures: 2  # a brief blip while endpoints update is not a refutation
 """
-    hosts = f"allowedHosts:\n  - {_scalar(probe_host(t.url))}\n" if t.url else ""
+    hosts = f"allowedHosts:\n  - {scalar(probe_host(t.url))}\n" if t.url else ""
     aborts = "".join(f"- probe: {name}\n  consecutiveFailures: 3\n" for name in probes)
     return (
         "".join(f"# {line}\n" for line in s.about.splitlines())
@@ -315,10 +315,10 @@ def render(t: Target, case: str, s: Starter) -> str:
 apiVersion: {api_version()}
 kind: {EXPERIMENT_KIND}
 metadata:
-  name: {_scalar(experiment_name(t, case))}
-  namespace: {_scalar(t.runner_namespace)}  # the runner's, not the target's
+  name: {scalar(experiment_name(t, case))}
+  namespace: {scalar(t.runner_namespace)}  # the runner's, not the target's
 spec:
-  description: {_scalar(s.description)}
+  description: {scalar(s.description)}
   hypothesis: >-
     {s.hypothesis}
   steadyState:
@@ -329,15 +329,15 @@ spec:
         check: available-replicas
         workload:
           kind: {t.kind}
-          name: {_scalar(t.name)}
+          name: {scalar(t.name)}
         comparator: ">="
         threshold: {s.at_least}  # of {t.replicas}
   fault:
 {_indent(s.fault, 4)}  blastRadius:
-    namespace: {_scalar(t.namespace)}
+    namespace: {scalar(t.namespace)}
     workloadRef:
       kind: {t.kind}
-      name: {_scalar(t.name)}
+      name: {scalar(t.name)}
 {_indent(s.radius, 4)}  abortConditions:
 {_indent(aborts, 4)}  duration: 1m
   restore:
@@ -370,7 +370,7 @@ def _needs(t: Target, starters: Sequence[Starter]) -> str:
     return text
 
 
-def _problems(exc: ValidationError) -> str:
+def plain_problems(exc: ValidationError) -> str:
     return "; ".join(
         ": ".join(
             [
@@ -380,6 +380,11 @@ def _problems(exc: ValidationError) -> str:
         )
         for error in exc.errors()
     )
+
+
+def default_engine(config: ToolConfig) -> str:
+    """The engine the in-cluster runner uses for a fault that both can inject."""
+    return config.runner.engine or config.engines.default or NATIVE_ENGINE
 
 
 def _target(args: argparse.Namespace) -> Target:
@@ -397,13 +402,34 @@ def _target(args: argparse.Namespace) -> Target:
             url=args.url,
             container=args.container,
             runner_namespace=args.runner_namespace,
-            engine=args.engine or config.runner.engine or config.engines.default or NATIVE_ENGINE,
+            engine=args.engine or default_engine(config),
         )
     except ValidationError as exc:
-        raise ValueError(_problems(exc)) from exc
+        raise ValueError(plain_problems(exc)) from exc
     if target.namespace in config.all_protected_namespaces():
         raise ValueError(f"namespace {target.namespace!r} is protected and cannot be targeted")
     return target
+
+
+def write_new(files: Mapping[Path, str]) -> bool:
+    """Write every file, or none if one is already there. False if they were not written."""
+    existing = [str(path) for path in files if path.exists()]
+    if existing:
+        print(
+            f"nothing was written: {', '.join(existing)} already there. Delete what you want "
+            "written again, or choose another --dir",
+            file=sys.stderr,
+        )
+        return False
+    for path, text in files.items():
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        except OSError as exc:
+            print(f"cannot write to {path.parent}: {exc}", file=sys.stderr)
+            return False
+        print(f"wrote {path}")
+    return True
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -426,21 +452,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         parse_experiment(text)  # a file that does not load is a bug here, not the user's
         files[folder / f"{case}.yaml"] = text
         starters.append(starter)
-    existing = [str(path) for path in files if path.exists()]
-    if existing:
-        print(
-            f"nothing was written: {', '.join(existing)} already there. Delete what you want "
-            "written again, or choose another --dir",
-            file=sys.stderr,
-        )
-        return EXIT_USAGE
-    try:
-        folder.mkdir(parents=True, exist_ok=True)
-        for path, text in files.items():
-            path.write_text(text, encoding="utf-8")
-            print(f"wrote {path}")
-    except OSError as exc:
-        print(f"cannot write to {folder}: {exc}", file=sys.stderr)
+    if not write_new(files):
         return EXIT_USAGE
     for line in left_out:
         print(line)
