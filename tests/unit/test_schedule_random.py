@@ -108,8 +108,8 @@ def test_bad_blocks_are_refused(block: dict[str, Any], expect: str) -> None:
         (_s(), "once a day at a random time from 10:00 to 16:00 on mon, tue, wed, thu, fri (UTC)"),
         (
             _s({"days": ["tue"], "oneDayIn": 4, "runsPerDay": 2}, timeZone="Europe/Dublin"),
-            "2 times a day at random times from 10:00 to 16:00 on tue, on average one such day "
-            "in 4 (Europe/Dublin)",
+            "2 times at random times from 10:00 to 16:00, on average one day in 4 of tue "
+            "(Europe/Dublin)",
         ),
     ],
 )

@@ -847,6 +847,8 @@ def run_experiment(
         error = str(exc)
     if injected and injection is None and isinstance(engine, ReportsPartial):
         injection = engine.injected_so_far()
+        if injection is not None:
+            watching.injected(injection)
 
     _cleanup_active = True
     try:

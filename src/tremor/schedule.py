@@ -162,12 +162,12 @@ def parse_cron(text: str) -> Cron:
 def random_times_text(
     days: Sequence[str], start: str, end: str, one_day_in: int = 1, runs_per_day: int = 1
 ) -> str:
-    often, at = ("once", "a random time") if runs_per_day == 1 else ("", "random times")
-    text = (
-        f"{often or f'{runs_per_day} times'} a day at {at} from {start} to {end} "
-        f"on {', '.join(days)}"
-    )
-    return text if one_day_in == 1 else f"{text}, on average one such day in {one_day_in}"
+    often = "once" if runs_per_day == 1 else f"{runs_per_day} times"
+    at = "a random time" if runs_per_day == 1 else "random times"
+    when = f"{at} from {start} to {end}"
+    if one_day_in == 1:
+        return f"{often} a day at {when} on {', '.join(days)}"
+    return f"{often} at {when}, on average one day in {one_day_in} of {', '.join(days)}"
 
 
 class RandomTimes(BaseModel):
