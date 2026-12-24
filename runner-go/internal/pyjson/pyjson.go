@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -316,4 +317,17 @@ func Time(value any) (time.Time, bool) {
 		}
 	}
 	return time.Time{}, false
+}
+
+var notNumbers = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|-?\bInfinity\b|\bNaN\b`)
+
+// DecodePython reads an object that json.dumps wrote. It may have NaN and Infinity in it,
+// which are not JSON and are read as null.
+func DecodePython(data []byte) (Object, error) {
+	return DecodeObject(notNumbers.ReplaceAllFunc(data, func(token []byte) []byte {
+		if token[0] == '"' {
+			return token
+		}
+		return []byte("null")
+	}))
 }

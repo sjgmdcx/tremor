@@ -31,3 +31,13 @@ func TestQuoteIsPythonsRepr(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodePythonReadsNaNAsNull(t *testing.T) {
+	got, err := DecodePython([]byte(`{"a": NaN, "b": -Infinity, "c": "say \"NaN\"", "d": [Infinity, 1]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"a":null,"b":null,"c":"say \"NaN\"","d":[null,1]}`; Canonical(got) != want {
+		t.Errorf("got %s, want %s", Canonical(got), want)
+	}
+}

@@ -427,7 +427,7 @@ func (p *pass) follow(ctx context.Context, approval, current object) (object, er
 		if err != nil {
 			return nil, fmt.Errorf("cannot read the result of Job %s: %w", name, err)
 		}
-		body, err := pyjson.DecodeObject([]byte(message))
+		body, err := pyjson.DecodePython([]byte(message))
 		if err == nil {
 			p.bodies[nameOf(approval)] = body
 		}
