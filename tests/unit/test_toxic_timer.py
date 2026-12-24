@@ -11,9 +11,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
 
 import pytest
-from tremor.toxic_timer import timer_job
 
 from tremor import cli, toxic_timer
+from tremor.toxic_timer import timer_job
 
 from .psa import restricted_violations
 
