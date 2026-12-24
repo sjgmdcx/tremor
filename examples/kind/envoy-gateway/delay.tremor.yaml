@@ -1,0 +1,36 @@
+apiVersion: tremor.sjgmdcx.github.io/v1alpha1
+kind: Experiment
+metadata:
+  name: shop-survives-slow-requests
+spec:
+  description: >-
+    Hold every request to the shop back for 500ms in the gateway. Needs Envoy Gateway.
+  hypothesis: >-
+    With 500ms added to every request the shop still answers within 3 seconds.
+  steadyState:
+    allowedHosts:
+      - 127.0.0.1
+    intervalSeconds: 2
+    probes:
+      - name: shop-responds
+        type: http
+        url: http://127.0.0.1:30082/
+        expectStatus: 200
+        timeoutSeconds: 3
+  fault:
+    type: http-delay
+    engine: envoy-gateway
+    delay: 500ms
+    percent: 100
+    route:
+      kind: HTTPRoute
+      name: shop
+  blastRadius:
+    namespace: tremor-edge
+    labelSelector: app=shop
+  abortConditions:
+    - probe: shop-responds
+      consecutiveFailures: 3
+  duration: 30s
+  restore:
+    timeoutSeconds: 60

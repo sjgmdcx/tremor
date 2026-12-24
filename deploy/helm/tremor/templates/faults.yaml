@@ -22,6 +22,7 @@ kind node, which no pod can do, so the chart has no way to enable them.
 {{- fail "faults.network.apiServer needs at least one namespace in faults.network.namespaces" }}
 {{- end }}
 {{- include "tremor.checkNamespaces" (list . "podStress" $f.podStress.namespaces) }}
+{{- include "tremor.checkNamespaces" (list . "envoyGateway" $f.envoyGateway.namespaces) }}
 {{- include "tremor.checkNamespaces" (list . "istio" $f.istio.namespaces) }}
 {{- if and $f.istio.patchExisting (not $f.istio.namespaces) }}
 {{- fail "faults.istio.patchExisting needs at least one namespace in faults.istio.namespaces" }}
@@ -185,6 +186,53 @@ metadata:
 rules:
   - apiGroups: ["chaos-mesh.org"]
     resources: ["stresschaos"]
+    verbs: ["delete"]
+---
+# http-delay and http-abort through Envoy Gateway: find the pods behind the route, check
+# that it has no policy yet, create a BackendTrafficPolicy, wait until it is accepted and
+# delete it. RBAC cannot see what a policy says, so the envoy-gateway guard limits it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-fault-envoy-gateway
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: envoy-gateway
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get"]
+  # To find the pods of a workload named in blastRadius.workloadRef.
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get"]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["httproutes", "grpcroutes"]
+    verbs: ["get"]
+  - apiGroups: ["gateway.envoyproxy.io"]
+    resources: ["backendtrafficpolicies"]
+    verbs: ["get", "list", "create", "delete"]
+  {{- if $events }}
+  # To say on the route what was done to it.
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create"]
+  {{- end }}
+---
+# Recovery by the runner (tremor recover): delete a policy that a dead Job left.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-recover-envoy-gateway
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: envoy-gateway
+rules:
+  - apiGroups: ["gateway.envoyproxy.io"]
+    resources: ["backendtrafficpolicies"]
     verbs: ["delete"]
 ---
 # node-cordon: mark nodes unschedulable and back. Pods are read cluster-wide to check
@@ -652,8 +700,8 @@ subjects:
     name: {{ $runner }}
     namespace: {{ $ns }}
 {{- end }}
-{{- /* The Job injects, and the runner may only undo. */ -}}
-{{- range $fault := list "scale-down" "rollout-restart" "istio" }}
+{{- /* Here the Job injects, and the runner may only undo. */ -}}
+{{- range $fault := list "scale-down" "rollout-restart" "envoy-gateway" "istio" }}
 {{- range $target := (index $f ($fault | camelcase | untitle)).namespaces }}
 {{- range $role, $account := dict "fault" $job "recover" $runner }}
 ---

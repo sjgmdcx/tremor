@@ -217,6 +217,7 @@ CHAOS_KINDS = ("PodChaos", "NetworkChaos", "StressChaos")
 #: installs none of the tools that own them.
 CRDS = {
     **{f"{kind.lower()}.chaos-mesh.org": kind for kind in CHAOS_KINDS},
+    "backendtrafficpolicies.gateway.envoyproxy.io": "BackendTrafficPolicy",
     "virtualservices.networking.istio.io": "VirtualService",
 }
 
@@ -288,6 +289,11 @@ def widened() -> Iterator[str]:
                 {
                     "apiGroups": ["chaos-mesh.org"],
                     "resources": ["podchaos", "networkchaos", "stresschaos"],
+                    "verbs": ["get", "create", "delete"],
+                },
+                {
+                    "apiGroups": ["gateway.envoyproxy.io"],
+                    "resources": ["backendtrafficpolicies"],
                     "verbs": ["get", "create", "delete"],
                 },
                 {
@@ -551,6 +557,70 @@ def test_a_network_fault_cannot_reach_another_namespace_through_its_peer(
         assert "its own namespace only" in _network_chaos(DEMO, target=_pods(*selects))
     by_name = {"mode": "all", "selector": {"pods": {UNLABELLED: [widened]}}}
     assert "its own namespace only" in _network_chaos(DEMO, target=by_name)
+
+
+FAULT_ONLY: dict[str, Any] = {
+    "targetRefs": [{"group": "gateway.networking.k8s.io", "kind": "HTTPRoute", "name": "shop"}],
+    "mergeType": "StrategicMerge",
+    "faultInjection": {"delay": {"fixedDelay": "500ms", "percentage": 100}},
+}
+
+
+def _traffic_policy(
+    namespace: str, spec: dict[str, Any], *, owner: str = "tremor", name: str = "tremor-guard-check"
+) -> str:
+    return yaml.safe_dump(
+        {
+            "apiVersion": "gateway.envoyproxy.io/v1alpha1",
+            "kind": "BackendTrafficPolicy",
+            "metadata": {
+                "name": name,
+                "namespace": namespace,
+                "labels": {"app.kubernetes.io/managed-by": owner},
+            },
+            "spec": spec,
+        }
+    )
+
+
+def test_an_envoy_gateway_policy_may_only_be_a_fault_on_one_route(
+    widened: str, demo_labelled: None
+) -> None:
+    def create(namespace: str, spec: dict[str, Any], **kw: Any) -> str:
+        body = _traffic_policy(namespace, spec, **kw)
+        return kubectl(
+            "create", "-f", "-", f"--as={JOB}", "--dry-run=server", stdin=body, check=False
+        )
+
+    (route,) = FAULT_ONLY["targetRefs"]
+    assert "created" in create(DEMO, FAULT_ONLY)
+    assert "is not labelled" in create(UNLABELLED, FAULT_ONLY)
+    assert "labelled as its own" in create(DEMO, FAULT_ONLY, owner="somebody")
+    assert "only inject a fault" in create(DEMO, {**FAULT_ONLY, "retry": {"numRetries": 9}})
+    two = [route, {**route, "name": "other"}]
+    for refs in (two, [{**route, "kind": "Gateway"}]):
+        assert "exactly one route" in create(DEMO, {**FAULT_ONLY, "targetRefs": refs})
+    unmerged = {k: v for k, v in FAULT_ONLY.items() if k != "mergeType"}
+    assert "must be merged" in create(DEMO, unmerged)
+
+
+def test_tremor_may_delete_its_own_envoy_gateway_policy_and_no_other(widened: str) -> None:
+    """Undoing a fault never needs the label, so this runs where there is none."""
+    everything = "---\n".join(
+        _traffic_policy(UNLABELLED, FAULT_ONLY, owner=owner, name=name)
+        for owner, name in (("tremor", "ours"), ("somebody", "theirs"))
+    )
+    kubectl("apply", "-f", "-", stdin=everything)
+
+    def delete(name: str, who: str) -> str:
+        what = f"backendtrafficpolicies.gateway.envoyproxy.io/{name}"
+        return kubectl(
+            "-n", UNLABELLED, "delete", what, f"--as={who}", "--dry-run=server", check=False
+        )
+
+    for who in (JOB, RUNNER):
+        assert "deleted" in delete("ours", who)
+        assert "labelled as its own" in delete("theirs", who)
 
 
 VS = "virtualservices.networking.istio.io"

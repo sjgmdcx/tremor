@@ -196,6 +196,62 @@ spec:
   policyName: {{ $prefix }}-chaos-mesh-guard
   validationActions: ["Deny"]
 ---
+# The right to create an Envoy Gateway policy would otherwise be the right to reroute,
+# throttle or rewrite a route's traffic. Tremor's may inject a fault into one route in its
+# own namespace and nothing else. Deleting is the undo, so it never needs the label, but
+# only Tremor's own policies may go.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $prefix }}-envoy-gateway-guard
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["gateway.envoyproxy.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["*"]
+  matchConditions:
+    - name: tremor-accounts-only
+      expression: {{ printf "request.userInfo.username in %s" (toJson (list $runner $job)) | quote }}
+  variables:
+    - name: undo
+      expression: "request.operation == 'DELETE'"
+    - name: labels
+      expression: "variables.undo ? oldObject.metadata.?labels.orValue({}) : object.metadata.?labels.orValue({})"
+    - name: spec
+      expression: "variables.undo ? dyn({}) : dyn(object.spec)"
+  validations:
+    - expression: "request.resource.resource == 'backendtrafficpolicies'"
+      message: "Tremor uses no Envoy Gateway resource but BackendTrafficPolicy"
+    - expression: "'app.kubernetes.io/managed-by' in variables.labels && variables.labels['app.kubernetes.io/managed-by'] == 'tremor'"
+      message: "Tremor may create and delete only policies labelled as its own"
+    - expression: {{ printf "variables.undo || !(request.namespace in %s)" (toJson $protected) | quote }}
+      message: "Tremor never injects faults in system namespaces or its own"
+    - expression: {{ printf "variables.undo || (%s)" $labelled | quote }}
+      messageExpression: {{ $needLabel | quote }}
+      message: "the namespace is not labelled for chaos"
+    - expression: "variables.undo || variables.spec.all(k, k in ['targetRefs', 'mergeType', 'faultInjection'])"
+      message: "an Envoy Gateway policy from Tremor may only inject a fault"
+    - expression: "variables.undo || ('targetRefs' in variables.spec && size(variables.spec['targetRefs']) == 1 && variables.spec['targetRefs'].all(r, r.kind in ['HTTPRoute', 'GRPCRoute']))"
+      message: "an Envoy Gateway policy from Tremor must target exactly one route"
+    # Unmerged, it would take the Gateway's own policy away from the route.
+    - expression: "variables.undo || ('mergeType' in variables.spec && 'faultInjection' in variables.spec)"
+      message: "an Envoy Gateway policy from Tremor must be merged with the Gateway's"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $prefix }}-envoy-gateway-guard
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $prefix }}-envoy-gateway-guard
+  validationActions: ["Deny"]
+---
 # Istio routes real traffic by these objects, so Tremor may create only one that sends one
 # Service's requests to that same Service, change only the faults in anyone else's, and
 # delete only its own. Taking a fault away is the undo and never needs the label.

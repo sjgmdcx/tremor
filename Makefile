@@ -2,12 +2,13 @@
 K8S_VERSION ?= v1.37.0
 CLUSTER     ?= tremor
 CHAOS_MESH_VERSION ?= 2.8.10
+ENVOY_GATEWAY_VERSION ?= v1.10.1
 ISTIO_VERSION ?= 1.32.2
 GATEWAY_API_VERSION ?= v1.6.1
 
 NODES_CLUSTER ?= tremor-nodes
 
-.PHONY: check psa-check kind-up demo-up chaos-mesh-up experiment experiment-chaos-mesh abort-demo e2e e2e-chaos-mesh istio-up e2e-istio kind-down \
+.PHONY: check psa-check kind-up demo-up chaos-mesh-up experiment experiment-chaos-mesh abort-demo e2e e2e-chaos-mesh envoy-gateway-up e2e-envoy-gateway istio-up e2e-istio kind-down \
 	kind-nodes-up nodes-demo-up e2e-nodes e2e-runtime kind-nodes-down e2e-control-plane \
 	helm-lint helm-image helm-up e2e-helm crds console console-check
 
@@ -51,6 +52,16 @@ chaos-mesh-up:
 		--set dashboard.create=false --set controllerManager.replicaCount=1 \
 		--wait --timeout 5m
 
+# Only needed for http-delay and http-abort on a route. Needs helm.
+envoy-gateway-up:
+	helm upgrade --install envoy-gateway oci://docker.io/envoyproxy/gateway-helm \
+		--kube-context kind-$(CLUSTER) --namespace envoy-gateway-system --create-namespace \
+		--version $(ENVOY_GATEWAY_VERSION) --wait --timeout 5m
+	kubectl --context kind-$(CLUSTER) apply -f examples/kind/envoy-gateway/app.yaml
+	kubectl --context kind-$(CLUSTER) -n tremor-edge rollout status deploy/shop --timeout=120s
+	kubectl --context kind-$(CLUSTER) -n tremor-edge wait gateway/edge \
+		--for=condition=Programmed --timeout=180s
+
 # Only needed for http-delay and http-abort on a service. Needs curl. The ambient profile
 # runs sidecars as well. Its waypoints need the Gateway API resource definitions.
 ISTIOCTL := .kind/istioctl-$(ISTIO_VERSION)
@@ -85,6 +96,9 @@ e2e: demo-up
 
 e2e-chaos-mesh: demo-up chaos-mesh-up
 	TREMOR_CHAOS_MESH=1 uv run pytest -m chaos_mesh -v
+
+e2e-envoy-gateway: envoy-gateway-up
+	TREMOR_ENVOY_GATEWAY=1 uv run pytest -m envoy_gateway -v
 
 e2e-istio: istio-up
 	TREMOR_ISTIO=1 uv run pytest -m istio -v
