@@ -428,6 +428,17 @@ def test_litmus_own_pods_can_only_find_pods_where_faults_are_allowed(tmp_path: P
     assert not rbac.can(LITMUS_SA, "list", "pods", namespace=None)
 
 
+def test_the_laptop_manifest_grants_litmus_what_the_chart_does(tmp_path: Path) -> None:
+    """The kind tests run Litmus with the manifest, so this carries their proof to the chart."""
+    values = {"faults": {"litmus": {"namespaces": ["tremor-demo"]}}}
+    chart = Rbac(render(tmp_path, values))
+    text = (ROOT / "examples" / "kind" / "litmus" / "account.yaml").read_text("utf-8")
+    laptop = Rbac(list(yaml.safe_load_all(text)))
+    for namespace in ("litmus", "tremor-demo", "default"):
+        granted = chart.rules_for(LITMUS_SA, namespace)
+        assert granted == laptop.rules_for(LITMUS_SA, namespace)
+
+
 def test_the_chart_follows_the_tool_config_to_litmus(tmp_path: Path) -> None:
     text = "litmus: {namespace: chaos, serviceAccount: ours}\n"
     faults = {"litmus": {"namespaces": ["shop"], "createServiceAccount": False}}

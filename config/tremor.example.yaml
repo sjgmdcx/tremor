@@ -139,14 +139,19 @@ telemetry:
 # comes next. Faults the default engine does not have go to Tremor's own, kubernetes.
 # List every engine and what it can do with: tremor engines
 engines: {}
-#   default: chaos-mesh
+#   default: chaos-mesh                 # or litmus
 #   prefer:
 #     pod-delete: kubernetes
 #     http-delay: envoy-gateway          # or istio
 #     http-abort: envoy-gateway
-#   allowed: [kubernetes, chaos-mesh, envoy-gateway, istio]   # unset means every engine
+#   allowed: [kubernetes, chaos-mesh, litmus, envoy-gateway, istio]   # unset means every engine
 #   load:                               # engines of your own; see docs/fork-guide.md
 #     acme: acme_chaos.engine:ENGINE
+
+# Where the litmus engine finds LitmusChaos, if not in the places below. See docs/litmus.md.
+# litmus:
+#   namespace: litmus             # its operator, its experiments and Tremor's ChaosEngines
+#   serviceAccount: tremor-litmus # what the pods Litmus starts run as
 
 # Where the in-cluster runner's Jobs hand the full report, which otherwise goes with
 # the Job's pod. Set either or both. The report is not redacted, so keep both private.
