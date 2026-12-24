@@ -1,9 +1,10 @@
 """The engines that ship with Tremor, and what each can do.
 
 ``kubernetes`` is Tremor's own: the Kubernetes API, with EC2, chaosd or docker for the
-faults that need them. ``chaos-mesh`` drives an installed Chaos Mesh, and ``envoy-gateway``
-an installed Envoy Gateway. ``istio`` adds HTTP faults to an Istio mesh's routing, and
-``toxiproxy`` TCP faults to a Toxiproxy the application connects through.
+faults that need them. ``chaos-mesh`` drives an installed Chaos Mesh, ``litmus`` an
+installed LitmusChaos, and ``envoy-gateway`` an installed Envoy Gateway. ``istio`` adds HTTP
+faults to an Istio mesh's routing, and ``toxiproxy`` TCP faults to a Toxiproxy the
+application connects through.
 
 Each fault lists its fields by hand. A field added to the schema is then refused until
 somebody has made an engine honour it, and says so here.
@@ -15,6 +16,7 @@ from tremor.engines.base import (
     CHAOS_MESH_ENGINE,
     ENVOY_GATEWAY_ENGINE,
     ISTIO_ENGINE,
+    LITMUS_ENGINE,
     NATIVE_ENGINE,
     TOXIPROXY_ENGINE,
     Engine,
@@ -93,6 +95,18 @@ def _chaos_mesh_check(experiment: Experiment) -> None:
     check_supported(experiment)
 
 
+def _litmus(request: EngineRequest) -> Engine:
+    from tremor.engines.litmus import LitmusEngine
+
+    return LitmusEngine.from_kubeconfig(request.context, settings=request.config.litmus)
+
+
+def _litmus_check(experiment: Experiment) -> None:
+    from tremor.engines.litmus_faults import check_supported
+
+    check_supported(experiment)
+
+
 def _istio(request: EngineRequest) -> Engine:
     from tremor.engines.istio import IstioEngine
 
@@ -148,6 +162,22 @@ KUBERNETES = EngineSpec(
     build=_native,
 )
 
+#: What works inside a pod and does not depend on which tool does it.
+_IN_POD = {
+    "container-kill": _support(*_PICKED, _BUDGETS, "fault.container", halt=False, undo="heals"),
+    "pod-stress": _support(
+        *_PICKED,
+        "fault.stressor",
+        "fault.workers",
+        "fault.load",
+        "fault.size",
+        "fault.container",
+    ),
+    "network-latency": _support(*_PICKED, *_PEER, "fault.latency", "fault.jitter"),
+    "network-loss": _support(*_PICKED, _BUDGETS, *_PEER, "fault.percent"),
+    "network-bandwidth": _support(*_PICKED, *_PEER, "fault.rate"),
+}
+
 CHAOS_MESH = EngineSpec(
     name=CHAOS_MESH_ENGINE,
     needs="Chaos Mesh installed in the cluster",
@@ -155,22 +185,23 @@ CHAOS_MESH = EngineSpec(
         "pod-delete": _support(
             *_PICKED, _BUDGETS, "fault.gracePeriodSeconds", halt=False, undo="heals"
         ),
-        "container-kill": _support(*_PICKED, _BUDGETS, "fault.container", halt=False, undo="heals"),
-        "pod-stress": _support(
-            *_PICKED,
-            "fault.stressor",
-            "fault.workers",
-            "fault.load",
-            "fault.size",
-            "fault.container",
-        ),
-        "network-latency": _support(*_PICKED, *_PEER, "fault.latency", "fault.jitter"),
-        "network-loss": _support(*_PICKED, _BUDGETS, *_PEER, "fault.percent"),
         "network-partition": _support(*_PICKED, _BUDGETS, *_PEER),
-        "network-bandwidth": _support(*_PICKED, *_PEER, "fault.rate"),
+        **_IN_POD,
     },
     build=_chaos_mesh,
     check=_chaos_mesh_check,
+)
+
+LITMUS = EngineSpec(
+    name=LITMUS_ENGINE,
+    needs="LitmusChaos in the cluster: its operator and Kubernetes experiments, no control plane",
+    faults=_IN_POD,
+    build=_litmus,
+    check=_litmus_check,
+    instead={
+        "network-partition": "Litmus can drop only what a pod sends, so the nearest is "
+        "network-loss with percent: 100",
+    },
 )
 
 _ROUTE = ("fault.route.kind", "fault.route.name")
@@ -220,4 +251,6 @@ TOXIPROXY = EngineSpec(
     check=_toxiproxy_check,
 )
 
-SPECS = {spec.name: spec for spec in (KUBERNETES, CHAOS_MESH, ENVOY_GATEWAY, ISTIO, TOXIPROXY)}
+SPECS = {
+    spec.name: spec for spec in (KUBERNETES, CHAOS_MESH, LITMUS, ENVOY_GATEWAY, ISTIO, TOXIPROXY)
+}

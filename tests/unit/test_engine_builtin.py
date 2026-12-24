@@ -13,6 +13,7 @@ from tremor.engines.control_plane import ControlPlaneEngine
 from tremor.engines.envoy_gateway import EnvoyGatewayEngine
 from tremor.engines.istio import IstioEngine
 from tremor.engines.kubernetes import KubernetesEngine
+from tremor.engines.litmus import LitmusEngine
 from tremor.engines.nodes import NodeEngine
 from tremor.engines.registry import EngineRequest
 from tremor.engines.workloads import WorkloadEngine
@@ -27,6 +28,7 @@ CLASSES: list[Any] = [
     ChaosMeshEngine,
     EnvoyGatewayEngine,
     IstioEngine,
+    LitmusEngine,
 ]
 NATIVE = {
     "pod-delete": KubernetesEngine,
@@ -107,3 +109,20 @@ def test_istio_runs_http_faults(
     assert "fault.route.name" not in support.fields
     assert isinstance(builtin.ISTIO.start(_request(valid_yaml, fault_type)), RecordsUndo)
     assert [cls for cls, _ in built] == [IstioEngine]
+
+
+@pytest.mark.parametrize("fault_type", sorted(builtin.LITMUS.faults))
+def test_litmus_runs_all_it_declares(
+    valid_yaml: str, built: list[tuple[type, dict[str, Any]]], fault_type: str
+) -> None:
+    request = _request(valid_yaml, fault_type)
+    assert isinstance(builtin.LITMUS.start(request), RecordsUndo)
+    assert built == [(LitmusEngine, {"context": "ctx", "settings": request.config.litmus})]
+
+
+def test_litmus_covers_what_only_chaos_mesh_had_but_a_partition() -> None:
+    """Whatever Chaos Mesh honours for these, Litmus has to honour as well."""
+    ours, theirs = builtin.LITMUS.faults, builtin.CHAOS_MESH.faults
+    assert set(theirs) - set(ours) == {"pod-delete", "network-partition"}
+    for fault_type, support in ours.items():
+        assert support == theirs[fault_type], fault_type

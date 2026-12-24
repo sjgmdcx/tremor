@@ -27,9 +27,10 @@ Tremor then checks the system is healthy, injects the fault, watches the probes,
 | `pod-delete` | Deletes pods in the blast radius | Tremor, or Chaos Mesh with `--engine chaos-mesh` | On kind |
 | `scale-down` | Lowers a Deployment's or StatefulSet's replica count, then puts it back | Tremor | Deployment on kind |
 | `rollout-restart` | Replaces every pod of a Deployment or StatefulSet at its own rollout pace | Tremor | On kind |
-| `network-latency`, `network-loss`, `network-partition`, `network-bandwidth` | Delays, drops, cuts or caps pods' traffic, or only their traffic with [the API server](docs/api-server-loss.md) | Chaos Mesh only | On kind |
-| `pod-stress` | Uses up CPU or memory inside one container of a pod | Chaos Mesh only | On kind |
-| `container-kill` | Kills one container and leaves the pod in place | Chaos Mesh only | On kind |
+| `network-latency`, `network-loss`, `network-bandwidth` | Delays, drops or caps pods' traffic, or only their traffic with [the API server](docs/api-server-loss.md) | Chaos Mesh or [LitmusChaos](docs/litmus.md) | On kind |
+| `network-partition` | Cuts pods' traffic, in both directions | Chaos Mesh only | On kind |
+| `pod-stress` | Uses up CPU or memory inside one container of a pod | Chaos Mesh or [LitmusChaos](docs/litmus.md) | On kind |
+| `container-kill` | Kills one container and leaves the pod in place | Chaos Mesh or [LitmusChaos](docs/litmus.md) | On kind |
 | `http-delay`, `http-abort` | Holds back, or answers with an error, a share of the HTTP requests to a route or a Service | [Envoy Gateway](#through-envoy-gateway) or [Istio](#through-istio) | On kind |
 | `tcp-latency`, `tcp-bandwidth`, `tcp-timeout`, `tcp-reset` | Slows, caps, hangs or resets a share of the TCP connections to something the application calls, such as Redis | [Toxiproxy](#tcp-faults) | On kind |
 | `node-cordon` | Marks nodes unschedulable | Tremor | On kind |
@@ -40,7 +41,7 @@ Tremor then checks the system is healthy, injects the fault, watches the probes,
 | `control-plane-stop` | Stops the scheduler or controller manager (kind only) | Tremor | On kind |
 | `external` | Nothing. Another tool injects, and Tremor [watches and judges](docs/runner.md#watch-only-runs) | Any other tool | On kind, with `kubectl` as the other tool |
 
-Network faults, pod stress and container kill need `--engine chaos-mesh`. See [Network faults](#network-faults) and [Pod stress and container kill](#pod-stress-and-container-kill). HTTP faults need an engine that carries the requests, and work where no privileged pod may run. See [HTTP faults](#http-faults). TCP faults need the application to connect through Toxiproxy. See [TCP faults](#tcp-faults). Node faults are refused until an operator allows the cluster, and control-plane faults also have to be switched on. See [Node faults](#node-faults) and [Control-plane faults](#control-plane-faults). For any other fault, an external tool can inject while Tremor watches and judges. See [Observe mode](#observe-mode).
+Network faults, pod stress and container kill need `--engine chaos-mesh` or `--engine litmus`. See [Network faults](#network-faults) and [Pod stress and container kill](#pod-stress-and-container-kill). HTTP faults need an engine that carries the requests, and work where no privileged pod may run. See [HTTP faults](#http-faults). TCP faults need the application to connect through Toxiproxy. See [TCP faults](#tcp-faults). Node faults are refused until an operator allows the cluster, and control-plane faults also have to be switched on. See [Node faults](#node-faults) and [Control-plane faults](#control-plane-faults). For any other fault, an external tool can inject while Tremor watches and judges. See [Observe mode](#observe-mode).
 
 ### Who it is for
 
@@ -50,7 +51,7 @@ A platform engineer or SRE on a small team that wants repeatable resilience chec
 
 Tremor does not try to out-feature Chaos Mesh, LitmusChaos, Gremlin or the cloud providers' fault injection services. Those tools are good at injecting faults. Tremor owns the part around the fault: the experiment definition, the safety limits, the steady-state checks, abort and restore, and the evidence.
 
-- **Bring your own fault injection tool.** The experiment file describes the fault, not the tool that injects it. Tremor injects through its own engines, Chaos Mesh or chaosd. For tools it does not drive, such as Gremlin, AWS Fault Injection Service or Azure Chaos Studio, observe mode applies the same probes and verdict while the tool injects, but Tremor then cannot enforce the blast radius or restore.
+- **Bring your own fault injection tool.** The experiment file describes the fault, not the tool that injects it. Tremor injects through its own engines, Chaos Mesh, LitmusChaos, Envoy Gateway, Istio or chaosd. For tools it does not drive, such as Gremlin, AWS Fault Injection Service or Azure Chaos Studio, observe mode applies the same probes and verdict while the tool injects, but Tremor then cannot enforce the blast radius or restore.
 - **Safe by construction.** System namespaces are refused, a label selector is mandatory, pod counts, node counts and durations are capped, and the run always tries to restore before it reports. If the run itself is killed, `tremor recover` undoes what it left behind. One [kill switch](#kill-switch) stops every run in a cluster, and in a cluster the API server itself refuses deletes outside namespaces labelled for chaos.
 - **A named person signs off.** An approval is bound to the exact bytes of the experiment, and `--approved` refuses to run anything else. In the cluster the approval must be [signed](docs/approvals.md) with the approver's SSH key or after signing in to the console, and can need two people. An AI agent can read, plan and request a run, but cannot approve one through Tremor's tools.
 - **Evidence as a first-class output.** Every run, including aborted and failed ones, leaves a report. Findings from those reports can become tracked work.
@@ -336,6 +337,7 @@ tremor recover --context kind-tremor
 | `container-kill`, Chaos Mesh | Deletes the `PodChaos` object. The kubelet restarts the container by itself |
 | `pod-stress`, Chaos Mesh | Deletes the `StressChaos` object, which stops the stress. Chaos Mesh also ends it by itself, as for network faults |
 | Network faults, Chaos Mesh | Deletes the `NetworkChaos` object, which removes the fault. Chaos Mesh also ends it by itself, about two and a half minutes after the run should have finished |
+| Network faults, `pod-stress`, `container-kill`, LitmusChaos | Deletes the `ChaosEngine` object, waits for Litmus's pods to stop, and fails if Litmus did not note every target as clean. Litmus also ends the fault by itself, about five minutes after the run should have finished |
 | TCP faults, Toxiproxy | Deletes the toxic from every Toxiproxy pod, then its timer Job. The timer clears the toxic by itself too, about two and a half minutes after the fault should have finished |
 | `node-cordon`, `node-drain` | Uncordons the node, but only if it still carries this run's `tremor/run-id` annotation. Evicted pods are not moved back |
 | `node-stop` (AWS) | Starts the instance if it is stopped. Needs AWS credentials where recover runs |
@@ -348,7 +350,7 @@ What it does not do yet:
 - **Nothing runs `tremor recover` for you.** The in-cluster runner calls it on start-up and every `recoverEverySeconds`. Outside the cluster, run it by hand or from CI after a run that did not finish.
 - **It does not wait for pods.** It undoes the changes and reports. It does not judge whether the blast radius recovered, because it has no experiment file.
 - **Clocks.** Staleness compares the heartbeat with the clock of the machine running recover. A clock more than `--stale-seconds` ahead could treat a live run as orphaned.
-- **Verification.** CI kills `tremor run` with SIGKILL mid-fault and then runs `tremor recover` for native pod delete, scale-down, rollout restart, Chaos Mesh pod kill, a Chaos Mesh network fault, Chaos Mesh pod stress, an HTTP delay through Envoy Gateway and through Istio (in routing Tremor made, and in routing that was already there), TCP latency through Toxiproxy, cordon, drain and the kind control-plane stop. A runtime outage is also killed this way, with chaosd stopped as well, to show the node restarts containerd alone, and TCP latency without running recover, to show the timer Job clears it alone. Host stress is killed this way too. VM start is tested against a fake only, like the fault itself. CI kills the process, not a runner pod, so recovery after a lost runner pod is not tested on a cluster.
+- **Verification.** CI kills `tremor run` with SIGKILL mid-fault and then runs `tremor recover` for native pod delete, scale-down, rollout restart, Chaos Mesh pod kill, a Chaos Mesh network fault, Chaos Mesh pod stress, a network fault and CPU stress through LitmusChaos, an HTTP delay through Envoy Gateway and through Istio (in routing Tremor made, and in routing that was already there), TCP latency through Toxiproxy, cordon, drain and the kind control-plane stop. A runtime outage is also killed this way, with chaosd stopped as well, to show the node restarts containerd alone, and TCP latency without running recover, to show the timer Job clears it alone. Host stress is killed this way too. VM start is tested against a fake only, like the fault itself. CI kills the process, not a runner pod, so recovery after a lost runner pod is not tested on a cluster.
 - **A lost cluster or a lost ledger.** If the cluster's API is gone, the ledger is gone with it. Deleting a ledger ConfigMap by hand removes the only record outside the run report.
 
 ## Run record
@@ -781,11 +783,13 @@ uv run tremor run examples/kind/network/latency.tremor.yaml --engine chaos-mesh 
 
 - **Peer pods are part of the fault.** With `labelSelector` the fault is applied on the peer pods as well, because a packet sent to a Service does not carry the pod's address when it leaves, and only the reply can be matched. The peers are checked before injection and listed in the report. They must be in the same namespace and must not overlap the target pods.
 - **A round trip can be slowed once or twice.** Between two sets of pods, a call through a Service is usually delayed on the reply only. A call straight to a pod's address, or through a CNI that resolves Services inside the pod, is delayed both ways.
-- **Pods created during the fault are not affected.** Chaos Mesh picks its pods once, at the start.
+- **Pods created during the fault are not affected.** The pods are picked once, at the start.
 - **Pods on the host network are refused**, because the fault would hit everything on their node.
-- **Pods that undo the fault are refused**: Chaos Mesh's, Tremor's own, and the konnectivity agents.
+- **Pods that undo the fault are refused**: Chaos Mesh's, Litmus's, Tremor's own, and the konnectivity agents.
 
-**Only Chaos Mesh can inject them.** The native engine has no way to do this through the Kubernetes API, so it refuses the file before anything happens rather than approximating it. In the cluster, set `engines.default: chaos-mesh` in the tool config. Chaos Mesh works inside each pod's own network namespace with `tc`, `ipset` and `iptables`, so the fault does not depend on the CNI. It does need Chaos Mesh's privileged daemon on the nodes, and the kernel modules for those tools (`sch_netem`, `sch_tbf`, `ip_set`, `xt_set`). If a module is missing, injection fails and the error carries Chaos Mesh's reason.
+**They need Chaos Mesh or LitmusChaos.** The native engine has no way to do this through the Kubernetes API, so it refuses the file before anything happens rather than approximating it. In the cluster, set `engines.default` to `chaos-mesh` or `litmus` in the tool config. LitmusChaos runs the same files as Chaos Mesh, except for partitions, and [its own page](docs/litmus.md) says how it injects and ends them.
+
+Chaos Mesh works inside each pod's own network namespace with `tc`, `ipset` and `iptables`, so the fault does not depend on the CNI. It does need Chaos Mesh's privileged daemon on the nodes, and the kernel modules for those tools (`sch_netem`, `sch_tbf`, `ip_set`, `xt_set`). If a module is missing, injection fails and the error carries Chaos Mesh's reason.
 
 **What ends the fault.** Restore deletes the `NetworkChaos` object and fails if Chaos Mesh does not confirm it is gone. Chaos Mesh keeps the object until it has cleaned up every pod. If Tremor is killed, `tremor recover` deletes it, and failing that Chaos Mesh ends the fault itself at a time set when it was created.
 
@@ -823,13 +827,13 @@ uv run tremor run examples/kind/pods/cpu-stress.tremor.yaml --engine chaos-mesh 
 - **CPU.** With a CPU limit, the container is throttled at it. Without one, the stress can also slow other pods on the node.
 - **Memory needs a limit.** Tremor refuses memory stress on a container with no memory limit, because the stress could use up the node's memory and hit other pods.
 - **Memory beyond the limit kills the container.** On cgroup v2 nodes with the kubelet's default settings, the kernel kills everything in the container, the stress included, and the kubelet restarts it. The stress does not come back, so this is one out-of-memory kill rather than lasting pressure.
-- **Percentages are refused** for `size`. Chaos Mesh would read them as a share of the node's memory, not of the container's limit.
+- **Percentages are refused** for `size`. Chaos Mesh and Litmus would read them as a share of the node's memory, not of the container's limit.
 
 **Container kill sends SIGKILL and leaves the pod.** The pod keeps its name, address and other containers, and the kubelet restarts the killed one. Restore waits for its restart count to go up as well as for the pods to be ready, because a pod can still read as ready just after the kill. A container with `restartPolicy: Never` is refused. Killing the same container again within about ten minutes makes the kubelet wait longer before each restart.
 
 **The container has to be certain.** If the pods have more than one container and the file does not name one, Tremor refuses to run and lists them. Chaos Mesh would take the first, which an injected sidecar may have become. Every pod that matches the selector must have the container. Init containers, including native sidecars, cannot be targeted.
 
-As with network faults, only Chaos Mesh can inject these, the native engine refuses them, and pods created during the fault are not affected.
+As with network faults, these need Chaos Mesh or [LitmusChaos](docs/litmus.md), the native engine refuses them, and pods created during the fault are not affected.
 
 **Tested.** CI runs CPU stress, memory stress, an out-of-memory kill and a container kill on kind with Kubernetes 1.35, 1.36 and 1.37. It reads CPU and memory use from the container's cgroup, and restart counts from the pods.
 
@@ -1333,6 +1337,7 @@ The report and the plan name the engine and the setting that chose it.
 | --- | --- | --- | --- |
 | Native | `--engine kubernetes` (default) | Deletes pods, scales and restarts workloads, and cordons and drains nodes, through the Kubernetes API. Uses the EC2 API for `node-stop`, chaosd for `host-stress` and `runtime-outage`, and docker for `control-plane-stop` | A kubeconfig, or a service account in a pod. AWS credentials, chaosd or docker for the faults that use them |
 | Chaos Mesh | `--engine chaos-mesh` | Creates a `PodChaos`, `StressChaos` or `NetworkChaos` object, waits for the controller to report it injected, and deletes it afterwards | [Chaos Mesh](https://chaos-mesh.org/) 2.8 already installed in the cluster |
+| LitmusChaos | `--engine litmus` | Creates a `ChaosEngine` for the [network faults](#network-faults) except partitions, `pod-stress` and `container-kill`, waits until Litmus notes every pod as hit, deletes it afterwards and checks that every pod is clean. See [Faults through LitmusChaos](docs/litmus.md) | The operator and Kubernetes experiments of [LitmusChaos](https://litmuschaos.io/). CI uses 3.31 |
 | Envoy Gateway | `--engine envoy-gateway` | Creates a `BackendTrafficPolicy` on a route for the [HTTP faults](#through-envoy-gateway), waits until it is accepted, and deletes it afterwards | [Envoy Gateway](https://gateway.envoyproxy.io/) already serving the route. CI uses 1.10 |
 | Istio | `--engine istio` | Creates a `VirtualService` for the [HTTP faults](#through-istio), or adds the fault to one that is there if the experiment allows it, and undoes it afterwards | [Istio](https://istio.io/) already carrying the calls to the Service. CI uses 1.32 |
 | Toxiproxy | `--engine toxiproxy` | Adds a toxic to a proxy for the [TCP faults](#tcp-faults) and deletes it afterwards. A Job deletes it if Tremor dies | [Toxiproxy](https://github.com/Shopify/toxiproxy) 2.13 or later that the application connects through, and a runner image for the Job |
@@ -1379,7 +1384,7 @@ engines:
 
 It is imported only when something names it, except by `tremor engines`, which imports them all. Its code runs with Tremor's rights, so install only what you trust. An engine can inject only the fault types in Tremor's schema. For runs in the cluster its code must also be in the runner image, which the image workflow does not do for you. See the [fork guide](docs/fork-guide.md#engines-of-your-own).
 
-An engine that ships with Tremor goes in `src/tremor/engines/builtin.py` and, if it injects `pod-delete`, in `ENGINES` in `tests/unit/test_engine_contract.py`. Every engine must meet that contract, with tests of its own where the suite does not fit, as for Envoy Gateway, Istio and Toxiproxy: snapshot, respecting the blast radius, dry runs that change nothing, a repeatable halt, and a restore that returns a result instead of raising. Engines that need an external service should add an opt-in end-to-end test like `tests/integration/test_chaos_mesh.py`.
+An engine that ships with Tremor goes in `src/tremor/engines/builtin.py` and, if it injects `pod-delete`, in `ENGINES` in `tests/unit/test_engine_contract.py`. Every engine must meet that contract, with tests of its own where the suite does not fit, as for LitmusChaos, Envoy Gateway, Istio and Toxiproxy: snapshot, respecting the blast radius, dry runs that change nothing, a repeatable halt, and a restore that returns a result instead of raising. Engines that need an external service should add an opt-in end-to-end test like `tests/integration/test_chaos_mesh.py`.
 
 ## Design
 
@@ -1394,6 +1399,7 @@ make check                      # ruff, ruff format, mypy (strict), pytest
 make go-check && make go-parity # the Go runner's tests, then the unit suite with both runners
 make kind-up && make e2e        # opt-in end-to-end tests against kind, including the abort path
 make e2e-chaos-mesh             # installs Chaos Mesh with helm, then runs the Chaos Mesh tests
+make e2e-litmus                 # installs LitmusChaos with helm, then runs the same faults through it
 make e2e-envoy-gateway          # installs Envoy Gateway with helm, then runs the HTTP fault tests
 make e2e-istio                  # installs Istio with istioctl, then runs the HTTP fault tests
 make e2e-toxiproxy              # the TCP fault tests; needs the runner image (make helm-image)
@@ -1402,7 +1408,7 @@ make e2e-control-plane                 # control-plane faults on the "tremor" cl
 make psa-check                         # the example runner pod is admitted under Pod Security restricted
 ```
 
-Unit tests use fake Kubernetes clients and need no cluster. CI runs unit tests on Python 3.10 to 3.13 and the end-to-end tests, for the native engine, Chaos Mesh, Envoy Gateway, Istio, node faults and control-plane faults, on kind with Kubernetes 1.35, 1.36 and 1.37. It also installs the Helm chart on kind with 1.35 and 1.37, and runs the Toxiproxy tests there.
+Unit tests use fake Kubernetes clients and need no cluster. CI runs unit tests on Python 3.10 to 3.13 and the end-to-end tests, for the native engine, Chaos Mesh, LitmusChaos, Envoy Gateway, Istio, node faults and control-plane faults, on kind with Kubernetes 1.35, 1.36 and 1.37. It also installs the Helm chart on kind with 1.35 and 1.37, and runs the Toxiproxy tests there.
 
 ### Live GitHub tests
 

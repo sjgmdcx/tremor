@@ -1,0 +1,28 @@
+# The ChaosExperiment behind network-bandwidth. Litmus's image has the experiment, but the
+# kubernetes-chaos Helm chart leaves this definition out (3.31). Keep the image at the version
+# of the rest of your install, in both places. On CRI-O, change the last two settings.
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosExperiment
+metadata:
+  name: pod-network-rate-limit
+  namespace: litmus
+spec:
+  definition:
+    scope: Namespaced
+    image: litmuschaos.docker.scarf.sh/litmuschaos/go-runner:3.31.0
+    imagePullPolicy: IfNotPresent
+    command: ["/bin/bash"]
+    args: ["-c", "./experiments -name pod-network-rate-limit"]
+    labels:
+      name: pod-network-rate-limit
+      app.kubernetes.io/part-of: litmus
+      app.kubernetes.io/component: experiment-job
+    env:
+      - name: LIB_IMAGE
+        value: litmuschaos.docker.scarf.sh/litmuschaos/go-runner:3.31.0
+      - name: NETWORK_INTERFACE
+        value: eth0
+      - name: CONTAINER_RUNTIME
+        value: containerd
+      - name: SOCKET_PATH
+        value: /run/containerd/containerd.sock

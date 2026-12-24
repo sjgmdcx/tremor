@@ -4,11 +4,13 @@ CLUSTER     ?= tremor
 CHAOS_MESH_VERSION ?= 2.8.10
 ENVOY_GATEWAY_VERSION ?= v1.10.1
 ISTIO_VERSION ?= 1.32.2
+LITMUS_VERSION ?= 3.31.0
+LITMUS_CORE_CHART_VERSION ?= 3.31.1
 GATEWAY_API_VERSION ?= v1.6.1
 
 NODES_CLUSTER ?= tremor-nodes
 
-.PHONY: check psa-check kind-up demo-up chaos-mesh-up experiment experiment-chaos-mesh abort-demo e2e e2e-chaos-mesh envoy-gateway-up e2e-envoy-gateway istio-up e2e-istio kind-down \
+.PHONY: check psa-check kind-up demo-up chaos-mesh-up experiment experiment-chaos-mesh abort-demo e2e e2e-chaos-mesh envoy-gateway-up e2e-envoy-gateway istio-up e2e-istio litmus-up e2e-litmus kind-down \
 	toxiproxy-up e2e-toxiproxy \
 	kind-nodes-up nodes-demo-up e2e-nodes e2e-runtime kind-nodes-down e2e-control-plane \
 	helm-lint helm-image helm-up e2e-helm crds console console-check go-check go-runner go-parity
@@ -95,6 +97,20 @@ istio-up: $(ISTIOCTL)
 	kubectl --context kind-$(CLUSTER) -n tremor-mesh rollout status deploy/checkout --timeout=180s
 	kubectl --context kind-$(CLUSTER) -n tremor-mesh rollout status deploy/storefront --timeout=180s
 
+# Only needed for --engine litmus. Needs helm. The pods Litmus starts run as an account that
+# can look up pods in tremor-demo and no further.
+litmus-up: demo-up
+	helm upgrade --install litmus litmus-core \
+		--repo https://litmuschaos.github.io/litmus-helm \
+		--kube-context kind-$(CLUSTER) --namespace litmus --create-namespace \
+		--version $(LITMUS_CORE_CHART_VERSION) \
+		--set policies.monitoring.disabled=true --wait --timeout 5m
+	helm upgrade --install litmus-experiments kubernetes-chaos \
+		--repo https://litmuschaos.github.io/litmus-helm \
+		--kube-context kind-$(CLUSTER) --namespace litmus \
+		--version $(LITMUS_VERSION) --wait --timeout 5m
+	kubectl --context kind-$(CLUSTER) apply -f examples/kind/litmus/
+
 # A shop behind Toxiproxy, only needed for the TCP faults.
 toxiproxy-up:
 	kubectl --context kind-$(CLUSTER) apply -f examples/kind/toxiproxy/app.yaml
@@ -121,6 +137,9 @@ e2e-envoy-gateway: envoy-gateway-up
 
 e2e-istio: istio-up
 	TREMOR_ISTIO=1 uv run pytest -m istio -v
+
+e2e-litmus: litmus-up
+	TREMOR_LITMUS=1 uv run pytest -m litmus -v
 
 # The Job that clears a TCP fault if Tremor dies runs the runner image: see helm-image.
 e2e-toxiproxy: toxiproxy-up
@@ -228,6 +247,8 @@ helm-image:
 # Installs into a namespace that enforces Pod Security "restricted", as a fork should.
 helm-up: demo-up toxiproxy-up .kind/approver .kind/verdict-token .kind/mcp-token .kind/mcp.crt
 	kubectl --context kind-$(CLUSTER) create namespace $(HELM_NAMESPACE) --dry-run=client -o yaml | \
+		kubectl --context kind-$(CLUSTER) apply -f -
+	kubectl --context kind-$(CLUSTER) create namespace litmus --dry-run=client -o yaml | \
 		kubectl --context kind-$(CLUSTER) apply -f -
 	kubectl --context kind-$(CLUSTER) label namespace $(HELM_NAMESPACE) --overwrite \
 		pod-security.kubernetes.io/enforce=restricted pod-security.kubernetes.io/enforce-version=latest

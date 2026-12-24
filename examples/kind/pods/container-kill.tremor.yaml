@@ -4,7 +4,8 @@ metadata:
   name: demo-survives-a-container-kill
 spec:
   description: >-
-    Kill the web container in one of the demo app's three pods. Needs Chaos Mesh.
+    Kill the web container in one of the demo app's three pods. Needs Chaos Mesh or
+    LitmusChaos.
   hypothesis: >-
     The other replicas keep answering while the kubelet restarts the container.
   steadyState:

@@ -142,8 +142,8 @@ def test_a_delay_slows_every_request_and_leaves_the_gateways_policy_on(tmp_path:
 
 def test_an_abort_answers_a_share_of_requests_with_an_error(tmp_path: Path) -> None:
     def measure() -> Any:
-        # One request a second would miss a 20% share for 15 seconds in one run out of 28.
-        lh.wait(lambda: any(get()[0] == 503 for _ in range(10)), 15, "the first error")
+        # Twenty tries a second: one in five fails, so one try each would miss 3 runs in 100.
+        lh.wait(lambda: any(get()[0] == 503 for _ in range(20)), 15, "the first error")
         return Counter(get()[0] for _ in range(200))
 
     code, report, seen = _run(EXAMPLES / "abort.tremor.yaml", tmp_path, measure=measure)

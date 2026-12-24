@@ -174,3 +174,17 @@ def test_api_group_is_read_and_checked(tmp_path: Path) -> None:
     bad = _write(tmp_path / "bad.yaml", "apiGroup: chaos.k8s.io\n")
     with pytest.raises(ToolConfigError, match="reserved"):
         load_tool_config(bad)
+
+
+def test_litmus_is_looked_for_in_its_usual_namespace(tmp_path: Path) -> None:
+    litmus = ToolConfig().litmus
+    assert (litmus.namespace, litmus.service_account) == ("litmus", "tremor-litmus")
+    path = _write(tmp_path / "a.yaml", "litmus: {namespace: chaos, serviceAccount: chaos-sa}\n")
+    litmus = load_tool_config(path).litmus
+    assert (litmus.namespace, litmus.service_account) == ("chaos", "chaos-sa")
+
+
+@pytest.mark.parametrize("name", ["Not A Name", "a.b", ""])
+def test_a_litmus_namespace_must_be_one(tmp_path: Path, name: str) -> None:
+    with pytest.raises(ToolConfigError):
+        load_tool_config(_write(tmp_path / "a.yaml", f"litmus: {{namespace: '{name}'}}\n"))

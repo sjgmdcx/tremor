@@ -148,3 +148,7 @@ def test_the_report_lists_the_effect_and_the_peers(valid_yaml: str) -> None:
     text = render_markdown(result)
     assert SUMMARY in text
     assert "Peer pods, also touched: `db-0`, `db-1`." in text
+
+
+def test_recover_knows_how_to_end_a_litmus_fault() -> None:
+    assert "delete-chaos-engine" in cli.build_undoers(None)

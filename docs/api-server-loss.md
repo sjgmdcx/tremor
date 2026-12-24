@@ -13,7 +13,7 @@ blastRadius:
   maxPods: 2
 ```
 
-It needs Chaos Mesh (`--engine chaos-mesh`). [An example](../examples/kind/network/api-server.tremor.yaml) runs on kind.
+It needs Chaos Mesh (`--engine chaos-mesh`), or [LitmusChaos](litmus.md) for anything but a partition. What follows was tried with Chaos Mesh only. [An example](../examples/kind/network/api-server.tremor.yaml) runs on kind.
 
 **Good questions for it.** Does the ingress controller keep routing on what it last knew? Does an operator that lost its leader lease come back cleanly, or crash-loop? Do two replicas both think they lead afterwards? What does a slow API server do, with `network-latency` at `2s`?
 
@@ -37,7 +37,7 @@ Calls the API server makes to the pods, such as admission webhooks, still arrive
 
 The fault lives in the target pods' own network. Tremor, the Chaos Mesh controller and its daemons keep their access to the API server, and restore uses only those. Before anything changes, and on a dry run, Tremor refuses:
 
-- pods labelled as Chaos Mesh, Tremor or a konnectivity agent, which carries the API server's calls to webhooks on GKE and AKS;
+- pods labelled as Chaos Mesh, LitmusChaos, Tremor or a konnectivity agent, which carries the API server's calls to webhooks on GKE and AKS;
 - pods that answer for an admission webhook with `failurePolicy: Fail` that covers Chaos Mesh's objects, Leases or ConfigMaps. A controller that loses the API server often exits. Its webhook would then block the writes that take the fault off. Policy engines such as Kyverno and Gatekeeper are the usual case;
 - pods on the host network, where the fault would hit the whole node;
 - any run where it cannot read the addresses or the webhooks.

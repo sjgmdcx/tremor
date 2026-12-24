@@ -211,6 +211,17 @@ faults:
     # Lets fault.patchExisting add a fault to a VirtualService that is already there. The
     # guard rails limit the change to the fault blocks. Pause GitOps for it during a run.
     patchExisting: false
+  # Network latency, loss and bandwidth, pod stress and container-kill through LitmusChaos.
+  # Needs engines.default: litmus in the tool config, or fault.engine in the experiment, and
+  # guardRails on. litmus.namespace in the tool config says where Litmus is; the chart binds
+  # the rights to make a ChaosEngine there.
+  litmus:
+    namespaces: []
+    # Also allow faults between those pods and the API server, as under network.
+    apiServer: false
+    # The account Litmus's pods run as (litmus.serviceAccount in the tool config), which may
+    # find pods only in the namespaces above. Set false to bring your own.
+    createServiceAccount: true
   # TCP latency, bandwidth, timeout and reset through a Toxiproxy that the application already
   # connects through. Run Jobs call its API in the pods of these namespaces, and may start a
   # Job here that clears the fault if the run dies. Keep guardRails on: RBAC cannot limit

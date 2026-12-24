@@ -73,6 +73,8 @@ faults:
     namespaces: []
   podStress:                      # needs Chaos Mesh, and engines.default: chaos-mesh
     namespaces: []
+  litmus:                         # the two above and container-kill, through LitmusChaos
+    namespaces: []                # needs engines.default: litmus. See docs/litmus.md
   envoyGateway:                   # needs Envoy Gateway, and engines.prefer (see the tool config)
     namespaces: []
   istio:                          # HTTP delay and abort, needs Istio

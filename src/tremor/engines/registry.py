@@ -120,6 +120,8 @@ class EngineSpec:
     #: How ``tremor recover`` carries out each undo step after a run died, given the
     #: kubeconfig context. The engine records step ``x`` as kind ``<engine name>/x``.
     undoers: Mapping[str, Callable[[str | None], Undoer]] = field(default_factory=dict)
+    #: For a fault type it lacks, what to use instead with this same engine.
+    instead: Mapping[str, str] = field(default_factory=dict)
     api_version: int = ENGINE_API
 
     def start(self, request: EngineRequest) -> Engine:
@@ -350,8 +352,11 @@ def _who_can(fault_type: str, config: ToolConfig) -> list[str]:
     ]
 
 
-def _lacks(name: str, fault_type: str, chosen_by: str, config: ToolConfig) -> str:
+def _lacks(spec: EngineSpec, fault_type: str, chosen_by: str, config: ToolConfig) -> str:
+    name = spec.name
     text = f"the {name} engine cannot run {fault_type} (engine from {chosen_by})"
+    if fault_type in spec.instead:
+        text += f": {spec.instead[fault_type]}"
     others = [other for other in _who_can(fault_type, config) if other != name]
     if others:
         text += (
@@ -404,7 +409,7 @@ def choose_engine(
         spec = load(name)
         support = spec.faults.get(fault_type)
         if support is None:
-            raise EngineChoiceError(_lacks(name, fault_type, chosen_by, config), named=named)
+            raise EngineChoiceError(_lacks(spec, fault_type, chosen_by, config), named=named)
         ignored = [f for f in asked_fields(experiment) if f not in support.fields]
         if ignored:
             raise EngineChoiceError(

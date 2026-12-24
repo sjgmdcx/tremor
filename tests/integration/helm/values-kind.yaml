@@ -31,6 +31,8 @@ faults:
     namespaces: [tremor-demo]
   istio:
     namespaces: [tremor-demo]
+  litmus:
+    namespaces: [tremor-demo]
   toxiproxy:
     namespaces: [tremor-tcp]
 

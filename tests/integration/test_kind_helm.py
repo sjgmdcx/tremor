@@ -31,7 +31,7 @@ import yaml
 from tremor import cli
 from tremor.engines.workloads import RESTART_ANNOTATION
 from tremor.killswitch import KILL_SWITCH_NAME
-from tremor.resources import APPROVAL_PLURAL, api_group, api_version, label_prefix
+from tremor.resources import APPROVAL_PLURAL, api_group, api_version, label_prefix, to_flat
 
 pytestmark = [
     pytest.mark.kind_helm,
@@ -44,6 +44,7 @@ HERE = Path(__file__).parent / "helm"
 KUBERNETES_PROBES = (
     Path(__file__).resolve().parents[2] / "examples" / "kind" / "demo-kubernetes-probes.tremor.yaml"
 )
+LATENCY = KUBERNETES_PROBES.with_name("network") / "latency.tremor.yaml"
 #: Made by `make helm-up`, which lists its public half in the installed tool config.
 APPROVER_KEY = Path(__file__).resolve().parents[2] / ".kind" / "approver"
 VERDICT_TOKEN = APPROVER_KEY.with_name("verdict-token")
@@ -233,6 +234,9 @@ CRDS = {
     **{f"{kind.lower()}.chaos-mesh.org": kind for kind in CHAOS_KINDS},
     "backendtrafficpolicies.gateway.envoyproxy.io": "BackendTrafficPolicy",
     "virtualservices.networking.istio.io": "VirtualService",
+    "chaosengines.litmuschaos.io": "ChaosEngine",
+    "chaosexperiments.litmuschaos.io": "ChaosExperiment",
+    "chaosresults.litmuschaos.io": "ChaosResult",
 }
 
 
@@ -313,6 +317,11 @@ def widened() -> Iterator[str]:
                 {
                     "apiGroups": ["networking.istio.io"],
                     "resources": ["virtualservices"],
+                    "verbs": ["get", "create", "update", "patch", "delete"],
+                },
+                {
+                    "apiGroups": ["litmuschaos.io"],
+                    "resources": ["*"],
                     "verbs": ["get", "create", "update", "patch", "delete"],
                 },
             ],
@@ -777,6 +786,148 @@ def test_tremor_may_delete_its_own_virtual_service_and_no_other(
             assert "deleted" in delete("ours", who)
     finally:
         kubectl("-n", UNLABELLED, "delete", VS, "ours")
+
+
+LITMUS_NS = "litmus"
+
+
+def _litmus_body(spec: dict[str, Any], **metadata: Any) -> str:
+    owner = {"app.kubernetes.io/managed-by": "tremor"}
+    meta = {"name": "tremor-guard-check", "namespace": LITMUS_NS, "labels": owner, **metadata}
+    body = {"apiVersion": "litmuschaos.io/v1alpha1", "kind": "ChaosEngine", "metadata": meta}
+    return json.dumps({**body, "spec": spec})
+
+
+def _litmus_spec() -> dict[str, Any]:
+    """What the engine asks for, taken from the engine itself."""
+    from tremor.engines.litmus_faults import destinations, litmus_fault
+    from tremor.schema import experiment_from_document
+
+    experiment = experiment_from_document(to_flat(yaml.safe_load(LATENCY.read_text("utf-8"))))
+    fault = litmus_fault(experiment, container="web", seconds=900)
+    env = {**fault.env, "DESTINATION_IPS": destinations(["10.0.0.0/8", "192.0.2.1:6443"])}
+    settings = [{"name": name, "value": value} for name, value in env.items()]
+    return {
+        "engineState": "active",
+        "chaosServiceAccount": "tremor-litmus",
+        "terminationGracePeriodSeconds": 30,
+        "jobCleanUpPolicy": "delete",
+        "defaultHealthCheck": False,
+        "selectors": {"pods": [{"namespace": DEMO, "names": "demo-1,demo-2"}]},
+        "experiments": [{"name": fault.experiment, "spec": {"components": {"env": settings}}}],
+    }
+
+
+def _create_litmus(spec: dict[str, Any], *, who: str = JOB, **metadata: Any) -> str:
+    args = ["create", "-f", "-", f"--as={who}", "--dry-run=server"]
+    return kubectl(*args, stdin=_litmus_body(spec, **metadata), check=False)
+
+
+def test_a_chaos_engine_may_only_be_a_known_fault_on_named_pods(
+    widened: str, demo_labelled: None
+) -> None:
+    ours = _litmus_spec()
+    out = _create_litmus(ours)
+    assert "created" in out, out
+    assert "only undoes" in _create_litmus(ours, who=RUNNER)
+    assert "labelled as its own" in _create_litmus(ours, labels={"team": "shop"})
+    assert "the tool config names" in _create_litmus(ours, namespace=DEMO)
+
+    (experiment,) = ours["experiments"]
+    components = experiment["spec"]["components"]
+
+    def setting(name: str, value: Any, key: str = "value") -> dict[str, Any]:
+        env = [e for e in components["env"] if e["name"] != name] + [{"name": name, key: value}]
+        return {"experiments": [{**experiment, "spec": {"components": {"env": env}}}]}
+
+    pods = ours["selectors"]["pods"]
+    workload = {"namespace": DEMO, "kind": "deployment", "names": "demo"}
+    secret = {"secretKeyRef": {"name": "s", "key": "k"}}
+    for change, message in (
+        ({"selectors": {"pods": [{"namespace": UNLABELLED, "names": "x"}]}}, "must name its pods"),
+        ({"selectors": {"pods": [{"namespace": DEMO, "names": ""}]}}, "must name its pods"),
+        ({"selectors": {"pods": [*pods, *pods]}}, "must name its pods"),
+        ({"selectors": {"workloads": [workload]}}, "must name its pods"),
+        ({"selectors": None}, "must name its pods"),
+        ({"appinfo": {"appns": UNLABELLED}}, "may only name an experiment"),
+        ({"components": {"runner": {"image": "evil"}}}, "may only name an experiment"),
+        ({"chaosServiceAccount": "default"}, "must use the service account"),
+        ({"terminationGracePeriodSeconds": None}, "time to revert"),
+        ({"experiments": [experiment, experiment]}, "one experiment it knows"),
+        ({"experiments": [{**experiment, "name": "node-drain"}]}, "one experiment it knows"),
+        (
+            {
+                "experiments": [
+                    {
+                        **experiment,
+                        "spec": {"components": {**components, "experimentImage": "evil"}},
+                    }
+                ]
+            },
+            "one experiment it knows",
+        ),
+        (setting("LIB_IMAGE", "evil"), "unknown or does not look like one"),
+        (setting("NETWORK_LATENCY", "1; reboot"), "unknown or does not look like one"),
+        (setting("NETWORK_LATENCY", "1\nreboot"), "unknown or does not look like one"),
+        (setting("DESTINATION_IPS", "$(reboot)"), "unknown or does not look like one"),
+        (setting("DESTINATION_HOSTS", "example.com"), "unknown or does not look like one"),
+        (setting("NODE_LABEL", "a=b"), "unknown or does not look like one"),
+        (setting("TARGET_CONTAINER", secret, "valueFrom"), "unknown or does not look like one"),
+    ):
+        spec = {k: v for k, v in {**ours, **change}.items() if v is not None}
+        out = _create_litmus(spec)
+        assert message in out, (change, out)
+
+
+def test_a_chaos_engine_needs_the_label_of_the_namespace_it_hits(widened: str) -> None:
+    kubectl("label", "namespace", DEMO, f"{label_prefix()}/chaos-", "--overwrite")
+    try:
+        # The policy sees the namespace through a watch, a moment later.
+        def refused() -> str:
+            out = _create_litmus(_litmus_spec())
+            assert f"is not labelled {chaos_label()}" in out, out
+            return out
+
+        _retry(refused)
+    finally:
+        kubectl("label", "namespace", DEMO, chaos_label(), "--overwrite")
+
+    def allowed() -> str:
+        out = _create_litmus(_litmus_spec())
+        assert "created" in out, out
+        return out
+
+    _retry(allowed)
+
+
+def test_tremor_may_delete_its_own_chaos_engine_and_change_none(widened: str) -> None:
+    ours, theirs = "tremor-guard-ours", "team"
+    kubectl("create", "-f", "-", stdin=_litmus_body(_litmus_spec(), name=ours))
+    kubectl("create", "-f", "-", stdin=_litmus_body(_litmus_spec(), name=theirs, labels={}))
+    result = {"apiVersion": "litmuschaos.io/v1alpha1", "kind": "ChaosResult", "spec": {}}
+    for name in (ours, theirs):
+        meta = {"name": f"{name}-pod-cpu-hog", "namespace": LITMUS_NS}
+        kubectl("create", "-f", "-", stdin=json.dumps({**result, "metadata": meta}))
+
+    def as_tremor(who: str, *args: str) -> str:
+        return kubectl("-n", LITMUS_NS, *args, f"--as={who}", "--dry-run=server", check=False)
+
+    engines, results = "chaosengines.litmuschaos.io", "chaosresults.litmuschaos.io"
+    try:
+        for who in (JOB, RUNNER):
+            assert "deleted" in as_tremor(who, "delete", engines, ours)
+            assert "deleted" in as_tremor(who, "delete", results, f"{ours}-pod-cpu-hog")
+            assert "labelled as its own" in as_tremor(who, "delete", engines, theirs)
+            assert "labelled as its own" in as_tremor(
+                who, "delete", results, f"{theirs}-pod-cpu-hog"
+            )
+            patch = ["--type=merge", "-p", '{"spec":{"engineState":"stop"}}']
+            out = as_tremor(who, "patch", engines, ours, *patch)
+            assert "only creates and deletes" in out, out
+    finally:
+        kubectl("-n", LITMUS_NS, "delete", engines, ours, theirs)
+        names = [f"{name}-pod-cpu-hog" for name in (ours, theirs)]
+        kubectl("-n", LITMUS_NS, "delete", results, *names)
 
 
 @pytest.fixture
