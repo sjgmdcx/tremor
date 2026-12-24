@@ -110,7 +110,7 @@ def test_nothing_changes_if_the_undo_cannot_be_recorded(valid_yaml: str) -> None
 
 
 def test_a_dry_run_asks_the_api_server_and_changes_nothing(valid_yaml: str) -> None:
-    for existing, call in (([], "create"), ([virtual_service()], "patch")):
+    for existing, call in (([], "create"), ([virtual_service()], "replace")):
         mesh = Mesh(existing=existing)
         before = copy.deepcopy(mesh.objects.objects)
         injection = mesh.engine.inject(_exp(valid_yaml, patchExisting=True), dry_run=True)
@@ -346,7 +346,7 @@ def test_two_for_the_same_host_are_not_guessed_between(valid_yaml: str) -> None:
 
 def test_a_change_made_while_checking_stops_the_patch(valid_yaml: str) -> None:
     mesh = Mesh(existing=[virtual_service()])
-    mesh.objects.before_patch = lambda: mesh.objects.add(mesh.vs())
+    mesh.objects.before_replace = lambda: mesh.objects.add(mesh.vs())
     with pytest.raises(EngineError, match="changed while"):
         mesh.engine.inject(_exp(valid_yaml, patchExisting=True))
     assert "fault" not in json.dumps(mesh.vs())
@@ -511,6 +511,6 @@ def test_undo_leaves_alone_what_is_no_longer_ours(valid_yaml: str) -> None:
 
 def test_undo_reads_again_when_the_object_moves_under_it(valid_yaml: str) -> None:
     mesh, action = _patched(valid_yaml)
-    mesh.objects.before_patch = lambda: mesh.objects.add(mesh.vs())
+    mesh.objects.before_replace = lambda: mesh.objects.add(mesh.vs())
     assert patched_undoer(mesh.objects)(action)[0] == "undone"
     assert "fault" not in json.dumps(mesh.vs())

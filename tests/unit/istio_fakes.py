@@ -91,8 +91,8 @@ class IstioObjects:
     calls: list[str] = field(default_factory=list)
     #: Raised by the next call of that name.
     fail: dict[str, Exception] = field(default_factory=dict)
-    #: Runs just before a patch lands, to stand in for somebody else's change.
-    before_patch: Any = None
+    #: Runs just before a replace lands, to stand in for somebody else's change.
+    before_replace: Any = None
     installed: bool = True
     _version: int = 0
 
@@ -159,35 +159,23 @@ class IstioObjects:
         del self.objects[namespace, name]
         return {}
 
-    def patch_namespaced_custom_object(
+    def replace_namespaced_custom_object(
         self,
         group: str,
         version: str,
         namespace: str,
         plural: str,
         name: str,
-        body: Any,
+        body: dict[str, Any],
         *,
         dry_run: str | None = None,
         **_: Any,
     ) -> Any:
-        # The Python client sends a dict as a JSON Patch too, which the API server refuses.
-        assert isinstance(body, list)
-        self._start("patch", dry_run)
-        if self.before_patch is not None:
-            change, self.before_patch = self.before_patch, None
+        self._start("replace", dry_run)
+        if self.before_replace is not None:
+            change, self.before_replace = self.before_replace, None
             change()
-        changed = copy.deepcopy(self._get(namespace, name))
-        for op in body:
-            *parents, last = op["path"].strip("/").split("/")
-            at: Any = changed
-            for part in parents:
-                at = at[int(part)] if isinstance(at, list) else at[part]
-            if op["path"] == "/metadata/resourceVersion":
-                if op["value"] != changed["metadata"]["resourceVersion"]:
-                    raise ApiError(409, "conflict")
-            elif op["op"] == "remove":
-                del at[last]
-            else:
-                at[last] = op["value"]
-        return changed if dry_run else copy.deepcopy(self.add(changed))
+        current = self._get(namespace, name)["metadata"]
+        if body["metadata"]["resourceVersion"] != current["resourceVersion"]:
+            raise ApiError(409, "conflict")
+        return body if dry_run else copy.deepcopy(self.add(body))

@@ -204,25 +204,23 @@ class _VirtualServices:
             ) from exc
         return True
 
-    def patch(
-        self, found: dict[str, Any], operations: list[dict[str, Any]], *, dry_run: bool = False
+    def write_routes(
+        self, found: dict[str, Any], routes: list[dict[str, Any]], *, dry_run: bool = False
     ) -> bool:
-        """Change the object as it was read. False if it has changed since."""
+        """Give the object other HTTP routes. False if it has changed since it was read.
+
+        The whole object goes back with the version it was read at. The Python client's
+        releases do not agree on which kind of patch a custom object gets.
+        """
         meta = found["metadata"]
-        # Not a test operation: a wrong version is then a plain 409 Conflict.
-        unchanged = {
-            "op": "replace",
-            "path": "/metadata/resourceVersion",
-            "value": meta["resourceVersion"],
-        }
         try:
-            self._api.patch_namespaced_custom_object(
+            self._api.replace_namespaced_custom_object(
                 GROUP,
                 VERSION,
                 meta["namespace"],
                 PLURAL,
                 meta["name"],
-                [unchanged, *operations],
+                {**found, "spec": {**found["spec"], "http": routes}},
                 _request_timeout=self._timeout,
                 **({"dry_run": "All"} if dry_run else {}),
             )
@@ -237,8 +235,8 @@ def _http(vs: dict[str, Any]) -> list[dict[str, Any]]:
     return list((vs.get("spec") or {}).get("http") or [])
 
 
-def _remove_faults(indexes: list[int]) -> list[dict[str, Any]]:
-    return [{"op": "remove", "path": f"/spec/http/{i}/fault"} for i in indexes]
+def _without_fault(route: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in route.items() if key != "fault"}
 
 
 class IstioEngine:
@@ -514,6 +512,7 @@ class IstioEngine:
         routes = _http(vs)
         # Istio refuses a fault beside a redirect or a direct response.
         hit = [i for i, route in enumerate(routes) if route.get("route")]
+        remove = [{"op": "remove", "path": f"/spec/http/{i}/fault"} for i in hit]
         if not dry_run:
             self._record(
                 UndoAction(
@@ -521,7 +520,7 @@ class IstioEngine:
                     label=f"take the fault out of VirtualService {namespace}/{name}",
                     manual=(
                         f"kubectl -n {namespace} patch {PLURAL}.{GROUP} {name} --type=json "
-                        f"-p '{json.dumps(_remove_faults(hit))}'"
+                        f"-p '{json.dumps(remove)}'"
                     ),
                     params={
                         "namespace": namespace,
@@ -532,8 +531,8 @@ class IstioEngine:
                     },
                 )
             )
-        add = [{"op": "add", "path": f"/spec/http/{i}/fault", "value": block} for i in hit]
-        if not self._objects.patch(vs, add, dry_run=dry_run):
+        faulted = [{**r, "fault": block} if i in hit else r for i, r in enumerate(routes)]
+        if not self._objects.write_routes(vs, faulted, dry_run=dry_run):
             raise EngineError(
                 f"{_name(vs)} changed while it was being checked; nothing was done to it"
             )
@@ -658,15 +657,11 @@ def patched_undoer(
             routes = _http(found)
             if routes == before:
                 return "already-undone", f"{what} has the routes it had before the fault"
-            ours = [i for i, route in enumerate(routes) if route.get("fault") == block]
-            if not ours:
+            if not any(route.get("fault") == block for route in routes):
                 return "left-alone", f"{what} has changed since and no longer has the fault"
-            if not objects.patch(found, _remove_faults(ours)):
+            left = [_without_fault(r) if r.get("fault") == block else r for r in routes]
+            if not objects.write_routes(found, left):
                 continue
-            left = [
-                {k: v for k, v in route.items() if k != "fault"} if i in ours else route
-                for i, route in enumerate(routes)
-            ]
             if left == before:
                 return "undone", f"put the routes of {what} back as they were"
             return (
