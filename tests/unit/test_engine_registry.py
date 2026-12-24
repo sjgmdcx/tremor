@@ -291,6 +291,28 @@ def test_no_engine_is_picked_for_you_if_the_native_one_cannot(valid_yaml: str) -
     assert not exc.value.named
 
 
+def test_litmus_is_offered_where_chaos_mesh_is_not_wanted(valid_yaml: str) -> None:
+    config = _config(allowed=["kubernetes", "litmus"])
+    with pytest.raises(EngineChoiceError, match="--engine litmus") as exc:
+        _choose(_exp(valid_yaml, LATENCY), config)
+    assert "chaos-mesh" not in str(exc.value)
+    assert _choose(_exp(valid_yaml, LATENCY), config, flag="litmus").name == "litmus"
+
+
+def test_a_litmus_default_leaves_pod_delete_to_the_native_engine(valid_yaml: str) -> None:
+    assert _choose(_exp(valid_yaml), _config(default="litmus")).name == "kubernetes"
+
+
+def test_a_partition_through_litmus_is_refused_with_the_nearest_thing(valid_yaml: str) -> None:
+    with pytest.raises(EngineChoiceError, match=r"network-loss with percent: 100"):
+        _choose(_exp(valid_yaml, {"type": "network-partition"}), flag="litmus")
+
+
+def test_litmus_takes_selectors_chaos_mesh_cannot(valid_yaml: str) -> None:
+    exp = _exp(valid_yaml, LATENCY, labelSelector="app in (a,b)")
+    assert _choose(exp, flag="litmus").name == "litmus"
+
+
 def test_a_field_the_engine_would_ignore_is_refused(valid_yaml: str) -> None:
     config = _config(load={"acme": PLUGIN})
     assert _choose(_exp(valid_yaml, LATENCY), config, flag="acme").name == "acme"
@@ -314,7 +336,7 @@ def test_an_engine_can_refuse_a_value_it_cannot_express(valid_yaml: str) -> None
 
 
 def test_an_unknown_engine_is_refused(valid_yaml: str) -> None:
-    known = r"'nope'.*chaos-mesh, envoy-gateway, istio, kubernetes"
+    known = r"'nope'.*chaos-mesh, envoy-gateway, istio, kubernetes, litmus"
     with pytest.raises(EngineChoiceError, match=known):
         _choose(_exp(valid_yaml), flag="nope")
 

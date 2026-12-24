@@ -176,6 +176,8 @@ def test_other_peers_read_none_of_this(valid_yaml: str) -> None:
 @pytest.mark.parametrize(
     "labels",
     [
+        {"app.kubernetes.io/name": "litmus"},
+        {"app.kubernetes.io/part-of": "litmus"},
         {"app.kubernetes.io/name": "chaos-mesh"},
         {"app.kubernetes.io/part-of": "chaos-mesh"},
         {"app.kubernetes.io/name": "tremor"},
@@ -197,6 +199,7 @@ def test_pods_that_undo_the_fault_are_refused(
     [
         (["*"], ["*"]),
         (["chaos-mesh.org"], ["podnetworkchaos"]),
+        (["litmuschaos.io"], ["chaosresults"]),
         (["*"], ["*/*"]),
         (["coordination.k8s.io"], ["leases"]),
         ([""], ["pods", "configmaps"]),
