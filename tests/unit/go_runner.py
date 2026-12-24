@@ -34,6 +34,7 @@ from tremor import (
     controller,
     metrics,
     resources,
+    runner_loop,
     schedule,
     schema,
     signed_approval,
@@ -148,16 +149,31 @@ def _cluster_handlers(api: Any, leases: Any) -> dict[str, Callable[..., Any]]:
     return handlers
 
 
+def _in_own_words(obj: dict[str, Any]) -> bool:
+    status = obj.get("status") or {}
+    return status.get("phase") == "Invalid" or str(status.get("message")).startswith(_OWN_WORDS)
+
+
 def _state(cluster: Any, result: controller.ReconcileResult) -> dict[str, Any]:
+    kinds = {
+        "experiment": cluster.experiments,
+        "approval": cluster.approvals,
+        "request": cluster.run_requests,
+    }
+
     def comparable(objects: dict[str, Any]) -> dict[str, Any]:
         found = copy.deepcopy(objects)
-        for obj in found.values():
-            status = obj.get("status") or {}
-            text = str(status.get("message"))
-            if status.get("phase") == "Invalid" or text.startswith(_OWN_WORDS):
-                assert status["message"]
-                status["message"] = "(the validator's own words)"
+        for obj in filter(_in_own_words, found.values()):
+            assert obj["status"]["message"]
+            obj["status"]["message"] = "(the validator's own words)"
         return found
+
+    # Each rewrites what the other said in its own words, so those writes do not count.
+    writes = [
+        (kind, name)
+        for kind, name in cluster.status_writes
+        if not _in_own_words(kinds[kind].get(name, {}))
+    ]
 
     return {
         "experiments": comparable(cluster.experiments),
@@ -165,7 +181,7 @@ def _state(cluster: Any, result: controller.ReconcileResult) -> dict[str, Any]:
         "run_requests": comparable(cluster.run_requests),
         "jobs": cluster.jobs,
         "leases": cluster.leases.objects,
-        "status_writes": cluster.status_writes,
+        "status_writes": writes,
         "result": result,
     }
 
@@ -201,7 +217,9 @@ def reconcile_once(
     )
     ours, theirs = _state(api, result), _state(twin, expected)
     for part, value in theirs.items():
-        assert ours[part] == value, f"the runners differ in {part}"
+        assert ours[part] == value, (
+            f"the runners differ in {part}:\nGo {ours[part]}\nPython {value}"
+        )
     return result
 
 
@@ -329,6 +347,8 @@ def _load_config(original: Callable[..., Any]) -> Callable[..., Any]:
         file = Path(path) if path is not None else toolconfig.default_config_path()
         problem = go().call("load_config", {"path": str(file)})
         config = original(path)
+        if toolconfig._on_read_only_mount(file):
+            return config  # a pretence of the test's, which Go cannot see
         assert problem is None, f"only Go refuses this tool config: {problem}"
         return config
 
@@ -400,6 +420,7 @@ def install(binary: str) -> None:
     _go = GoRunner(binary)
     controller.reconcile_once = reconcile_once
     metrics.RunnerMetrics = GoMetrics  # type: ignore[assignment,misc]
+    runner_loop.RunnerMetrics = GoMetrics  # type: ignore[attr-defined]
     resources.spec_hash = _spec_hash(resources.spec_hash)
     controller.spec_hash = resources.spec_hash  # type: ignore[attr-defined]
     schema.experiment_from_document = _experiment(schema.experiment_from_document)
