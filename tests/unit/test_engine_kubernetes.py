@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import random
+from datetime import datetime
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -223,3 +226,50 @@ def test_restore_without_baseline_requires_one_ready_pod(experiment: Experiment)
     api = FakeCoreV1Api(pods=[make_pod("demo-a")])
     result = _timed_engine(api, _Clock()).restore(experiment, None)
     assert result.ok
+
+
+def _named_pod(name: str) -> SimpleNamespace:
+    pod = make_pod(name, owner=("ReplicaSet", "demo-7d9f"))
+    pod.metadata.uid = f"uid-{name}"
+    pod.spec.node_name = "worker-1"
+    return pod
+
+
+def test_every_kill_is_recorded(valid_yaml: str) -> None:
+    exp = parse_experiment(valid_yaml.replace("maxPods: 1", "maxPods: 2"))
+    api = FakeCoreV1Api(pods=[_named_pod("demo-a"), _named_pod("demo-b")])
+
+    kills = _engine(api).inject(exp).details["kills"]
+
+    assert [(k["pod"], k["uid"], k["node"], k["owner"]) for k in kills] == [
+        ("demo-a", "uid-demo-a", "worker-1", "replicaset/demo-7d9f"),
+        ("demo-b", "uid-demo-b", "worker-1", "replicaset/demo-7d9f"),
+    ]
+    assert all(datetime.fromisoformat(k["at"]).tzinfo is not None for k in kills)
+
+
+def test_a_dry_run_records_no_kill(experiment: Experiment) -> None:
+    api = FakeCoreV1Api(pods=[_named_pod("demo-a")])
+    engine = _engine(api)
+    assert "kills" not in engine.inject(experiment, dry_run=True).details
+    assert engine.injected_so_far() is None
+
+
+@pytest.mark.parametrize("error", [RuntimeError("apiserver said no"), KeyboardInterrupt()])
+def test_kills_before_a_failure_are_kept(valid_yaml: str, error: BaseException) -> None:
+    class SecondFails(FakeCoreV1Api):
+        def delete_namespaced_pod(self, *args: Any, **kw: Any) -> Any:
+            if self.deleted:
+                raise error
+            return super().delete_namespaced_pod(*args, **kw)
+
+    exp = parse_experiment(valid_yaml.replace("maxPods: 1", "maxPods: 2"))
+    engine = _engine(SecondFails(pods=[_named_pod("demo-a"), _named_pod("demo-b")]))
+
+    with pytest.raises((EngineError, KeyboardInterrupt)):
+        engine.inject(exp)
+
+    so_far = engine.injected_so_far()
+    assert so_far is not None
+    assert so_far.targets == ["demo-a"]
+    assert [k["pod"] for k in so_far.details["kills"]] == ["demo-a"]

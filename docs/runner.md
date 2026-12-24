@@ -45,6 +45,35 @@ The schedule stops when:
 
 A refuted run does not stop it. A second approval of the same spec waits, and takes over if the first is deleted. Times that the clocks skip in spring do not run, and ones that happen twice in autumn run once. `tremor run` ignores the schedule and runs once.
 
+### Random times
+
+`random` takes the place of `cron` when nobody should know the time beforehand:
+
+```yaml
+spec:
+  blastRadius:
+    namespace: shop
+    workloadRef: {kind: Deployment, name: checkout}
+    optInLabel: example.com/chaos=allowed   # required with random
+    maxPods: 1
+  schedule:
+    timeZone: Europe/Dublin
+    random:
+      days: [mon, tue, wed, thu, fri]       # the default
+      start: "10:00"
+      end: "16:00"                          # every run starts before this
+      oneDayIn: 3                           # one listed day in 3, on average; default 1, every one
+      runsPerDay: 1                         # the default; up to 24
+```
+
+- **At most `runsPerDay` × `maxPods` pods are hit in a day.** With several runs, the window is cut into equal parts and each part gets one. A part must be long enough for the `duration` and `restore.timeoutSeconds` of its run.
+- **Pods have to opt in.** The owner of a workload puts `optInLabel` in its pod template, and takes it out to opt out, without touching the experiment. A run that finds no pod with the label is recorded as `failed` and inconclusive, changes nothing and does not stop the schedule.
+- **Every run is a normal run.** It checks the steady state first, respects PodDisruptionBudgets and the kill switch, and leaves a report. `injection.details.kills` lists each pod deleted, with its UID, owner, node and time.
+- **The times are drawn from the date and the Experiment's UID.** They stay the same when the runner restarts or the experiment is approved again, and differ between experiments. `nextRunAt` in the status shows the next one, so whoever can read the Experiment can know it.
+- **Change windows still apply.** A random time outside them is `Refused`, not moved, so keep `start` and `end` inside them. A run started just before `end` finishes after it.
+
+`random` works with every fault that picks pods, not only `pod-delete`. Coming from kube-monkey, see [Moving from kube-monkey](kube-monkey.md).
+
 ## Watch-only runs
 
 An Experiment with an `external` fault injects nothing. Another tool does, and Tremor runs the probes and judges:
@@ -176,6 +205,6 @@ ExperimentApproval: `phase` (Pending, Stale, Scheduled, Waiting, Starting, Runni
 
 - Control-plane faults and node faults run only where the tool config allows them. The runner does not change that.
 - The cluster is reached through the service account. Whether node faults on managed node groups are allowed is still an open decision.
-- Schedules and change windows are tested against a fake API server with a moved clock. No CI job waits for a scheduled time on a real cluster.
+- Schedules and change windows are tested against a fake API server with a moved clock. On kind, CI waits for one random time and checks the run. No CI job waits for a `cron` time.
 - CI hands a report to a volume on kind. The bucket path is tested against a fake, with Amazon's published signing example, and has not been run against Amazon S3.
 - CI runs the real image in kind for pod-delete, scale-down and rollout-restart only. Chaos Mesh and node faults from the runner are covered by the chart's rendering tests, not by a kind run.

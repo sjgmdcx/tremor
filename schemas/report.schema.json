@@ -55,6 +55,18 @@
           ],
           "default": null
         },
+        "optInLabel": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Optinlabel"
+        },
         "excludeLabels": {
           "items": {
             "type": "string"
@@ -1846,6 +1858,57 @@
       "title": "Proof",
       "type": "object"
     },
+    "RandomTimes": {
+      "additionalProperties": false,
+      "description": "Runs at random times inside a window on the days listed.",
+      "properties": {
+        "days": {
+          "items": {
+            "enum": [
+              "mon",
+              "tue",
+              "wed",
+              "thu",
+              "fri",
+              "sat",
+              "sun"
+            ],
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Days",
+          "type": "array"
+        },
+        "start": {
+          "title": "Start",
+          "type": "string"
+        },
+        "end": {
+          "title": "End",
+          "type": "string"
+        },
+        "oneDayIn": {
+          "default": 1,
+          "maximum": 365,
+          "minimum": 1,
+          "title": "Onedayin",
+          "type": "integer"
+        },
+        "runsPerDay": {
+          "default": 1,
+          "maximum": 24,
+          "minimum": 1,
+          "title": "Runsperday",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "title": "RandomTimes",
+      "type": "object"
+    },
     "Restore": {
       "additionalProperties": false,
       "properties": {
@@ -2026,12 +2089,31 @@
     },
     "Schedule": {
       "additionalProperties": false,
-      "description": "When the runner starts a recurring experiment.",
+      "description": "When the runner starts a recurring experiment.\n\nThe methods that work out times need ``seed`` for a random schedule and ignore it for a\ncron one.",
       "properties": {
         "cron": {
-          "maxLength": 200,
-          "title": "Cron",
-          "type": "string"
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cron"
+        },
+        "random": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RandomTimes"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "timeZone": {
           "default": "UTC",
@@ -2059,9 +2141,6 @@
           "type": "integer"
         }
       },
-      "required": [
-        "cron"
-      ],
       "title": "Schedule",
       "type": "object"
     },

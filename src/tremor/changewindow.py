@@ -19,26 +19,29 @@ not to go ahead.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Literal
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
-from tremor.localtime import Day, ZoneName, show, utc_of
+from tremor.localtime import (
+    WEEKDAYS,
+    ClockTime,
+    Day,
+    Weekday,
+    ZoneName,
+    minutes_of,
+    show,
+    utc_of,
+)
 from tremor.schema import Experiment, is_external_fault
-
-Weekday = Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
-WEEKDAYS: tuple[Weekday, ...] = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 #: How far ahead a refusal looks for the next time the run could start.
 SEARCH_DAYS = 400
-
-_CLOCK = re.compile(r"([01]\d|2[0-3]):([0-5]\d)|24:00")
 
 
 class _Model(BaseModel):
@@ -62,26 +65,12 @@ class Refusal:
         return body
 
 
-def _minutes(clock: str) -> int:
-    hours, minutes = clock.split(":")
-    return int(hours) * 60 + int(minutes)
-
-
 class AllowedWindow(_Model):
     name: str = Field(min_length=1, max_length=100)
     #: The days the window opens on. One that runs past midnight closes the day after.
     days: list[Weekday] = Field(default_factory=lambda: list(WEEKDAYS), min_length=1)
-    start: str
-    end: str
-
-    @field_validator("start", "end", mode="before")
-    @classmethod
-    def _clock(cls, value: object) -> object:
-        if not isinstance(value, str):
-            raise ValueError('quote the time, as in "10:00"; YAML reads it as a number otherwise')
-        if not _CLOCK.fullmatch(value):
-            raise ValueError(f"{value!r} is not a time; write it as HH:MM, from 00:00 to 24:00")
-        return value
+    start: ClockTime
+    end: ClockTime
 
     @model_validator(mode="after")
     def _order(self) -> AllowedWindow:
@@ -95,7 +84,7 @@ class AllowedWindow(_Model):
         """The window that opens on ``day``, in UTC."""
         if WEEKDAYS[day.weekday()] not in self.days:
             return None
-        start, end = _minutes(self.start), _minutes(self.end)
+        start, end = minutes_of(self.start), minutes_of(self.end)
         if end < start:
             end += 1440
         return utc_of(day, start, zone), utc_of(day, end, zone)

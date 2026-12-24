@@ -149,6 +149,7 @@ The fault here is `pod-delete`. [Workload faults](#workload-faults), [Node fault
 blastRadius:
   namespace: shop
   workloadRef: {kind: Deployment, name: checkout}   # or labelSelector, not both
+  optInLabel: example.com/chaos=allowed             # optional
   excludeLabels: [tier=canary, example.com/no-chaos]
   percent: 50
   maxPods: 5
@@ -159,6 +160,7 @@ blastRadius:
 | --- | --- |
 | `labelSelector` | The pods with these labels |
 | `workloadRef` | The pods of one Deployment or StatefulSet, found through its own selector |
+| `optInLabel` | Only pods with this label, `key` or `key=value`, are touched, watched or counted. For faults that pick pods. Put it in the workload's pod template: a pod labelled by hand is replaced by one without it, and the restore then fails |
 | `excludeLabels` | Pods with any of these labels, each `key` or `key=value`, are never touched, watched or counted. The same goes for the peers of a network fault |
 | `percent` | Hit this share of the running pods, a whole number from 1 to 100. Only for faults that pick pods, not for HTTP, workload, node, control-plane or `external` faults |
 | `maxPods` | The most pods to hit, up to 10. Defaults to 1, or to 10 with `percent` |
@@ -295,7 +297,7 @@ The runner is a Deployment that watches for `Experiment` and `ExperimentApproval
 
 A Job's disk goes with its pod, so set `reports` in the [tool config](#tool-config) to hand each full report to [a volume or an S3-compatible bucket](docs/runner.md#reports). A run is refused before its fault starts if the report would have nowhere to go.
 
-Add a `schedule` block to run an experiment again and again. One approval then covers every run on that schedule, until the experiment changes, the approval is deleted or a run may have left damage. See [Schedules](docs/runner.md#schedules).
+Add a `schedule` block to run an experiment again and again. One approval then covers every run on that schedule, until the experiment changes, the approval is deleted or a run may have left damage. See [Schedules](docs/runner.md#schedules). With `schedule.random`, the runs start at [random times](docs/runner.md#random-times) in a daily window, and [`tremor kube-monkey`](docs/kube-monkey.md) writes such experiments from existing kube-monkey labels.
 
 See the [runner guide](docs/runner.md) for the flow and its limits, and the [chart README](deploy/helm/tremor/README.md) for installing it and what each account can do.
 

@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 import yaml
 
-from tremor.engines.base import Injection
+from tremor.engines.base import EngineError, Injection, NothingOptedIn
 from tremor.runner import RunResult, RunStatus, Verdict, run_experiment
 from tremor.schema import Experiment, parse_experiment
 
@@ -403,3 +403,40 @@ def test_a_dry_run_has_no_fault_to_doubt(valid_yaml: str) -> None:
     result = _run_doubtful(valid_yaml, engine, dry_run=True)
     assert result.error is None
     assert "fault_doubt" not in engine.calls
+
+
+def test_a_run_nobody_opted_in_to_changes_nothing_and_restores_nothing(
+    experiment: Experiment,
+) -> None:
+    """A failed restore would stop the schedule, though opting out is not damage."""
+
+    class NobodyIn(FakeEngine):
+        def inject(self, experiment: Experiment, *, dry_run: bool = False) -> Injection:
+            raise NothingOptedIn("no pods labelled chaos")
+
+    result, engine, _, _ = _run(experiment, engine=NobodyIn(restore_ok=False))
+
+    assert result.status is RunStatus.FAILED
+    assert result.verdict is Verdict.INCONCLUSIVE
+    assert result.error == "no pods labelled chaos"
+    assert result.restore is None
+    assert "restore" not in engine.calls
+
+
+@pytest.mark.parametrize("error", [EngineError("apiserver said no"), KeyboardInterrupt()])
+def test_the_record_keeps_what_was_hit_before_injection_failed(
+    experiment: Experiment, error: BaseException
+) -> None:
+    class HalfWay(FakeEngine):
+        def inject(self, experiment: Experiment, *, dry_run: bool = False) -> Injection:
+            raise error
+
+        def injected_so_far(self) -> Injection:
+            return FakeEngine().inject(experiment)
+
+    result, engine, _, _ = _run(experiment, engine=HalfWay())
+
+    assert result.verdict is Verdict.INCONCLUSIVE
+    assert result.injection is not None
+    assert result.injection.targets == ["demo-a"]
+    assert "restore" in engine.calls

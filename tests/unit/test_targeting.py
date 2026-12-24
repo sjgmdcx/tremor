@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from tremor.engines.base import EngineError
+from tremor.engines.base import EngineError, NothingOptedIn
 from tremor.engines.kubernetes import KubernetesEngine
 from tremor.schema import Experiment
 from tremor.targeting import selector_terms
@@ -174,3 +174,34 @@ def test_every_operator_reads_writes_and_matches() -> None:
     for bad in ({"a": "2"}, {"c": "z"}, {"d": "z"}, {"f": ""}):
         assert not all(t.matches({**good, **bad}) for t in terms)
     assert not all(t.matches({k: v for k, v in good.items() if k != "e"}) for t in terms)
+
+
+# --- opting in ------------------------------------------------------------------------
+
+OPT_IN = "example.com/chaos=allowed"
+
+
+def test_only_pods_that_opted_in_are_picked_counted_and_watched(valid_yaml: str) -> None:
+    yes = {"app": "demo", "example.com/chaos": "allowed"}
+    no = {"app": "demo", "example.com/chaos": "no"}
+    w = World(
+        make_pod("in-0", labels=yes),
+        make_pod("in-1", labels=yes),
+        make_pod("no-0", labels=no),
+        *_demo(2),
+    )
+    exp = _exp(valid_yaml, {"optInLabel": OPT_IN, "maxPods": 10})
+    assert w.targets(exp) == ["in-0", "in-1"]
+    assert w.engine.snapshot(exp).pods == ["in-0", "in-1"]
+    anything = _exp(valid_yaml, {"optInLabel": "example.com/chaos", "maxPods": 10})
+    assert w.targets(anything) == ["in-0", "in-1", "no-0"]
+
+
+def test_nobody_opted_in_is_told_apart_from_pods_that_are_down(valid_yaml: str) -> None:
+    exp = _exp(valid_yaml, {"optInLabel": OPT_IN})
+    with pytest.raises(NothingOptedIn, match=r"no pods .* labelled example.com/chaos=allowed"):
+        World(*_demo(2)).targets(exp)
+    down = make_pod("in-0", phase="Pending", labels={"app": "demo", "example.com/chaos": "allowed"})
+    with pytest.raises(EngineError, match="no running pods") as caught:
+        World(down).targets(exp)
+    assert not isinstance(caught.value, NothingOptedIn)

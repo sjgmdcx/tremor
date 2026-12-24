@@ -106,6 +106,7 @@ def test_plan_json_describes_the_run_without_a_cluster(
         "namespace": "tremor-demo",
         "labelSelector": "app=demo",
         "workloadRef": None,
+        "optInLabel": None,
         "excludeLabels": [],
         "percent": None,
         "maxPods": 1,

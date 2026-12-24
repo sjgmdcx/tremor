@@ -20,7 +20,7 @@ import subprocess
 import time
 import urllib.request
 from collections.abc import Callable, Iterator
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -1244,6 +1244,47 @@ def test_another_tools_fault_is_watched_and_the_tool_told_to_stop(tmp_path: Path
     assert "restoreOk" not in status, detail
     assert _poll_verdict(check, by="demo")[0] == 503
     assert _poll_verdict(steady, by="demo")[0] == 503  # nobody is watching any more
+
+
+def test_a_random_schedule_kills_one_opted_in_pod_inside_its_window(
+    tmp_path: Path, demo_labelled: None, reports_reader: dict[str, Any]
+) -> None:
+    """The runner picks a time in the next few minutes, waits for it and goes back to waiting."""
+    now = datetime.now(timezone.utc)
+    # A zone where it is about noon, so that the window never crosses midnight.
+    offset = 12 - now.hour
+    clock = now + timedelta(hours=offset)
+    opens = clock + timedelta(minutes=2)
+    window = {
+        "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+        "start": f"{opens:%H:%M}",
+        "end": f"{opens + timedelta(minutes=2):%H:%M}",
+    }
+    name = _start(
+        tmp_path,
+        blastRadius={"namespace": DEMO, "labelSelector": "app=demo", "optInLabel": "app=demo"},
+        schedule={"timeZone": f"Etc/GMT{-offset:+d}", "random": window},
+    )
+    try:
+        status = _wait_for(name, {"Scheduled"}, seconds=60)
+        planned = status["schedule"]["nextRunAt"]
+        due = datetime.fromisoformat(planned.replace("Z", "+00:00")) + timedelta(hours=offset)
+        first = opens.replace(second=0, microsecond=0)
+        assert first <= due < first + timedelta(minutes=2)
+        deadline = time.monotonic() + 480
+        while not (status := _approval_status(name)).get("runs"):
+            assert time.monotonic() < deadline, f"{status}\n{_logs(status.get('job'))}"
+            time.sleep(3)
+        (run,) = status["runs"]
+        detail = f"{status}\n{_logs(run.get('job'))}"
+        assert (run["phase"], run.get("verdict")) == ("Completed", "held"), detail
+        assert run["scheduledAt"] == planned
+        assert status["phase"] == "Scheduled"
+        report = _read_stored_report(run["reports"][0]["location"], reports_reader)
+        (kill,) = report["injection"]["details"]["kills"]
+        assert [kill["pod"]] == report["injection"]["targets"]
+    finally:
+        kubectl("-n", NS, "delete", f"{APPROVAL_PLURAL}.{api_group()}", name, "--wait=true")
 
 
 def test_the_kill_switch_stops_a_run_and_holds_the_next(

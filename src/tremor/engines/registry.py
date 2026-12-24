@@ -192,7 +192,7 @@ def _radius_fields(fault_type: str) -> set[str]:
     if fault_type not in NODE_FAULT_TYPES | CONTROL_PLANE_FAULT_TYPES | HTTP_FAULT_TYPES:
         names |= {"maxPods", "excludeLabels"}
     if fault_type in POD_FAULT_TYPES:
-        names.add("percent")
+        names |= {"percent", "optInLabel"}
     if fault_type in _BUDGETED:
         names.add("podDisruptionBudgets")
     return {f"blastRadius.{name}" for name in names}

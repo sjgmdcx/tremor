@@ -270,6 +270,14 @@ def _parse(obj: dict[str, Any]) -> _Parsed:
     return _Parsed(obj, exp, None, digest)
 
 
+def _seed(exp_obj: dict[str, Any]) -> str:
+    """What the times of a random schedule are drawn from.
+
+    The Experiment's and not the approval's, so approving again never adds a run.
+    """
+    return str(exp_obj["metadata"]["uid"])
+
+
 def _job_finished(job: dict[str, Any]) -> bool:
     status = job.get("status") or {}
     if status.get("succeeded") or status.get("failed"):
@@ -727,7 +735,7 @@ class _Reconciler:
     def _is_late(self, schedule: Schedule, due: datetime) -> bool:
         return self.now - due > timedelta(seconds=schedule.starting_deadline_seconds)
 
-    def _due(self, schedule: Schedule, apr: dict[str, Any]) -> datetime | None:
+    def _due(self, schedule: Schedule, apr: dict[str, Any], seed: str) -> datetime | None:
         """The newest scheduled time this approval has not dealt with yet.
 
         Times from before the approval was created are not its business.
@@ -736,7 +744,7 @@ class _Reconciler:
         since = _time((cur.get("schedule") or {}).get("lastScheduledAt")) or _time(
             apr["metadata"].get("creationTimestamp")
         )
-        return None if since is None else schedule.latest_due(since, self.now)
+        return None if since is None else schedule.latest_due(since, self.now, seed)
 
     def _start_scheduled(
         self, parsed: _Parsed, schedule: Schedule, waiting: list[dict[str, Any]], busy: bool
@@ -746,7 +754,7 @@ class _Reconciler:
         for apr in standby:
             name = str(apr["metadata"]["name"])
             kept = _carried(self.current.get(name) or {})
-            passed = self._due(schedule, apr)
+            passed = self._due(schedule, apr, _seed(parsed.obj))
             if passed is not None:
                 # Left to the approval in force, so taking over later catches up on nothing.
                 kept["schedule"] = {"lastScheduledAt": _ts(passed)}
@@ -764,7 +772,7 @@ class _Reconciler:
         name = str(apr["metadata"]["name"])
         cur = self.current.get(name) or {}
         kept = _carried(cur)
-        due = self._due(schedule, apr)
+        due = self._due(schedule, apr, _seed(parsed.obj))
         if due is not None:
             run: dict[str, Any] = {"scheduledAt": _ts(due), "finishedAt": _ts(self.now)}
             dealt_with = {"lastScheduledAt": _ts(due)}
@@ -792,7 +800,7 @@ class _Reconciler:
                 return
             log.info("scheduled run of approval %s: %s, %s", name, run["phase"], run["message"])
             kept = {"runs": _with_run(kept, run), "schedule": dealt_with}
-        following = schedule.next_after(self.now)
+        following = schedule.next_after(self.now, _seed(parsed.obj))
         if following is None:
             self.desired[name] = {
                 **kept,

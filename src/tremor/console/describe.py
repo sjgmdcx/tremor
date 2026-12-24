@@ -12,6 +12,7 @@ from typing import Any
 import yaml
 from pydantic import TypeAdapter, ValidationError
 
+from tremor.schedule import random_times_text
 from tremor.schema import HTTP_FAULT_TYPES, MAX_PODS_CEILING, Fault
 
 _FAULT: TypeAdapter[Any] = TypeAdapter(Fault)
@@ -95,6 +96,8 @@ def selector(experiment: dict[str, Any]) -> str:
         text = f"{str(workload['kind']).lower()}/{workload['name']}"
     else:
         text = str(radius["labelSelector"])
+    if radius.get("optInLabel"):
+        text += f", if labelled {radius['optInLabel']}"
     spared = radius.get("excludeLabels")
     return f"{text}, except {' or '.join(spared)}" if spared else text
 
@@ -103,8 +106,11 @@ def _which(radius: dict[str, Any]) -> str:
     """Which pods, to follow the word "pods"."""
     workload = radius.get("workloadRef")
     if workload:
-        return f"of {str(workload['kind']).lower()}/{workload['name']}"
-    return f"matching {radius['labelSelector']}"
+        which = f"of {str(workload['kind']).lower()}/{workload['name']}"
+    else:
+        which = f"matching {radius['labelSelector']}"
+    opt_in = radius.get("optInLabel")
+    return f"{which} and labelled {opt_in}" if opt_in else which
 
 
 def _pods(radius: dict[str, Any]) -> str:
@@ -141,7 +147,17 @@ def schedule(experiment: dict[str, Any]) -> str | None:
     if not block:
         return None
     until = f", until {block['until']}" if block.get("until") else ""
-    return f"{block['cron']}, {block.get('timeZone', 'UTC')}{until}"
+    when = block.get("cron")
+    times = block.get("random")
+    if times:
+        when = random_times_text(
+            times["days"],
+            times["start"],
+            times["end"],
+            times.get("oneDayIn", 1),
+            times.get("runsPerDay", 1),
+        )
+    return f"{when}, {block.get('timeZone', 'UTC')}{until}"
 
 
 def _head(experiment: dict[str, Any]) -> str:
