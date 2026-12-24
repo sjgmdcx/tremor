@@ -29,6 +29,8 @@ faults:
     namespaces: [tremor-demo]
   rolloutRestart:
     namespaces: [tremor-demo]
+  istio:
+    namespaces: [tremor-demo]
 
 probes:
   kubernetes:

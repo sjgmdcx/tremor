@@ -66,6 +66,9 @@ faults:
     namespaces: []
   podStress:                      # needs Chaos Mesh, and engines.default: chaos-mesh
     namespaces: []
+  istio:                          # HTTP delay and abort, needs Istio
+    namespaces: []
+    patchExisting: false          # true lets fault.patchExisting change existing routing
   nodeCordon:
     enabled: false
   nodeDrain:

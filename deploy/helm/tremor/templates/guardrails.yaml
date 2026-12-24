@@ -196,6 +196,68 @@ spec:
   policyName: {{ $prefix }}-chaos-mesh-guard
   validationActions: ["Deny"]
 ---
+# Istio routes real traffic by these objects, so Tremor may create only one that sends one
+# Service's requests to that same Service, change only the faults in anyone else's, and
+# delete only its own. Taking a fault away is the undo and never needs the label.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $prefix }}-istio-guard
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["networking.istio.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["virtualservices"]
+  matchConditions:
+    - name: tremor-accounts-only
+      expression: {{ printf "request.userInfo.username in %s" (toJson (list $runner $job)) | quote }}
+  variables:
+    - name: creates
+      expression: "request.operation == 'CREATE'"
+    - name: updates
+      expression: "request.operation == 'UPDATE'"
+    - name: routes
+      expression: "request.operation == 'DELETE' ? [] : object.spec.?http.orValue([])"
+    - name: oldRoutes
+      expression: "request.operation == 'CREATE' ? [] : oldObject.spec.?http.orValue([])"
+    - name: undo
+      expression: "request.operation == 'DELETE' || (variables.updates && variables.routes.all(r, !has(r.fault) || variables.oldRoutes.exists(o, o == r)))"
+  validations:
+    - expression: {{ printf "!(request.namespace in %s)" (toJson $protected) | quote }}
+      message: "Tremor never injects faults in system namespaces or its own"
+    - expression: {{ printf "variables.undo || request.userInfo.username == %s" (squote $job) | quote }}
+      message: "the runner only undoes faults; a run Job injects them"
+    - expression: {{ printf "variables.undo || (%s)" $labelled | quote }}
+      messageExpression: {{ $needLabel | quote }}
+      message: "the namespace is not labelled for chaos"
+    - expression: "request.operation != 'DELETE' || oldObject.metadata.?labels[?'app.kubernetes.io/managed-by'].orValue('') == 'tremor'"
+      message: "Tremor deletes only the VirtualServices it created"
+    - expression: "!variables.creates || object.metadata.?labels[?'app.kubernetes.io/managed-by'].orValue('') == 'tremor'"
+      message: "a VirtualService from Tremor must be labelled as its own"
+    - expression: "!variables.creates || (dyn(object.spec).all(k, k in ['hosts', 'exportTo', 'http']) && size(object.spec.hosts) == 1 && object.spec.hosts.all(h, !h.contains('.') && !h.contains('*')) && size(variables.routes) == 1 && variables.routes.all(r, dyn(r).all(k, k in ['name', 'fault', 'route']) && has(r.route) && r.route.all(d, d.destination.host == object.spec.hosts[0])))"
+      message: "a VirtualService from Tremor must send one Service's requests to that Service"
+    - expression: "!variables.updates || (dyn(object.spec).all(k, k == 'http' || (k in dyn(oldObject.spec) && dyn(object.spec)[k] == dyn(oldObject.spec)[k])) && dyn(oldObject.spec).all(k, k in dyn(object.spec)))"
+      message: "Tremor may change only the faults in a VirtualService"
+    - expression: "!variables.updates || (size(variables.routes) == size(variables.oldRoutes) && variables.routes.all(r, [variables.oldRoutes[variables.routes.indexOf(r)]].all(o, dyn(r).all(k, k == 'fault' || (k in dyn(o) && dyn(r)[k] == dyn(o)[k])) && dyn(o).all(k, k == 'fault' || k in dyn(r)))))"
+      message: "Tremor may change only the faults in a VirtualService"
+    - expression: "!variables.updates || (object.metadata.?labels.orValue({}) == oldObject.metadata.?labels.orValue({}) && object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) && object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([]) && object.metadata.?finalizers.orValue([]) == oldObject.metadata.?finalizers.orValue([]))"
+      message: "Tremor may change only the faults in a VirtualService"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $prefix }}-istio-guard
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $prefix }}-istio-guard
+  validationActions: ["Deny"]
+---
 # The runner can create Jobs that run as {{ include "tremor.jobName" . }}, so without this it could reach
 # that account's rights and any Secret here through a Job of its own making. It may
 # create only the run Job tremor.controller.build_job describes.

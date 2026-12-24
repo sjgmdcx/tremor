@@ -113,6 +113,14 @@ def test_crds_are_in_the_group_the_values_chose() -> None:
         (JOB, "patch", "deployments.apps", "tremor-demo", True),
         (JOB, "patch", "deployments.apps", "default", False),
         (JOB, "delete", "deployments.apps", "tremor-demo", False),
+        # Istio faults too. Changing routing that is already there was not asked for.
+        (JOB, "create", "virtualservices.networking.istio.io", "tremor-demo", True),
+        (JOB, "create", "virtualservices.networking.istio.io", "default", False),
+        (JOB, "update", "virtualservices.networking.istio.io", "tremor-demo", False),
+        (JOB, "list", "virtualservices.networking.istio.io", "default", True),
+        (JOB, "get", "virtualservices.networking.istio.io", "default", False),
+        (RUNNER, "delete", "virtualservices.networking.istio.io", "tremor-demo", True),
+        (RUNNER, "create", "virtualservices.networking.istio.io", "tremor-demo", False),
         # Kubernetes probes may read where the values list them, and nowhere else.
         (JOB, "get", "poddisruptionbudgets.policy", "tremor-demo", True),
         (JOB, "get", "poddisruptionbudgets.policy", "default", False),
@@ -181,19 +189,27 @@ UNLABELLED = "tremor-unlabelled"
 CHAOS_KINDS = ("PodChaos", "NetworkChaos", "StressChaos")
 
 
-def _chaos_crd(kind: str) -> dict[str, Any]:
-    plural = kind.lower()
+#: Custom resources the guard policies watch, as plural.group: kind. The chart's kind test
+#: installs none of the tools that own them.
+CRDS = {
+    **{f"{kind.lower()}.chaos-mesh.org": kind for kind in CHAOS_KINDS},
+    "virtualservices.networking.istio.io": "VirtualService",
+}
+
+
+def _crd(name: str, kind: str) -> dict[str, Any]:
+    plural, group = name.split(".", 1)
     return {
         "apiVersion": "apiextensions.k8s.io/v1",
         "kind": "CustomResourceDefinition",
-        "metadata": {"name": f"{plural}.chaos-mesh.org"},
+        "metadata": {"name": name},
         "spec": {
-            "group": "chaos-mesh.org",
+            "group": group,
             "scope": "Namespaced",
-            "names": {"plural": plural, "singular": plural, "kind": kind},
+            "names": {"plural": plural, "singular": kind.lower(), "kind": kind},
             "versions": [
                 {
-                    "name": "v1alpha1",
+                    "name": "v1" if kind == "VirtualService" else "v1alpha1",
                     "served": True,
                     "storage": True,
                     "schema": {
@@ -250,6 +266,11 @@ def widened() -> Iterator[str]:
                     "resources": ["podchaos", "networkchaos", "stresschaos"],
                     "verbs": ["get", "create", "delete"],
                 },
+                {
+                    "apiGroups": ["networking.istio.io"],
+                    "resources": ["virtualservices"],
+                    "verbs": ["get", "create", "update", "patch", "delete"],
+                },
             ],
         },
         {
@@ -284,15 +305,14 @@ def widened() -> Iterator[str]:
         },
     ]
     installed = kubectl("get", "crd", "-o", "name")
-    for kind in CHAOS_KINDS:
-        if f"{kind.lower()}.chaos-mesh.org" not in installed:
-            manifests.append(_chaos_crd(kind))
+    for name, kind in CRDS.items():
+        if name not in installed:
+            manifests.append(_crd(name, kind))
     everything = yaml.safe_dump_all(manifests)
     kubectl("apply", "-f", "-", stdin=yaml.safe_dump(manifests[0]))
     _retry(lambda: kubectl("apply", "-f", "-", stdin=everything))
-    for kind in CHAOS_KINDS:
-        crd = f"crd/{kind.lower()}.chaos-mesh.org"
-        kubectl("wait", "--for=condition=Established", crd, "--timeout=60s")
+    for name in CRDS:
+        kubectl("wait", "--for=condition=Established", f"crd/{name}", "--timeout=60s")
     yield "bystander"
     kubectl("delete", "--ignore-not-found", "--wait=false", "-f", "-", stdin=everything)
 
@@ -507,6 +527,148 @@ def test_a_network_fault_cannot_reach_another_namespace_through_its_peer(
         assert "its own namespace only" in _network_chaos(DEMO, target=_pods(*selects))
     by_name = {"mode": "all", "selector": {"pods": {UNLABELLED: [widened]}}}
     assert "its own namespace only" in _network_chaos(DEMO, target=by_name)
+
+
+VS = "virtualservices.networking.istio.io"
+HTTP_FAULT = {"delay": {"fixedDelay": "500ms", "percentage": {"value": 50}}}
+
+
+def _to(host: str, **more: Any) -> dict[str, Any]:
+    return {"route": [{"destination": {"host": host}}], **more}
+
+
+def _virtual_service(
+    namespace: str, spec: dict[str, Any], *, name: str = "tremor-guard-check", owner: str = "tremor"
+) -> str:
+    return json.dumps(
+        {
+            "apiVersion": "networking.istio.io/v1",
+            "kind": "VirtualService",
+            "metadata": {
+                "name": name,
+                "namespace": namespace,
+                "labels": {"app.kubernetes.io/managed-by": owner},
+            },
+            "spec": spec,
+        }
+    )
+
+
+def _create_virtual_service(
+    namespace: str, spec: dict[str, Any], *, who: str = JOB, owner: str = "tremor"
+) -> str:
+    body = _virtual_service(namespace, spec, owner=owner)
+    return kubectl("create", "-f", "-", f"--as={who}", "--dry-run=server", stdin=body, check=False)
+
+
+def test_a_new_virtual_service_sends_one_service_to_itself(
+    widened: str, demo_labelled: None
+) -> None:
+    ours: dict[str, Any] = {"hosts": ["demo"], "http": [_to("demo", fault=HTTP_FAULT)]}
+    assert "created" in _create_virtual_service(DEMO, ours)
+    assert "is not labelled" in _create_virtual_service(UNLABELLED, ours)
+    assert "only undoes" in _create_virtual_service(DEMO, ours, who=RUNNER)
+    assert "labelled as its own" in _create_virtual_service(DEMO, ours, owner="somebody")
+    route = ours["http"][0]
+    for change in (
+        {"http": [_to("elsewhere", fault=HTTP_FAULT)]},
+        {"http": [{**route, "mirror": {"host": "elsewhere"}}]},
+        {"http": [route, route]},
+        {"http": [{"fault": HTTP_FAULT, "redirect": {"uri": "/"}}]},
+        {"hosts": ["demo", "elsewhere"]},
+        {"hosts": ["*"]},
+        {"hosts": ["elsewhere"]},
+        {"hosts": ["demo.other.svc.cluster.local"]},
+        {"gateways": ["edge"]},
+        {"tcp": [{"route": [{"destination": {"host": "elsewhere"}}]}]},
+    ):
+        out = _create_virtual_service(DEMO, {**ours, **change})
+        assert "send one Service's requests to that Service" in out, (change, out)
+
+
+@pytest.fixture
+def teams_routing(widened: str) -> Iterator[dict[str, Any]]:
+    """Somebody else's VirtualService in both namespaces, big enough to test the policy's
+    cost limit. Yields its spec."""
+    spec = {
+        "hosts": ["demo"],
+        "http": [
+            {"match": [{"uri": {"prefix": f"/{n}"}}], "timeout": "3s", **_to("demo")}
+            for n in range(40)
+        ],
+    }
+    for ns in (DEMO, UNLABELLED):
+        body = _virtual_service(ns, spec, name="team", owner="flux")
+        kubectl("apply", "-f", "-", stdin=body)
+    yield spec
+    for ns in (DEMO, UNLABELLED):
+        kubectl("-n", ns, "delete", VS, "team", "--ignore-not-found")
+
+
+def _change_routing(namespace: str, patch: Any, *, who: str = JOB) -> str:
+    kind = "json" if isinstance(patch, list) else "merge"
+    args = ["-n", namespace, "patch", VS, "team", f"--type={kind}", "-p", json.dumps(patch)]
+    return kubectl(*args, f"--as={who}", "--dry-run=server", check=False)
+
+
+def test_only_the_faults_of_existing_routing_may_change(
+    teams_routing: dict[str, Any], demo_labelled: None
+) -> None:
+    routes = teams_routing["http"]
+    faulted = {"spec": {"http": [{**r, "fault": HTTP_FAULT} for r in routes]}}
+    out = _change_routing(DEMO, faulted)
+    assert "patched" in out, out
+    assert "is not labelled" in _change_routing(UNLABELLED, faulted)
+    assert "only undoes" in _change_routing(DEMO, faulted, who=RUNNER)
+    first = "/spec/http/0"
+    for patch in (
+        {"spec": {"http": routes[:-1]}},
+        {"spec": {"http": [routes[1], routes[0], *routes[2:]]}},
+        {"spec": {"http": None}},
+        {"spec": {"hosts": ["elsewhere"]}},
+        {"spec": {"gateways": ["edge"]}},
+        [{"op": "replace", "path": f"{first}/timeout", "value": "30s"}],
+        [{"op": "remove", "path": f"{first}/timeout"}],
+        [{"op": "add", "path": f"{first}/retries", "value": {"attempts": 9}}],
+        [{"op": "replace", "path": f"{first}/route/0/destination/host", "value": "elsewhere"}],
+        {"metadata": {"labels": {"app.kubernetes.io/managed-by": "tremor"}}},
+        {"metadata": {"annotations": {"extra": "yes"}}},
+    ):
+        for who in (JOB, RUNNER):
+            out = _change_routing(DEMO, patch, who=who)
+            assert "may change only the faults" in out, (patch, out)
+
+
+def test_taking_a_fault_out_never_needs_the_label(teams_routing: dict[str, Any]) -> None:
+    """It is the undo, which must work even after consent is withdrawn."""
+    routes = teams_routing["http"]
+    faulted = [{**r, "fault": HTTP_FAULT} for r in routes]
+    patch = json.dumps({"spec": {"http": faulted}})
+    kubectl("-n", UNLABELLED, "patch", VS, "team", "--type=merge", "-p", patch)
+    for back in (routes, [*routes[:20], *faulted[20:]]):
+        for who in (JOB, RUNNER):
+            out = _change_routing(UNLABELLED, {"spec": {"http": back}}, who=who)
+            assert "patched" in out, out
+    stronger = [{**r, "fault": {"abort": {"httpStatus": 503}}} for r in routes]
+    assert "is not labelled" in _change_routing(UNLABELLED, {"spec": {"http": stronger}})
+
+
+def test_tremor_may_delete_its_own_virtual_service_and_no_other(
+    teams_routing: dict[str, Any],
+) -> None:
+    body = _virtual_service(UNLABELLED, teams_routing, name="ours")
+    kubectl("apply", "-f", "-", stdin=body)
+
+    def delete(name: str, who: str) -> str:
+        args = ["-n", UNLABELLED, "delete", VS, name, f"--as={who}", "--dry-run=server"]
+        return kubectl(*args, check=False)
+
+    try:
+        for who in (JOB, RUNNER):
+            assert "deletes only the VirtualServices it created" in delete("team", who)
+            assert "deleted" in delete("ours", who)
+    finally:
+        kubectl("-n", UNLABELLED, "delete", VS, "ours")
 
 
 def test_other_users_are_not_affected(widened: str) -> None:
