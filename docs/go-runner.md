@@ -26,7 +26,7 @@ Experiments, approvals, run requests, the tool config, the metrics, the verdict 
 
 | | Python | Go |
 | --- | --- | --- |
-| Image | The one run Jobs use. GO_PY_SIZE | A second one, GO_SIZE. Nodes that run Jobs pull the Python image as well |
+| Image | The one run Jobs use. 41 MB compressed, 153 MB on disk | A second one, 5 MB compressed, 13 MB on disk. Nodes that run Jobs pull the Python image as well |
 | Contents | Python, Tremor and 21 packages | One static binary and the certificate bundle |
 | Memory, idle leader | About 100 MiB | About 20 MiB |
 | Time to start serving | 1.2 s | 0.05 s |
