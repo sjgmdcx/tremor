@@ -30,6 +30,8 @@ from tremor import github_runs, s3
 from tremor.apigroup import API_GROUP_ENV, ApiGroupError, ResolvedGroup, resolve_api_group
 from tremor.console.approvals import SIGNING_KEY_ENV
 from tremor.console.signin import CLIENT_SECRET_ENV
+from tremor.engines.base import NATIVE_ENGINE
+from tremor.engines.registry import EngineLoadError, EngineRegistry
 from tremor.jira import JIRA_EMAIL_ENV, JIRA_TOKEN_ENV
 from tremor.otlp import OtlpError, exporter_headers
 from tremor.platforms import (
@@ -242,6 +244,34 @@ def _check_otlp(config: ToolConfig, env: Mapping[str, str], report: CheckReport)
         report.warnings.append(Problem("telemetry.otlp.endpoint", str(exc)))
 
 
+def _check_engines(config: ToolConfig, report: CheckReport) -> None:
+    """Whether each engine the config names is here, and can run what is asked of it."""
+    registry = EngineRegistry(config)
+    settings = config.engines
+    chosen = {f"engines.{key}": name for key, name in settings.named().items()}
+    if config.runner.engine is not None:
+        chosen["runner.engine"] = config.runner.engine
+    for key, name in {**{f"engines.load.{n}": n for n in settings.load}, **chosen}.items():
+        try:
+            spec = registry.load(name)
+        except EngineLoadError as exc:
+            report.warnings.append(Problem(key, f"{exc}. It must be there where Tremor runs"))
+            continue
+        fault_type = key.removeprefix("engines.prefer.")
+        if fault_type != key and fault_type not in spec.faults:
+            report.errors.append(Problem(key, f"the {name} engine cannot run {fault_type}"))
+
+
+def _engines_line(config: ToolConfig) -> str:
+    settings = config.engines
+    parts = [f"{name} for {fault}" for fault, name in settings.prefer.items()]
+    parts.append(f"{settings.default or NATIVE_ENGINE} by default")
+    if config.runner.engine is not None:
+        parts.append(f"{config.runner.engine} by default in the cluster")
+    line = ", ".join(parts)
+    return f"{line}; only {', '.join(settings.allowed)} allowed" if settings.allowed else line
+
+
 def _check_verdict_token(config: ToolConfig, env: Mapping[str, str], report: CheckReport) -> None:
     # A missing one is reported with the other credentials.
     if config.verdict_endpoint is None or not env.get(VERDICT_TOKEN_ENV):
@@ -360,6 +390,7 @@ def check_config(
     _check_otlp(config, env, report)
     _check_approvals(config, report)
     _check_verdict_token(config, env, report)
+    _check_engines(config, report)
     for section in _configured_sections(config):
         for name in CREDENTIALS[section]:
             present = bool(env.get(name))
@@ -463,6 +494,7 @@ def summary(
         lines.append(f"freezes: {spans}")
     if config.control_plane_faults.enabled:
         lines.append("control-plane faults: enabled")
+    lines.append(f"engines: {_engines_line(config)}")
     lines.append(f"fault ledger namespace: {config.ledger.namespace or 'default rules'}")
     lines.append(f"reports: {_reports_line(config)}")
     lines.append(f"telemetry: {_telemetry_line(config)}")
