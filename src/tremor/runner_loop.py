@@ -22,19 +22,13 @@ from tremor.controller import ClusterApi, RunnerContext, reconcile_once
 from tremor.lease import LeaseApi, release, try_acquire
 from tremor.ledger import LedgerStore
 from tremor.metrics import RunnerMetrics, serve_metrics
-from tremor.toolconfig import ToolConfig
+from tremor.toolconfig import ToolConfig, default_image_from_env
 from tremor.verdict import VerdictConfigError, VerdictStore, read_tokens, serve_verdicts
 
 log = logging.getLogger("tremor.runner")
 
 LEADER_LEASE = "tremor-runner"
 LEASE_SECONDS = 30
-IMAGE_ENV = "TREMOR_RUNNER_IMAGE"
-
-
-def default_image_from_env() -> str | None:
-    value = os.environ.get(IMAGE_ENV, "").strip()
-    return value or None
 
 
 def holder_name() -> str:

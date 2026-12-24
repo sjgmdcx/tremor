@@ -11,7 +11,7 @@ import pytest
 from tremor import runner_loop
 from tremor.lease import try_acquire
 from tremor.metrics import RunnerMetrics
-from tremor.toolconfig import ToolConfig
+from tremor.toolconfig import ToolConfig, default_image_from_env
 
 from .ledger_fakes import MemoryStore
 from .runner_fakes import FakeCluster
@@ -188,9 +188,9 @@ def test_image_comes_from_the_environment_when_config_has_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("TREMOR_RUNNER_IMAGE", "registry.example/tremor@sha256:" + "c" * 64)
-    assert runner_loop.default_image_from_env() == "registry.example/tremor@sha256:" + "c" * 64
+    assert default_image_from_env() == "registry.example/tremor@sha256:" + "c" * 64
     monkeypatch.delenv("TREMOR_RUNNER_IMAGE")
-    assert runner_loop.default_image_from_env() is None
+    assert default_image_from_env() is None
 
 
 def test_holder_name_is_the_pod_name(monkeypatch: pytest.MonkeyPatch) -> None:
