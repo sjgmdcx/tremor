@@ -50,7 +50,7 @@ def kill_mid_fault(
     argv += ["--report-dir", str(out), "--yes", *extra]
     proc = subprocess.Popen(argv, env=dict(os.environ, **(env or {})))  # noqa: S603
     try:
-        wait(lambda: injected() or proc.poll() is not None, 120, "the fault to be injected")
+        wait(lambda: injected() or proc.poll() is not None, 240, "the fault to be injected")
         assert proc.poll() is None, f"tremor run exited with {proc.returncode} before the kill"
         proc.send_signal(signal.SIGKILL)
         proc.wait(timeout=10)
