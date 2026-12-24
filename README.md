@@ -62,14 +62,14 @@ Whether this gap matters to enough teams is an open question we are testing, not
 - **Getting started:** `tremor init` writes [starter experiments](docs/starters.md) for a workload, as Kubernetes resources that Flux or Argo CD can deliver. [tremor-experiments](https://github.com/sjgmdcx/tremor-experiments) has ready-made ones for common components.
 - **Running experiments:** the faults above, [HTTP, Prometheus and Kubernetes probes](#probes), abort, restore, and the [fault ledger](#fault-ledger-and-recovery) that lets `tremor recover` clean up after a killed run.
 - **Control:** [plan, approve and run](#staged-commands-and-approval) as separate steps, lifecycle states, [change windows and freeze dates](#change-windows), and one [tool config](#tool-config) for an organisation's settings.
-- **In the cluster:** a [runner](#in-cluster-runner) that starts a Job for each approved `Experiment` resource, a [distroless image](#runner-image) and a Helm chart with separate permissions for each fault type and [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces) that limit where they apply. Experiments can [recur on a schedule](docs/runner.md#schedules).
+- **In the cluster:** a [runner](#in-cluster-runner) that starts a Job for each approved `Experiment` resource, a [distroless image](#runner-image) and a Helm chart with separate permissions for each fault type and [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces) that limit where they apply. Experiments can [recur on a schedule](docs/runner.md#schedules), or run when [another tool asks](docs/run-requests.md), within limits that approvers signed.
 - **Results:** [findings](#findings), a signed [webhook](#webhook-sink), [incident.io, PagerDuty and Komodor](#platform-sinks), [GitHub and Jira issues](#trackers), and [draft pull requests](#remediation-proposals-and-draft-prs) that propose a fix for a person to review.
 - **Console:** a [web page](docs/console.md) of stored experiments, runs, findings and insights, with a PDF report of each run, on your machine or as an optional pod. With sign-in, approvers can approve experiments there.
 - **Agents and other tools:** an [MCP server](#mcp-server-read-tools) that incident tools such as [Resolve AI](docs/resolve-ai.md) can read runs and findings from, [GitHub-hosted runs](#github-hosted-runs), observe mode, an [AWS FIS](#aws-fis-integration) trigger, an [Azure Chaos Studio](docs/azure-chaos-studio.md) watch, and a [verdict endpoint](docs/verdict-endpoint.md) that other chaos tools, such as [Gremlin](docs/gremlin.md) and [Krkn-AI](docs/krkn-ai.md), can poll during an in-cluster run, including one that only watches. A Krkn-AI search can be recorded scenario by scenario.
 
 ### Where it is going
 
-- Letting the chaos platforms you already use start a Tremor experiment as one of their own steps and read back its verdict, so Tremor adds to them rather than replacing them. The first candidates are platforms that can run a custom step, such as Steadybit, Harness and Chaos Mesh workflows. A platform would only ask for a run. It could not approve one, and Tremor's own limits would still apply. None of this is built yet.
+- Ready-made steps for the chaos platforms you already use, so that they start a Tremor experiment as one of their own and read back its verdict. Tremor adds to them rather than replacing them. The first candidates are platforms that can run a custom step, such as Steadybit, Harness and Chaos Mesh workflows. The part they need from Tremor, [run requests](docs/run-requests.md), is built. The steps are not, and no platform has been tried yet.
 - More fault types, such as DNS faults.
 - Starting and stopping runs from the [console](docs/console.md).
 - Ready-made experiments for more components.
@@ -291,13 +291,15 @@ kubectl -n tremor-system delete configmap tremor-halt
 
 ## In-cluster runner
 
-The runner is a Deployment that watches for `Experiment` and `ExperimentApproval` resources, which Flux, Argo CD or `kubectl` can deliver. For each approved experiment it starts one Job. The Job checks the approval against the experiment's current spec, takes a Lease on the blast radius so two runs do not overlap there, injects, restores and records the outcome. Each approval runs once, unless the experiment has a schedule. The runner itself never injects.
+The runner is a Deployment that watches for `Experiment` and `ExperimentApproval` resources, which Flux, Argo CD or `kubectl` can deliver. For each approved experiment it starts one Job. The Job checks the approval against the experiment's current spec, takes a Lease on the blast radius so two runs do not overlap there, injects, restores and records the outcome. Each approval runs once, unless the experiment has a schedule or the approval is for runs on demand. The runner itself never injects.
 
 `tremor approve FILE --by NAME --as-resource --sign-with KEY` prints the approval, signed with your SSH key. The runner refuses one that nobody on `approvals.approvers` signed. See [Approvals](docs/approvals.md). The Helm chart gives the Job no fault permissions until you list the namespaces, or enable the node faults, that it may act on. The namespaces must also carry a label that allows chaos, which the API server enforces with [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces). Control-plane faults cannot run from a pod. CI installs the chart on kind, checks the policies refuse what they should, runs `pod-delete`, `scale-down` and `rollout-restart` experiments through it and stops another with the kill switch. The other faults have not been run from the runner on a real cluster.
 
 A Job's disk goes with its pod, so set `reports` in the [tool config](#tool-config) to hand each full report to [a volume or an S3-compatible bucket](docs/runner.md#reports). A run is refused before its fault starts if the report would have nowhere to go.
 
 Add a `schedule` block to run an experiment again and again. One approval then covers every run on that schedule, until the experiment changes, the approval is deleted or a run may have left damage. See [Schedules](docs/runner.md#schedules). With `schedule.random`, the runs start at [random times](docs/runner.md#random-times) in a daily window, and [`tremor kube-monkey`](docs/kube-monkey.md) writes such experiments from existing kube-monkey labels.
+
+Another tool can ask for a run with `tremor request` or an `ExperimentRunRequest`, if an approval allows runs on demand. It cannot approve or change anything, and the run stops and restores if the tool cancels or goes silent. See [Run requests](docs/run-requests.md).
 
 See the [runner guide](docs/runner.md) for the flow and its limits, and the [chart README](deploy/helm/tremor/README.md) for installing it and what each account can do.
 
@@ -354,7 +356,7 @@ What it does not do yet:
 - `expect`: the `--expect` value (`held` or `aborted`) the run was judged against.
 - `startedBy`: who or what started the run, from `--started-by` or `$TREMOR_STARTED_BY`. Null when neither is set. Tremor never fills it in from the operating system.
 - `scenario`: set when the record covers one scenario of a [Krkn-AI](docs/krkn-ai.md) run, cut from a longer watch. It names Krkn-AI's run, generation and scenario, and the watch in `watchRunId`. Null otherwise.
-- `abortCause`: what stopped a run early: `probe`, `kill-switch` or `interrupted`. Null if it was not stopped.
+- `abortCause`: what stopped a run early: `probe`, `kill-switch`, `interrupted` or `cancelled` (whoever [asked for the run](docs/run-requests.md) cancelled or went silent). Null if it was not stopped.
 - `runId`: names the run in the fault ledger and in markers Tremor leaves on what it changes, such as the `tremor/run-id` annotation on a cordoned node.
 - `externalRun`: the other tool's own run when Tremor could follow it, as with [Azure Chaos Studio](#azure-chaos-studio): tool, name, run id, status, start and stop times. Null otherwise.
 - `ledger`: the fault ledger entry and its state. `closed` after a full restore, `open` if `tremor recover` has work left, `not-written` if the entry could not be written and so nothing was injected.

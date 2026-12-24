@@ -106,6 +106,8 @@ With sign-in set up, approvers can approve the Experiments in the console's name
 
 Pressing Approve signs the version on your screen. If the Experiment has changed since, nothing is approved and you are asked to read it again. The runner starts the run as it does for any other approval. See [Approvals](approvals.md) for what is checked, and its limits: whoever can read the signing key can approve as anyone who has `signIn`.
 
+The console does not create or countersign approvals for [runs on demand](run-requests.md). Use `tremor approve` for those. An Experiment that has only such an approval still shows as not approved.
+
 ## What it shows
 
 | Page | What is on it |

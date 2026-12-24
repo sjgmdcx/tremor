@@ -15,6 +15,11 @@ each approval one step on:
     change windows is recorded as ``Refused``, and one that could not start within its
     deadline as ``Missed``. It stops for good when the schedule ends, or when a run
     may have left damage behind.
+``Ready``
+    The approval is for on-demand runs and some are left. It starts nothing itself: an
+    ``ExperimentRunRequest`` does, and the approval then goes through ``Starting`` and
+    ``Running``, keeps its latest runs in ``runs`` and comes back here. ``Completed`` once
+    its runs are used up or its date has passed.
 ``Starting`` -> ``Running``
     The runner has named a Job for it, then created it, and the Job is active.
 ``Completed`` / ``Failed`` / ``Refused``
@@ -25,7 +30,11 @@ each approval one step on:
     result, which usually means its pod was killed; the runner then sweeps the fault
     ledger.
 
-The runner is the only writer of status on both resources. It never injects a
+A run request is answered at once. Either its Job starts, and its status then follows that
+run, or it is ``Refused`` for good, even where an approval would wait: whoever asked is waiting
+for an answer now. ``passed`` in its status is true only for a run that held.
+
+The runner is the only writer of status on all three resources. It never injects a
 fault itself: each run happens in its own Job under a separate service account,
 and the Job checks the approval's hash and signatures again before it starts (see
 ``tremor run-resource``).
@@ -52,6 +61,7 @@ from tremor.resources import (
     EXPERIMENT_KIND,
     ExperimentApproval,
     ResourceError,
+    RunRequest,
     api_group,
     api_version,
     label_prefix,
@@ -77,9 +87,12 @@ MANAGED_BY = {"app.kubernetes.io/name": "tremor", "app.kubernetes.io/component":
 JOB_DEADLINE_MARGIN_SECONDS = 600
 #: How many past runs a standing approval lists in its status.
 RUNS_KEPT = 10
+#: How long after a request its Job may still be created. Later, nobody may be waiting.
+REQUEST_START_SECONDS = 120
 #: What each of them keeps from the status it had while it ran.
 _RUN_KEYS = (
     "scheduledAt",
+    "request",
     "phase",
     "job",
     "startedAt",
@@ -122,6 +135,16 @@ class ClusterApi(Protocol):
     def list_approvals(self, namespace: str) -> list[dict[str, Any]]: ...
 
     def list_jobs(self, namespace: str) -> list[dict[str, Any]]: ...
+
+    def list_run_requests(self, namespace: str) -> list[dict[str, Any]]: ...
+
+    def get_run_request(self, namespace: str, name: str) -> dict[str, Any] | None: ...
+
+    def patch_run_request_status(
+        self, namespace: str, name: str, status: dict[str, Any]
+    ) -> None: ...
+
+    def delete_run_request(self, namespace: str, name: str, uid: str) -> None: ...
 
     def create_job(self, namespace: str, body: dict[str, Any]) -> bool: ...
 
@@ -204,6 +227,8 @@ def _carried(status: dict[str, Any]) -> dict[str, Any]:
     kept: dict[str, Any] = {}
     if status.get("runs"):
         kept["runs"] = status["runs"]
+    if status.get("onDemand"):
+        kept["onDemand"] = status["onDemand"]
     last = (status.get("schedule") or {}).get("lastScheduledAt")
     if last:
         kept["schedule"] = {"lastScheduledAt": last}
@@ -217,22 +242,28 @@ def _with_run(status: dict[str, Any], run: dict[str, Any]) -> list[dict[str, Any
     return [record, *(status.get("runs") or [])][:RUNS_KEPT]
 
 
-def _after_scheduled_run(status: dict[str, Any]) -> dict[str, Any]:
+def _after_repeated_run(status: dict[str, Any]) -> dict[str, Any]:
     """A standing approval's status once one of its runs is over.
 
     A run that ended without a result, or whose restore failed, may have left damage. It
-    stops the schedule, so the next run never starts on top of it.
+    stops the approval, so the next run never starts on top of it.
     """
     runs = _with_run(status, status)
     if status.get("phase") == "Failed" or status.get("restoreOk") is False:
         return {
             **status,
             "phase": "Failed",
-            "message": f"{status.get('message')}. The schedule has stopped; approve the "
-            "experiment again once its target is healthy",
+            "message": f"{status.get('message')}. "
+            f"{'The schedule has' if status.get('scheduledAt') else 'On-demand runs have'} "
+            "stopped; approve the experiment again once its target is healthy",
             "runs": runs,
         }
     return {**_carried(status), "runs": runs}
+
+
+def runs_used(status: dict[str, Any]) -> int:
+    """How many on-demand runs an approval has started, from its status."""
+    return int((status.get("onDemand") or {}).get("runsUsed") or 0)
 
 
 def _newly_ended(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, Any]]:
@@ -248,7 +279,7 @@ def _newly_ended(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, Any
     phase = new.get("phase")
     if phase not in TERMINAL_PHASES or old.get("phase") in TERMINAL_PHASES:
         return []
-    # Completed without a Job is a schedule that reached its last day.
+    # Completed without a Job is a schedule or an on-demand approval that reached its end.
     return [] if phase == "Completed" and not new.get("job") else [new]
 
 
@@ -321,6 +352,7 @@ def build_job(
     job_name: str,
     image: str,
     key: str,
+    request: str | None = None,
 ) -> dict[str, Any]:
     """The Job for one approved run, passing Pod Security "restricted"."""
     settings = ctx.config.runner
@@ -344,6 +376,7 @@ def build_job(
             job_name,
             "--namespace",
             ctx.namespace,
+            *([] if request is None else ["--request", request]),
         ],
         "env": [
             {"name": "TREMOR_CONFIG", "value": f"{CONFIG_DIR}/config.yaml"},
@@ -489,6 +522,7 @@ class _Reconciler:
         ns = ctx.namespace
         self.experiments = {str(o["metadata"]["name"]): _parse(o) for o in api.list_experiments(ns)}
         self.approvals = sorted(api.list_approvals(ns), key=_created)
+        self.requests = sorted(api.list_run_requests(ns), key=_created)
         self.jobs = {str(j["metadata"]["name"]): j for j in api.list_jobs(ns)}
         self.busy_keys = {
             ((j.get("metadata") or {}).get("annotations") or {}).get(blast_radius_annotation())
@@ -501,6 +535,10 @@ class _Reconciler:
         self.current: dict[str, dict[str, Any]] = {}
         #: approval name -> desired status
         self.desired: dict[str, dict[str, Any]] = {}
+        #: experiment name -> its on-demand approvals that allow a run now, oldest first
+        self.ready: dict[str, list[dict[str, Any]]] = {}
+        #: run request name -> desired status
+        self.answers: dict[str, dict[str, Any]] = {}
         #: approval name -> what its Job said when it finished in this pass
         self.bodies: dict[str, dict[str, Any]] = {}
         self.result.experiments = {
@@ -550,7 +588,7 @@ class _Reconciler:
         if parsed is None or parsed.experiment is None or parsed.digest != apr["spec"]["specHash"]:
             return {
                 **cur,
-                "phase": "Failed" if due is None else "Missed",
+                "phase": "Failed" if due is None and not cur.get("request") else "Missed",
                 "finishedAt": _ts(self.now),
                 "message": "the Experiment changed or was removed before its Job was created",
             }
@@ -562,6 +600,9 @@ class _Reconciler:
                 "finishedAt": _ts(self.now),
                 "message": f"Job {cur['job']} could not be created in time",
             }
+        gone = self._requester_gone(cur)
+        if gone is not None:
+            return {**cur, "phase": "Missed", "finishedAt": _ts(self.now), "message": gone}
         image = self.ctx.job_image
         key = blast_radius_key(parsed.experiment)
         if image is None:
@@ -577,7 +618,14 @@ class _Reconciler:
         if parsed.experiment is None:
             return
         body = build_job(
-            parsed.obj, parsed.experiment, apr, self.ctx, job_name=job_name, image=image, key=key
+            parsed.obj,
+            parsed.experiment,
+            apr,
+            self.ctx,
+            job_name=job_name,
+            image=image,
+            key=key,
+            request=((apr.get("status") or {}).get("request") or {}).get("name"),
         )
         self.busy_keys.add(key)
         try:
@@ -609,6 +657,9 @@ class _Reconciler:
                 "phase": "Stale",
                 "message": f"Experiment {name!r} has changed since it was approved",
             }, None
+        ended = self._on_demand_ended(approval)
+        if ended is not None:
+            return {"phase": "Completed", "message": ended}, None
         try:
             authenticate(
                 approval,
@@ -622,6 +673,20 @@ class _Reconciler:
             return {"phase": "Refused", "message": str(exc)[:1000]}, None
         return None, parsed
 
+    def _on_demand_ended(self, approval: ExperimentApproval) -> str | None:
+        """Why an approval for on-demand runs allows no more of them, or None."""
+        limits = approval.spec.on_demand
+        if limits is None:
+            return None
+        if self.now >= limits.until:
+            return f"on-demand runs ended on {_ts(limits.until)}"
+        used = runs_used(self.current.get(approval.metadata.name) or {})
+        if used >= limits.max_runs:
+            if limits.max_runs == 1:
+                return "the only run of this approval has been used"
+            return f"all {limits.max_runs} runs of this approval have been used"
+        return None
+
     def approvals_pass(self) -> None:
         candidates: dict[str, list[dict[str, Any]]] = {}
         in_flight: set[str] = set()
@@ -634,8 +699,8 @@ class _Reconciler:
             if cur.get("job") and cur.get("phase") in IN_FLIGHT_PHASES:
                 cur = self._follow(apr, cur)
                 over = cur.get("phase") not in IN_FLIGHT_PHASES
-                if over and cur.get("scheduledAt"):
-                    cur = _after_scheduled_run(cur)
+                if over and (cur.get("scheduledAt") or cur.get("request")):
+                    cur = _after_repeated_run(cur)
                 if "phase" in cur:
                     self.desired[name] = cur
                     if not over:
@@ -648,7 +713,11 @@ class _Reconciler:
                 continue
             if parsed is None:
                 continue
-            candidates.setdefault(str(parsed.obj["metadata"]["name"]), []).append(apr)
+            exp_name = str(parsed.obj["metadata"]["name"])
+            if (apr["spec"].get("onDemand")) is not None:
+                self._stand_ready(exp_name, apr)
+                continue
+            candidates.setdefault(exp_name, []).append(apr)
         for exp_name, waiting in candidates.items():
             self._start_one(exp_name, waiting, exp_name in in_flight)
 
@@ -818,6 +887,160 @@ class _Reconciler:
             "message": f"the next run will be refused: {blocked}" if blocked else None,
         }
 
+    # --- run requests -----------------------------------------------------------------
+
+    def _stand_ready(self, exp_name: str, apr: dict[str, Any]) -> None:
+        name = str(apr["metadata"]["name"])
+        kept = _carried(self.current.get(name) or {})
+        limits = ExperimentApproval.from_resource(apr).spec.on_demand
+        if limits is None:
+            return
+        left = limits.max_runs - runs_used(kept)
+        self.desired[name] = {
+            **kept,
+            "phase": "Ready",
+            "message": f"{left} of {limits.max_runs} runs left, until {_ts(limits.until)}",
+        }
+        self.ready.setdefault(exp_name, []).append(apr)
+
+    def _requester_gone(self, cur: dict[str, Any]) -> str | None:
+        """Why a Job named for a request and not created yet must not be, or None."""
+        wanted = cur.get("request")
+        if not wanted:
+            return None
+        named = _time(cur.get("startedAt"))
+        if named is not None and self.now - named > timedelta(seconds=REQUEST_START_SECONDS):
+            return f"Job {cur['job']} could not be created in time"
+        for req in self.requests:
+            if req["metadata"].get("uid") == wanted.get("uid"):
+                cancelled = (req.get("spec") or {}).get("cancel")
+                return "cancelled before it started" if cancelled else None
+        return "the run request was deleted before its run started"
+
+    def requests_pass(self) -> None:
+        for req in self.requests:
+            cur = dict(req.get("status") or {})
+            if cur.get("phase") in TERMINAL_PHASES:
+                self._tidy(req, cur)
+            else:
+                self.answers[str(req["metadata"]["name"])] = self._answer(req, cur)
+
+    def _tidy(self, req: dict[str, Any], status: dict[str, Any]) -> None:
+        """Remove an answered request once its Job would be gone too."""
+        ended = _time(status.get("finishedAt"))
+        keep = timedelta(seconds=self.ctx.config.runner.job_ttl_seconds)
+        if ended is None or self.now - ended <= keep:
+            return
+        meta = req["metadata"]
+        try:
+            self.api.delete_run_request(self.ctx.namespace, meta["name"], str(meta.get("uid")))
+        except Exception as exc:
+            log.warning("cannot remove run request %s: %s", meta["name"], exc)
+
+    def _answer(self, req: dict[str, Any], cur: dict[str, Any]) -> dict[str, Any]:
+        experiment = str((req.get("spec") or {}).get("experiment"))
+        # Known from the request alone, so a run is found again even if the runner died
+        # before it wrote the request's status.
+        job_name = cur.get("job") or job_name_for(experiment, str(req["metadata"].get("uid")))
+        run = self._run_of(job_name)
+        if run is not None:
+            return run
+        if cur.get("job"):
+            return {
+                **cur,
+                "phase": "Failed",
+                "finishedAt": _ts(self.now),
+                "passed": False,
+                "message": f"approval {cur.get('approval')} was deleted during the run, so how "
+                f"Job {job_name} ended is not known here",
+            }
+        refusal = self._start_requested(req, experiment, job_name)
+        run = self._run_of(job_name)
+        if run is not None:
+            return run
+        return {
+            "phase": "Refused",
+            "finishedAt": _ts(self.now),
+            "passed": False,
+            **(refusal or {"message": "the run could not be started"}),
+        }
+
+    def _run_of(self, job_name: str) -> dict[str, Any] | None:
+        """A request's status, from the approval that its run is recorded on."""
+        for apr in self.approvals:
+            name = str(apr["metadata"]["name"])
+            status = self.desired.get(name, apr.get("status") or {})
+            for run in (*(status.get("runs") or []), status):
+                if run.get("job") != job_name:
+                    continue
+                answer = {k: run[k] for k in _RUN_KEYS if k != "request" and k in run}
+                answer["approval"] = name
+                if answer.get("phase") not in IN_FLIGHT_PHASES:
+                    if answer.get("phase") == "Missed":
+                        answer["phase"] = "Refused"
+                    answer["passed"] = answer.get("verdict") == Verdict.HELD.value
+                return answer
+        return None
+
+    def _start_requested(
+        self, req: dict[str, Any], exp_name: str, job_name: str
+    ) -> dict[str, Any] | None:
+        """Start the run a new request asks for, or say why not."""
+        try:
+            request = RunRequest.from_resource(req)
+        except ResourceError as exc:
+            return {"message": str(exc)[:1000]}
+        if request.spec.cancel:
+            return {"message": "cancelled before it started"}
+        created = _time(req["metadata"].get("creationTimestamp"))
+        if created is None or self.now - created > timedelta(seconds=REQUEST_START_SECONDS):
+            return {"message": f"the runner did not see it within {REQUEST_START_SECONDS}s"}
+        parsed = self.experiments.get(exp_name)
+        if parsed is None:
+            return {"message": f"no Experiment named {exp_name!r} here"}
+        if parsed.experiment is None:
+            return {"message": f"Experiment {exp_name!r} is invalid; see its status"}
+        ready = self.ready.get(exp_name)
+        if not ready:
+            return {"message": self._why_not_ready(exp_name)}
+        refusal = refuse_now(self.ctx.config.change_windows, parsed.experiment, self.now)
+        if refusal is not None:
+            return {"message": refusal.message[:1000], "refusal": refusal.to_status()}
+        held_back = self._held_back(parsed.experiment)
+        if held_back is not None:
+            return {"message": held_back}
+        if self.ctx.job_image is None:
+            return {"message": "no image for run Jobs: see the runner's configuration"}
+        apr = ready.pop(0)
+        kept = _carried(self.current.get(str(apr["metadata"]["name"])) or {})
+        asked_by = {
+            "name": request.metadata.name,
+            "uid": request.metadata.uid,
+            "requestedBy": request.spec.requested_by,
+        }
+        extra = {
+            **kept,
+            "request": _clean(asked_by),
+            # Counted before the Job exists, so no crash can give a run away for free.
+            "onDemand": {"runsUsed": runs_used(kept) + 1},
+        }
+        self._launch(parsed, parsed.experiment, apr, job_name, extra)
+        return None
+
+    def _why_not_ready(self, exp_name: str) -> str:
+        found = [
+            (str(a["metadata"]["name"]), self.desired.get(a["metadata"]["name"]) or {})
+            for a in self.approvals
+            if (a.get("spec") or {}).get("experiment") == exp_name
+            and a["spec"].get("onDemand") is not None
+        ]
+        if any(s.get("phase") in IN_FLIGHT_PHASES for _, s in found):
+            return f"another requested run of {exp_name!r} is in progress"
+        if not found:
+            return f"nobody has approved {exp_name!r} for on-demand runs"
+        name, status = found[-1]
+        return f"approval {name} is {status.get('phase')}: {status.get('message')}"[:1000]
+
     # --- experiments ----------------------------------------------------------------
 
     def _experiment_status(self, exp_name: str, parsed: _Parsed) -> dict[str, Any]:
@@ -876,6 +1099,9 @@ class _Reconciler:
         waiting = [s for _, s in mine if s.get("phase") == "Waiting"]
         if waiting:
             return {**base, "phase": "Waiting", "message": waiting[0].get("message")}
+        ready = [s for _, s in mine if s.get("phase") == "Ready"]
+        if ready:
+            return {**base, "phase": "Ready", "message": ready[0].get("message")}
         if last is not None:
             phase = "Completed" if last[1].get("phase") == "Completed" else "Failed"
             return {**base, "phase": phase, "message": last[1].get("message")}
@@ -926,6 +1152,15 @@ class _Reconciler:
                     self._write_approval(apr, self.desired[name])
                 except Exception as exc:
                     log.warning("cannot update status of approval %s: %s", name, exc)
+        for req in self.requests:
+            name = str(req["metadata"]["name"])
+            old, new = req.get("status") or {}, _clean(self.answers.get(name) or {})
+            if name not in self.answers or new == old:
+                continue
+            try:
+                self.api.patch_run_request_status(self.ctx.namespace, name, merge_patch(old, new))
+            except Exception as exc:
+                log.warning("cannot update status of run request %s: %s", name, exc)
         for exp_name, parsed in self.experiments.items():
             status = _clean(self._experiment_status(exp_name, parsed))
             old = parsed.obj.get("status") or {}
@@ -945,6 +1180,7 @@ def reconcile_once(
     """One pass over the runner's namespace."""
     r = _Reconciler(api, leases, ctx, now or datetime.now(timezone.utc))
     r.approvals_pass()
+    r.requests_pass()
     r.write_all()
     r.result.running = sum(s.get("phase") in IN_FLIGHT_PHASES for s in r.desired.values())
     return r.result
