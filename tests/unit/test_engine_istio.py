@@ -135,7 +135,7 @@ def test_no_istio_is_said_plainly(valid_yaml: str) -> None:
         mesh.engine.inject(_exp(valid_yaml))
 
 
-# --- what may be hit ----------------------------------------------------------------------
+# --- what may be hit --------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -208,7 +208,7 @@ def test_ambient_pods_need_a_waypoint(valid_yaml: str) -> None:
         Mesh(core=core).engine.inject(_exp(valid_yaml))
 
 
-# --- routing that is already there ------------------------------------------------------------
+# --- routing that is already there ------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -275,7 +275,7 @@ def test_a_gateway_api_route_on_the_service_is_refused(valid_yaml: str, plural: 
     assert Mesh().engine.inject(_exp(valid_yaml)).targets
 
 
-# --- patching somebody else's --------------------------------------------------------------------
+# --- patching somebody else's -----------------------------------------------------------
 
 
 def test_with_patch_existing_the_fault_goes_on_every_route(valid_yaml: str) -> None:
@@ -352,7 +352,7 @@ def test_a_change_made_while_checking_stops_the_patch(valid_yaml: str) -> None:
     assert "fault" not in json.dumps(mesh.vs())
 
 
-# --- ending it --------------------------------------------------------------------------------------
+# --- ending it --------------------------------------------------------------------------
 
 
 def test_restore_deletes_what_was_created_and_waits_for_the_proxies(valid_yaml: str) -> None:
@@ -381,7 +381,7 @@ def test_halt_ends_the_fault_and_can_be_repeated(valid_yaml: str) -> None:
         mesh, exp = Mesh(existing=existing), _exp(valid_yaml, patchExisting=True)
         injection = mesh.engine.inject(exp)
         assert mesh.engine.halt(injection)
-        assert "fault" not in json.dumps(mesh.objects.objects)
+        assert not any("fault" in json.dumps(vs) for vs in mesh.objects.objects.values())
         assert mesh.engine.halt(injection)
         assert mesh.engine.restore(exp, None).ok
 
@@ -427,7 +427,7 @@ def test_restore_without_an_injection_only_checks_the_pods(valid_yaml: str) -> N
     assert mesh.clock() == 0
 
 
-# --- was the fault there to the end? -----------------------------------------------------------------
+# --- was the fault there to the end? ----------------------------------------------------
 
 
 def test_a_fault_that_is_still_there_raises_no_doubt(valid_yaml: str) -> None:
@@ -442,7 +442,8 @@ def test_a_gitops_controller_putting_the_routes_back_is_noticed(valid_yaml: str)
     injection = mesh.engine.inject(_exp(valid_yaml, patchExisting=True))
     mesh.objects.add({**virtual_service(), "metadata": mesh.vs()["metadata"]})
     doubt = mesh.engine.fault_doubt(injection)
-    assert doubt is not None and "GitOps" in doubt
+    assert doubt is not None
+    assert "GitOps" in doubt
 
 
 def test_losing_the_created_object_or_the_api_is_doubt_too(valid_yaml: str) -> None:
@@ -454,7 +455,7 @@ def test_losing_the_created_object_or_the_api_is_doubt_too(valid_yaml: str) -> N
     assert "gone" in (mesh.engine.fault_doubt(injection) or "")
 
 
-# --- undo from the ledger, after the run died -----------------------------------------------------------
+# --- undo from the ledger, after the run died -------------------------------------------
 
 
 def _patched(valid_yaml: str) -> tuple[Mesh, UndoAction]:

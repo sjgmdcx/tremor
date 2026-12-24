@@ -390,7 +390,8 @@ def test_a_fault_that_ended_early_proves_nothing(valid_yaml: str) -> None:
     assert (result.verdict, result.status) == (Verdict.INCONCLUSIVE, RunStatus.FAILED)
     assert result.error == "something put the routes back"
     assert engine.calls.index("fault_doubt") < engine.calls.index("restore")
-    assert result.restore is not None and result.restore.ok
+    assert result.restore is not None
+    assert result.restore.ok
 
 
 def test_a_fault_that_lasted_leaves_the_verdict_alone(valid_yaml: str) -> None:

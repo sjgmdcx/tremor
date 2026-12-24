@@ -263,6 +263,7 @@ def build_undoers(context: str | None) -> dict[str, Undoer]:
     from tremor.engines.chaosd import HttpsChaosdClient
     from tremor.engines.cloud import build_vm_adapter
     from tremor.engines.control_plane import DockerNodeShell, manifest_undoer
+    from tremor.engines.istio import created_undoer, patched_undoer
     from tremor.engines.nodes import chaosd_undoer, uncordon_undoer, vm_undoer
     from tremor.engines.workloads import replicas_undoer, restart_undoer
 
@@ -290,6 +291,12 @@ def build_undoers(context: str | None) -> dict[str, Undoer]:
         "recover-chaosd": chaosd,
         "restore-manifest": manifest_undoer(DockerNodeShell()),
         "restore-replicas": lambda a: replicas_undoer(client.AppsV1Api(api_client()))(a),
+        "delete-virtual-service": lambda a: created_undoer(client.CustomObjectsApi(api_client()))(
+            a
+        ),
+        "restore-virtual-service": lambda a: patched_undoer(client.CustomObjectsApi(api_client()))(
+            a
+        ),
         "undo-restart": lambda a: restart_undoer(client.AppsV1Api(api_client()))(a),
     }
     return _Undoers(builtin, context)

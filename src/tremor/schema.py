@@ -697,6 +697,9 @@ class _HttpFault(_Fault):
     #: A Service in the blast radius's namespace. Exactly one of this and ``route``.
     service: DnsLabel | None = None
     route: HttpRoute | None = None
+    #: With ``service``: if the mesh already has routing for it, add the fault to that instead
+    #: of refusing. The object is somebody else's, so this has to be asked for.
+    patch_existing: bool | None = None
 
     @model_validator(mode="after")
     def _one_target(self) -> _HttpFault:
@@ -704,6 +707,8 @@ class _HttpFault(_Fault):
             raise ValueError(
                 f"{getattr(self, 'type', 'fault')} needs exactly one of service or route"
             )
+        if self.patch_existing is not None and self.service is None:
+            raise ValueError("patchExisting applies only to service")
         return self
 
     @property
@@ -714,7 +719,8 @@ class _HttpFault(_Fault):
         return f"service/{self.service}"
 
     def _requests(self) -> str:
-        return f"{self.percent:g}% of requests to {self.ref}"
+        text = f"{self.percent:g}% of requests to {self.ref}"
+        return f"{text} (may change routing Tremor did not create)" if self.patch_existing else text
 
 
 class HttpDelayFault(_HttpFault):

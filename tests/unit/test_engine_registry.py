@@ -96,7 +96,7 @@ def test_every_schema_field_is_honoured_by_some_engine() -> None:
 
 def test_a_pod_delete_heals_and_cannot_be_halted() -> None:
     registry = EngineRegistry(ToolConfig())
-    for name in BUILTIN_ENGINES:
+    for name in ("kubernetes", "chaos-mesh"):
         support = registry.load(name).faults["pod-delete"]
         assert (support.halt, support.undo) == (False, "heals")
     assert registry.load("chaos-mesh").faults["network-loss"].undo == "reverts"
@@ -309,7 +309,7 @@ def test_an_engine_can_refuse_a_value_it_cannot_express(valid_yaml: str) -> None
 
 
 def test_an_unknown_engine_is_refused(valid_yaml: str) -> None:
-    with pytest.raises(EngineChoiceError, match=r"'nope'.*chaos-mesh, kubernetes"):
+    with pytest.raises(EngineChoiceError, match=r"'nope'.*chaos-mesh, istio, kubernetes"):
         _choose(_exp(valid_yaml), flag="nope")
 
 

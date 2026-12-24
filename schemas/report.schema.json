@@ -552,6 +552,18 @@
           ],
           "default": null
         },
+        "patchExisting": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Patchexisting"
+        },
         "type": {
           "const": "http-abort",
           "title": "Type",
@@ -618,6 +630,18 @@
             }
           ],
           "default": null
+        },
+        "patchExisting": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Patchexisting"
         },
         "type": {
           "const": "http-delay",
