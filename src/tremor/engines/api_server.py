@@ -3,11 +3,11 @@
 Where the API server is. A pod normally calls the ``kubernetes`` Service. With kube-proxy
 its packets carry the Service's address until they leave the pod. Cilium's socket load
 balancer swaps in the real address before the packet exists. Some platforms hand pods a
-domain name instead. Chaos Mesh matches packets inside the pod, so the fault has to name
+domain name instead. The engines match packets inside the pod, so the fault has to name
 every address the pod could be using, or it could silently do nothing.
 
-Whether the fault can still be undone. The API server, Tremor and Chaos Mesh all have to
-keep working while the fault is on, because that is how it is taken off again.
+Whether the fault can still be undone. The API server, Tremor and the tool that injects all
+have to keep working while the fault is on, because that is how it is taken off again.
 """
 
 from __future__ import annotations
@@ -27,8 +27,10 @@ _PORT_VARIABLE = "KUBERNETES_SERVICE_PORT"
 _UNDO_PODS = {
     ("app.kubernetes.io/name", "chaos-mesh"): "Chaos Mesh",
     ("app.kubernetes.io/part-of", "chaos-mesh"): "Chaos Mesh",
+    ("app.kubernetes.io/name", "litmus"): "LitmusChaos",
+    ("app.kubernetes.io/part-of", "litmus"): "LitmusChaos",
     ("app.kubernetes.io/name", "tremor"): "Tremor",
-    # On GKE and AKS the API server reaches Chaos Mesh's webhooks through these.
+    # On GKE and AKS the API server reaches webhooks through these.
     ("k8s-app", "konnectivity-agent"): "the API server's tunnel into the cluster",
 }
 
@@ -36,6 +38,7 @@ _UNDO_PODS = {
 #: is every resource in the group.
 _UNDO_WRITES = (
     ("chaos-mesh.org", None),
+    ("litmuschaos.io", None),
     ("coordination.k8s.io", "leases"),
     ("", "configmaps"),
 )
@@ -80,7 +83,7 @@ def _named_in(pod: Any, default_port: int) -> list[str]:
 def api_server_targets(
     core_v1: Any, discovery_v1: Any, pods: list[Any], *, timeout: float
 ) -> list[str]:
-    """Every address the pods could reach the API server at, as Chaos Mesh external targets.
+    """Every address the pods could reach the API server at, as ``address/bits`` or ``host:port``.
 
     The Service address belongs to nothing else, so it is named whole. The others carry a
     port: on a cluster that runs its own control plane they are nodes, and the kubelet's

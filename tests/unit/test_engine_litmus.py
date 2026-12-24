@@ -9,9 +9,10 @@ from typing import Any
 
 import pytest
 import yaml
-from tremor.engines.litmus import LitmusEngine, chaos_engine_undoer, check_supported
 
 from tremor.engines.base import EngineError, UndoAction
+from tremor.engines.litmus import LitmusEngine, chaos_engine_undoer
+from tremor.engines.litmus_faults import check_supported
 from tremor.schema import Experiment, parse_experiment
 from tremor.toolconfig import LitmusConfig
 
@@ -246,7 +247,7 @@ def test_an_api_server_litmus_could_not_match_is_refused(valid_yaml: str) -> Non
     named.spec.containers[0].env = [
         SimpleNamespace(name="KUBERNETES_SERVICE_HOST", value="api.example.com")
     ]
-    with pytest.raises(EngineError, match="api.example.com.*IPv4"):
+    with pytest.raises(EngineError, match=r"IPv4.*api\.example\.com"):
         _at_api_server(valid_yaml, named)
     with pytest.raises(EngineError, match="IPv4"):
         _at_api_server(valid_yaml, pod("demo-a"), slices=[make_slice(["fd00::1"])])
@@ -327,8 +328,27 @@ def test_it_waits_until_litmus_says_every_pod_is_hit(valid_yaml: str) -> None:
 
 def test_a_pod_litmus_did_not_hit_is_an_error_not_a_guess(valid_yaml: str) -> None:
     rig = Rig(never_injected=("demo-a", "demo-b", "demo-c"))
-    with pytest.raises(EngineError, match="not injected after 180s.*demo-"):
+    with pytest.raises(EngineError, match=r"not injected after 180s.*demo-"):
         rig.engine.inject(_exp(valid_yaml, LATENCY))
+
+
+def test_stress_that_ended_between_two_looks_was_still_injected(valid_yaml: str) -> None:
+    """Too much memory gets the container killed at once, and Litmus notes both in a row."""
+    rig = Rig()
+    create = rig.litmus.create_namespaced_custom_object
+
+    def quick(*args: Any, **kwargs: Any) -> Any:
+        body = create(*args, **kwargs)
+        name = body["metadata"]["name"]
+        rig.litmus.get_namespaced_custom_object(
+            "litmuschaos.io", "v1alpha1", LITMUS_NS, "chaosengines", name
+        )
+        rig.litmus.end(name)
+        rig.litmus.engines[name] = body
+        return body
+
+    rig.litmus.create_namespaced_custom_object = quick  # type: ignore[method-assign]
+    assert rig.engine.inject(_exp(valid_yaml, MEMORY)).targets
 
 
 def test_the_reason_litmus_gives_reaches_the_error(valid_yaml: str) -> None:

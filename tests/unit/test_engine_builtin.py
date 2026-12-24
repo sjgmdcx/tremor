@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from tremor.engines.litmus import LitmusEngine
 
 from tremor.engines import builtin
 from tremor.engines.base import RecordsUndo
@@ -14,6 +13,7 @@ from tremor.engines.control_plane import ControlPlaneEngine
 from tremor.engines.envoy_gateway import EnvoyGatewayEngine
 from tremor.engines.istio import IstioEngine
 from tremor.engines.kubernetes import KubernetesEngine
+from tremor.engines.litmus import LitmusEngine
 from tremor.engines.nodes import NodeEngine
 from tremor.engines.registry import EngineRequest
 from tremor.engines.workloads import WorkloadEngine

@@ -215,7 +215,7 @@ class KubernetesEngine:
         self._so_far = None
         fault = experiment.fault
         if not isinstance(fault, PodDeleteFault):
-            hint = "; it needs --engine chaos-mesh" if is_in_pod_fault(experiment) else ""
+            hint = "; it needs --engine chaos-mesh or litmus" if is_in_pod_fault(experiment) else ""
             raise EngineError(f"the {self.name} pod engine cannot run fault {fault.type!r}{hint}")
         br = experiment.blast_radius
         eligible = self.eligible(experiment)
