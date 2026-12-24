@@ -21,7 +21,8 @@ with ``metadata.description`` moved to ``spec.description`` because Kubernetes
 drops unknown metadata keys. Tremor still reads old files and ``tremor convert``
 rewrites them.
 
-An ``ExperimentApproval`` approves one exact spec, by hash, for one run. Who approved is
+An ``ExperimentApproval`` approves one exact spec, by hash, for one run, for every run on
+its schedule, or with ``onDemand`` for a limited number of requested ones. Who approved is
 proved by its signatures; see :mod:`tremor.signed_approval`. The hash
 covers the experiment's name and its spec as JSON with sorted keys, so it is the
 same whether it is worked out from a file or from the object the API server
@@ -57,6 +58,8 @@ EXPERIMENT_KIND = "Experiment"
 EXPERIMENT_PLURAL = "experiments"
 APPROVAL_KIND = "ExperimentApproval"
 APPROVAL_PLURAL = "experimentapprovals"
+RUN_REQUEST_KIND = "ExperimentRunRequest"
+RUN_REQUEST_PLURAL = "experimentrunrequests"
 
 
 def api_version(group: str | None = None) -> str:
@@ -72,7 +75,7 @@ def label_prefix() -> str:
 _DNS_LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
 
 DocumentFormat = Literal["resource", "legacy", "other-group", "unknown"]
-_KINDS = ("Experiment", "ExperimentApproval")
+_KINDS = (EXPERIMENT_KIND, APPROVAL_KIND, RUN_REQUEST_KIND)
 
 
 class ResourceError(ValueError):
@@ -256,6 +259,25 @@ class ApprovalSignature(_Model):
     signature: Annotated[str, StringConstraints(min_length=1, max_length=MAX_SIGNATURE_LENGTH)]
 
 
+#: The most runs one on-demand approval may allow.
+MAX_ON_DEMAND_RUNS = 1000
+
+
+class OnDemand(_Model):
+    """Lets other tools ask for runs of the approved spec; see :mod:`tremor.run_request`.
+
+    Such an approval starts nothing itself. Both limits are part of what is signed.
+    """
+
+    max_runs: int = Field(ge=1, le=MAX_ON_DEMAND_RUNS)
+    #: No run starts at or after this time.
+    until: AwareDatetime
+
+    def describe(self) -> str:
+        runs = "1 run" if self.max_runs == 1 else f"up to {self.max_runs} runs"
+        return f"{runs}, started before {self.until.isoformat().replace('+00:00', 'Z')}"
+
+
 class ApprovalSpec(_Model):
     #: Name of the Experiment in the same namespace.
     experiment: DnsLabel
@@ -264,6 +286,7 @@ class ApprovalSpec(_Model):
     approved_by: NonBlank
     approved_at: datetime | None = None
     note: str | None = Field(default=None, max_length=2000)
+    on_demand: OnDemand | None = None
     #: Proof of who approved. The runner refuses an approval without one.
     signatures: list[ApprovalSignature] = Field(default_factory=list, max_length=MAX_SIGNATURES)
 
@@ -293,6 +316,70 @@ class ExperimentApproval(BaseModel):
             raise ResourceError(f"invalid {APPROVAL_KIND}: {exc}") from exc
 
 
+#: How long a requester may be silent, in seconds, before its run stops.
+DEFAULT_HEARTBEAT_SECONDS = 60
+MIN_HEARTBEAT_SECONDS = 15
+MAX_HEARTBEAT_SECONDS = 300
+#: It ends up in reports, so it is one short plain line.
+REQUESTED_BY_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9 ._:/@-]{0,99}$"
+
+
+class RunRequestSpec(_Model):
+    #: Name of the Experiment in the same namespace.
+    experiment: DnsLabel
+    #: Which tool asks, and for what. A claim: the API server's audit log has the account.
+    requested_by: Annotated[str, StringConstraints(pattern=REQUESTED_BY_PATTERN)] | None = None
+    heartbeat_seconds: int = Field(
+        default=DEFAULT_HEARTBEAT_SECONDS, ge=MIN_HEARTBEAT_SECONDS, le=MAX_HEARTBEAT_SECONDS
+    )
+    #: Changed by the requester every few seconds. Only that it changes matters.
+    heartbeat_at: AwareDatetime | None = None
+    cancel: bool = False
+
+
+class RunRequest(BaseModel):
+    """Asks for one run that an on-demand approval allows; see :mod:`tremor.run_request`."""
+
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+    metadata: ApprovalMeta
+    spec: RunRequestSpec
+    status: dict[str, Any] = Field(default_factory=dict)
+
+    @classmethod
+    def from_resource(cls, obj: dict[str, Any]) -> RunRequest:
+        if obj.get("kind", RUN_REQUEST_KIND) != RUN_REQUEST_KIND:
+            raise ResourceError(f"kind must be {RUN_REQUEST_KIND}")
+        try:
+            return cls.model_validate(obj)
+        except ValidationError as exc:
+            raise ResourceError(f"invalid {RUN_REQUEST_KIND}: {exc}") from exc
+
+
+def run_request_manifest(
+    experiment: str,
+    *,
+    name: str,
+    namespace: str | None = None,
+    requested_by: str | None = None,
+    heartbeat_seconds: int | None = None,
+) -> dict[str, Any]:
+    """An ExperimentRunRequest, ready to create."""
+    if not _DNS_LABEL.fullmatch(name):
+        raise ResourceError(f"request name {name!r} must be a DNS label")
+    spec: dict[str, Any] = {"experiment": experiment}
+    if requested_by:
+        spec["requestedBy"] = requested_by
+    if heartbeat_seconds is not None:
+        spec["heartbeatSeconds"] = heartbeat_seconds
+    meta: dict[str, Any] = {"name": name}
+    if namespace:
+        meta["namespace"] = namespace
+    doc = {"apiVersion": api_version(), "kind": RUN_REQUEST_KIND, "metadata": meta, "spec": spec}
+    RunRequest.from_resource(doc)
+    return doc
+
+
 def default_approval_name(experiment: str, digest: str, now: datetime) -> str:
     """``<experiment>-<hash prefix>-<UTC minute>``: unique per approval, at most 63 characters."""
     stamp = now.strftime("%Y%m%d%H%M")
@@ -307,6 +394,7 @@ def approval_manifest(
     note: str | None = None,
     namespace: str | None = None,
     approved_at: datetime | None = None,
+    on_demand: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """An ExperimentApproval for this exact Experiment resource, ready to commit."""
     if not _DNS_LABEL.fullmatch(approval_name):
@@ -323,6 +411,8 @@ def approval_manifest(
         body["approvedAt"] = approved_at.isoformat(timespec="seconds").replace("+00:00", "Z")
     if note:
         body["note"] = note
+    if on_demand is not None:
+        body["onDemand"] = dict(on_demand)
     meta: dict[str, Any] = {"name": approval_name}
     if namespace:
         meta["namespace"] = namespace

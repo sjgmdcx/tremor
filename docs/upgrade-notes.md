@@ -18,6 +18,19 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 - Run Jobs get `TREMOR_RUNNER_IMAGE`, set to the image they run.
 - `examples/kind/cluster.yaml` maps one more port, 30084. A kind cluster made earlier has to be created again to run the Toxiproxy examples.
 
+## Run requests from other tools
+
+**New**
+
+- Another tool can ask the runner for a run with `tremor request` or an `ExperimentRunRequest`, and gets the verdict back. It needs an approval signed for runs on demand (`tremor approve --as-resource --on-demand-runs N --until DATE`). See [Run requests](run-requests.md). Approvals signed before stay valid and mean what they did.
+- There is a new CRD, `ExperimentRunRequest`, and `ExperimentApproval` accepts `spec.onDemand`. Apply the CRDs again if you do not install them with the chart. Without the new one the runner works as before and answers no requests.
+- The chart takes `runRequests.requesters`, empty by default. The runner may now read and delete run requests and patch their status, and run Jobs may read them. If you manage RBAC yourself, add those rules.
+
+**Changed behaviour**
+
+- `abortCause` in the run record and `cause` in `tremor_aborts_total` can be `cancelled`. Update anything that lists the known values.
+- An approval can be in the phase `Ready`.
+
 ## HTTP faults through Istio
 
 **New**

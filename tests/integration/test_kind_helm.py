@@ -17,6 +17,7 @@ import re
 import socket
 import ssl
 import subprocess
+import sys
 import time
 import urllib.request
 from collections.abc import Callable, Iterator
@@ -80,9 +81,10 @@ def kubectl(*args: str, stdin: str | None = None, check: bool = True) -> str:
 
 def can_i(who: str, verb: str, resource: str, namespace: str | None = None) -> bool:
     ns = ["--namespace", namespace] if namespace else []
-    if "/" in resource:  # kubectl reads type/name, so name the subresource apart
-        resource, subresource = resource.split("/")
-        ns.append(f"--subresource={subresource}")
+    kind, _, rest = resource.partition("/")
+    if rest in ("scale", "proxy"):  # kubectl reads type/name, so name the subresource apart
+        resource = kind
+        ns.append(f"--subresource={rest}")
     out = kubectl("auth", "can-i", verb, resource, f"--as={who}", *ns, check=False)
     return out.strip().splitlines()[0] == "yes"
 
@@ -1146,9 +1148,9 @@ def _start(tmp_path: Path, duration: str | None = None, *, signed: bool = True, 
     return _approve(path, signed=signed)
 
 
-def _approve(path: Path, *, signed: bool = True) -> str:
+def _approve(path: Path, *extra: str, signed: bool = True) -> str:
     name = f"demo-in-cluster-ci-{time.time_ns()}"
-    args = ["approve", str(path), "--as-resource", "--by", "ci"]
+    args = ["approve", str(path), "--as-resource", "--by", "ci", *extra]
     if signed:
         args += ["--sign-with", str(APPROVER_KEY)]
     buf = io.StringIO()
@@ -1551,3 +1553,107 @@ def test_the_kill_switch_stops_a_run_and_holds_the_next(
         kubectl("-n", NS, "delete", f"{APPROVAL_PLURAL}.{api_group()}", second, "--wait=true")
     finally:
         assert cli.main(["resume", *where]) == 0
+
+
+# --- runs that another tool asks for ----------------------------------------------------
+
+STEP = "system:serviceaccount:tremor-demo:chaos-step"
+
+
+@pytest.fixture
+def step_kubeconfig(tmp_path: Path) -> Path:
+    """Credentials of the account in runRequests.requesters, and of nothing else."""
+    account = {
+        "apiVersion": "v1",
+        "kind": "ServiceAccount",
+        "metadata": {"name": "chaos-step", "namespace": "tremor-demo"},
+    }
+    kubectl("apply", "-f", "-", stdin=yaml.safe_dump(account))
+    token = kubectl("-n", "tremor-demo", "create", "token", "chaos-step").strip()
+    config = json.loads(kubectl("config", "view", "--minify", "--flatten", "--raw", "-o", "json"))
+    config["users"] = [{"name": config["users"][0]["name"], "user": {"token": token}}]
+    path = tmp_path / "step.kubeconfig"
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    path.chmod(0o600)
+    return path
+
+
+def _ask(kubeconfig: Path, *extra: str) -> subprocess.Popen[str]:
+    command = [sys.executable, "-m", "tremor.cli", "request", "demo-in-cluster"]
+    command += ["--namespace", NS, "--requested-by", "ci step", "--json", *extra]
+    return subprocess.Popen(  # noqa: S603
+        command,
+        env={**os.environ, "KUBECONFIG": str(kubeconfig)},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+
+def _on_demand(tmp_path: Path, runs: int, duration: str = "20s") -> str:
+    """An approval of the demo experiment that waits to be asked."""
+    first = _start(tmp_path, duration=duration, signed=False)
+    kubectl("-n", NS, "delete", f"{APPROVAL_PLURAL}.{api_group()}", first)
+    until = (datetime.now(timezone.utc) + timedelta(days=1)).date().isoformat()
+    limits = ("--on-demand-runs", str(runs), "--until", until)
+    name = _approve(tmp_path / "experiment.yaml", *limits)
+    status = _wait_for(name, {"Ready", *FINISHED}, seconds=60)
+    assert status["phase"] == "Ready", status
+    assert "job" not in status
+    return name
+
+
+def test_a_step_may_ask_and_nothing_else(step_kubeconfig: Path) -> None:
+    requests = f"experimentrunrequests.{api_group()}"
+    assert can_i(STEP, "create", requests, NS)
+    assert not can_i(STEP, "create", f"{APPROVAL_PLURAL}.{api_group()}", NS)
+    assert not can_i(STEP, "patch", f"experiments.{api_group()}", NS)
+    assert not can_i(STEP, "delete", "pods", "tremor-demo")
+    assert not can_i(RUNNER, "create", requests, NS)
+    assert not can_i(JOB, "patch", requests, NS)
+
+
+def test_another_tool_gets_the_runs_that_were_approved_and_no_more(
+    tmp_path: Path, demo_labelled: None, step_kubeconfig: Path
+) -> None:
+    approval = _on_demand(tmp_path, runs=1)
+    step = _ask(step_kubeconfig)
+    out, err = step.communicate(timeout=300)
+    status = _approval_status(approval)
+    assert step.returncode == 0, f"{out}\n{err}\n{status}"
+    answer = json.loads(out)
+    assert answer["verdict"] == "held"
+    assert answer["passed"] is True
+    assert answer["approval"] == approval
+    assert status["phase"] == "Completed"
+    assert status["runs"][0]["request"]["requestedBy"] == "ci step"
+
+    step = _ask(step_kubeconfig)
+    out, err = step.communicate(timeout=120)
+    assert step.returncode == 2, f"{out}\n{err}"
+    assert "the only run" in json.loads(out)["message"]
+
+
+def test_a_step_that_is_killed_leaves_no_fault_behind(
+    tmp_path: Path, demo_labelled: None, step_kubeconfig: Path
+) -> None:
+    """No signal, no goodbye: the run notices the silence, restores and stops."""
+    approval = _on_demand(tmp_path, runs=2, duration="180s")
+    step = _ask(step_kubeconfig, "--heartbeat-seconds", "15")
+    job = _wait_for(approval, {"Running", *FINISHED}, seconds=120)["job"]
+    deadline = time.monotonic() + 120
+    while "tremor-fault-" not in kubectl("-n", NS, "get", "configmaps", "-o", "name"):
+        assert time.monotonic() < deadline, _logs(job)
+        time.sleep(1)
+    killed_at = time.monotonic()
+    step.kill()
+    step.communicate()
+
+    status = _wait_for(approval, {"Ready", *FINISHED}, seconds=120)
+    detail = f"{status}\n{_logs(job)}"
+    assert time.monotonic() - killed_at < 90, detail
+    assert status["phase"] == "Ready", detail
+    run = status["runs"][0]
+    assert run["runStatus"] == "aborted", detail
+    assert run["restoreOk"] is True, detail
+    assert "no heartbeat" in run["message"], detail

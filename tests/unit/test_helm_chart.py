@@ -92,6 +92,7 @@ def test_default_install_renders_crds_runner_and_two_service_accounts(tmp_path: 
     assert {d["spec"]["names"]["plural"] for d in of_kind(docs, "CustomResourceDefinition")} == {
         "experiments",
         "experimentapprovals",
+        "experimentrunrequests",
     }
     assert {d["metadata"]["name"] for d in of_kind(docs, "ServiceAccount")} == {
         "tremor-runner",

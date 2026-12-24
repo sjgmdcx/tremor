@@ -38,6 +38,13 @@ probes:
   kubernetes:
     namespaces: [tremor-demo]
 
+# The account another tool's step would run as. The test makes it.
+runRequests:
+  requesters:
+    - kind: ServiceAccount
+      name: chaos-step
+      namespace: tremor-demo
+
 # The token is made by make helm-up. The demo app's pods do the polling.
 verdictEndpoint:
   credentials:

@@ -4,7 +4,7 @@
 
 Installs Tremor's in-cluster runner into one namespace, with:
 
-- the `Experiment` and `ExperimentApproval` CRDs, kept on uninstall,
+- the `Experiment`, `ExperimentApproval` and `ExperimentRunRequest` CRDs, kept on uninstall,
 - the runner Deployment (two replicas, leader election, a PodDisruptionBudget),
 - the `tremor-runner` and `tremor-job` service accounts, with a Role each in the release namespace,
 - one ClusterRole per fault type, bound only where you opt in,
@@ -55,8 +55,9 @@ Run `TREMOR_CONFIG=config/tremor.yaml uv run tremor manifests` as well, so `depl
 
 | Account | Where | Can | Cannot |
 | --- | --- | --- | --- |
-| `tremor-runner` | Release namespace | Read Experiments and approvals, patch their status, create Jobs, read pods (Job results), Leases, ledger ConfigMaps | Delete or create pods, read Secrets, touch any other namespace |
-| `tremor-job` | Release namespace | Read Experiments and approvals, Leases, ledger ConfigMaps | Change Experiments or approvals, read Secrets |
+| `tremor-runner` | Release namespace | Read Experiments, approvals and run requests, patch their status, delete finished run requests, create Jobs, read pods (Job results), Leases, ledger ConfigMaps | Delete or create pods, read Secrets, touch any other namespace |
+| `tremor-job` | Release namespace | Read Experiments, approvals and run requests, Leases, ledger ConfigMaps | Change Experiments, approvals or run requests, read Secrets |
+| Accounts in `runRequests.requesters` | Release namespace | Create and read run requests, send their heartbeat, cancel them | Approve, change or read an Experiment, write a request's status, start a Job, touch a workload |
 | `tremor-console`, by default | Nowhere | Read the report volume or bucket. It gets no token | Anything in the cluster |
 | `tremor-console`, with `console.approvals.enabled` | Release namespace | Read Experiments, list approvals, create them and add signatures | Change an Experiment, an approval's status or a stored signature, create Jobs, read Secrets |
 | `tremor-mcp` | Nowhere | Read the report volume or bucket. It gets no token | Anything in the cluster |
@@ -147,6 +148,10 @@ Node faults also need `allowedContexts: [in-cluster]` in the tool config, or an 
 Probes of type `kubernetes` read a workload, a PodDisruptionBudget or pods. `probes.kubernetes.namespaces` lists where run Jobs may do that, and nowhere by default. A fault's own rights are not enough, so list the blast radius's namespace too if an experiment there uses one.
 
 Each listed namespace gets a RoleBinding to the ClusterRole `tremor-probe-kubernetes`: get Deployments, StatefulSets and PodDisruptionBudgets, and list pods. It only reads, so it needs no chaos label and no namespace is refused. Listing pods shows their whole spec, environment variables included, so list only what you need.
+
+## Run requests
+
+`runRequests.requesters` lists the accounts of other tools that may ask for a run of an Experiment whose approval allows it. Nobody is listed by default. The Role `tremor-requester` is always rendered, so you can bind it yourself instead. See [Run requests](../../../docs/run-requests.md).
 
 ## Reports
 

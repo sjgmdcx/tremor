@@ -63,12 +63,18 @@ def signed_approval(
     *by: str,
     namespace: str | None = None,
     at: datetime | None = None,
+    on_demand: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """An approval of ``manifest`` signed by each person in turn (alice if none is named)."""
     people = by or ("alice",)
     at = at or datetime.now(timezone.utc)
     doc = approval_manifest(
-        manifest, approval_name=name, approved_by=people[0], namespace=namespace, approved_at=at
+        manifest,
+        approval_name=name,
+        approved_by=people[0],
+        namespace=namespace,
+        approved_at=at,
+        on_demand=on_demand,
     )
     for person in people:
         doc = sign(doc, person, at=at)

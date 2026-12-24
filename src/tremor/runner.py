@@ -64,6 +64,7 @@ from tremor.ledger import Ledger, OpenFault, entry_name
 from tremor.lifecycle import LifecycleState
 from tremor.platforms import PlatformDelivery
 from tremor.probes import ProbeEvaluator, ProbeOutcome, Prober
+from tremor.run_request import RequestEnded, RequestWatch
 from tremor.schema import Experiment, KubernetesProbe, Probe, is_external_fault
 from tremor.sensitivity import CONDITIONAL, INTERNAL, PUBLIC, level
 from tremor.signed_approval import Proof
@@ -100,8 +101,9 @@ class Verdict(str, Enum):
     INCONCLUSIVE = "inconclusive"
 
 
-#: What stopped a run early: an abort condition, the kill switch, or Ctrl-C or SIGTERM.
-AbortCause = Literal["probe", "kill-switch", "interrupted"]
+#: What stopped a run early: an abort condition, the kill switch, whoever requested the run
+#: cancelling it or going silent, or Ctrl-C or SIGTERM.
+AbortCause = Literal["probe", "kill-switch", "cancelled", "interrupted"]
 
 
 class ProbeResult(BaseModel):
@@ -632,6 +634,7 @@ def run_experiment(
     checkpoint: Callable[[RunResult], None] | None = None,
     ledger: Ledger | None = None,
     kill_switch: KillSwitch | None = None,
+    request: RequestWatch | None = None,
     run_id: str | None = None,
     observers: Sequence[RunObserver] = (),
     sleep: Callable[[float], None] = time.sleep,
@@ -651,6 +654,9 @@ def run_experiment(
     ``kill_switch``, if given, is read just before a real injection or a watch and on a timer
     until the fault window ends. When it is on or unreadable the run aborts, halts and
     restores, and proves nothing about the hypothesis.
+
+    ``request``, if given, is the run request this run answers. It is read at the same times,
+    and the run stops in the same way once nobody wants it any more.
 
     ``external``, only with ``observe``, is the other tool's run. Tremor waits for it to start
     before it watches, stops it on an abort if it may, and needs it to have worked before it
@@ -738,6 +744,11 @@ def run_experiment(
         if kill_switch is not None and not dry_run
         else None
     )
+    stops: list[HaltWatch | RequestWatch] = [w for w in (watch, request) if w is not None]
+
+    def poll_stops() -> None:
+        for stop in stops:
+            stop.poll()
 
     try:
         watching.phase("steady-state")
@@ -754,9 +765,9 @@ def run_experiment(
             )
         elif observe:
             # An external tool injects the fault. Tremor only watches.
-            if watch is not None:
-                watch.check()
-                session.poll_stop = watch.poll
+            for stop in stops:
+                stop.check()
+            session.poll_stop = poll_stops
             if external is not None:
                 external.await_start()
             watching.phase("hold")
@@ -771,11 +782,12 @@ def run_experiment(
             if engine is None:
                 raise RuntimeError("engine is required for a push run")
             watching.phase("inject")
-            if watch is not None:
-                watch.check()
-                session.poll_stop = watch.poll
+            for stop in stops:
+                stop.check()
+            if stops:
+                session.poll_stop = poll_stops
                 if isinstance(engine, StopsEarly):
-                    engine.set_stop_check(watch.poll)
+                    engine.set_stop_check(poll_stops)
             if ledger is not None and not dry_run:
                 try:
                     open_fault = ledger.open(
@@ -833,6 +845,11 @@ def run_experiment(
         status = RunStatus.ABORTED
         abort_reason = str(exc)
         abort_cause = "kill-switch"
+        interrupted = True
+    except RequestEnded as exc:
+        status = RunStatus.ABORTED
+        abort_reason = str(exc)
+        abort_cause = "cancelled"
         interrupted = True
     except KeyboardInterrupt as exc:
         status = RunStatus.ABORTED
@@ -895,7 +912,7 @@ def run_experiment(
             open_fault.stop_heartbeat()
         if bound and isinstance(engine, RecordsUndo):
             engine.set_undo_recorder(None, run_id)
-        if watch is not None and isinstance(engine, StopsEarly):
+        if stops and isinstance(engine, StopsEarly):
             engine.set_stop_check(None)
 
     verdict = _verdict(

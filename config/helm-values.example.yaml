@@ -107,6 +107,13 @@ verdictEndpoint:
   #     matchLabels:
   #       kubernetes.io/metadata.name: chaos-mesh
 
+# Which tools may ask for runs, within approvals for on-demand runs (docs/run-requests.md).
+runRequests:
+  requesters: []
+  # - kind: ServiceAccount
+  #   name: tremor-step
+  #   namespace: chaos-mesh
+
 networkPolicy:
   job:
     # One rule per probe host, sink and tracker your experiments call.
