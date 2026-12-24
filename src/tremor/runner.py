@@ -48,8 +48,10 @@ from tremor.engines.base import (
     Engine,
     EngineError,
     Injection,
+    NothingOptedIn,
     PlansRestore,
     RecordsUndo,
+    ReportsPartial,
     RestoreResult,
     StopsEarly,
     TargetSnapshot,
@@ -836,9 +838,17 @@ def run_experiment(
         )
         abort_cause = "interrupted"
         interrupted = True
+    except NothingOptedIn as exc:
+        status = RunStatus.FAILED
+        error = str(exc)
+        injected = False
     except EngineError as exc:
         status = RunStatus.FAILED
         error = str(exc)
+    if injected and injection is None and isinstance(engine, ReportsPartial):
+        injection = engine.injected_so_far()
+        if injection is not None:
+            watching.injected(injection)
 
     _cleanup_active = True
     try:

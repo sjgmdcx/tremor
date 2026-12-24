@@ -23,6 +23,7 @@ from tremor import (
     __version__,
     chaos_studio,
     github_runs_cli,
+    kube_monkey,
     kubeprobes,
     mcp_http,
     mcp_server,
@@ -1291,7 +1292,10 @@ def build_plan(
     if exp.schedule is not None:
         plan["schedule"] = {
             **exp.schedule.model_dump(mode="json", by_alias=True),
-            "nextRuns": [t.isoformat() for t in exp.schedule.upcoming(3)],
+            # The Experiment's UID decides random times, and a file has none.
+            "nextRuns": [t.isoformat() for t in exp.schedule.upcoming(3)]
+            if exp.schedule.random is None
+            else None,
         }
     record = _read_approval_or_none(approvals_dir, exp.metadata.name)
     if record is not None and record.file_hash == plan["fileHash"]:
@@ -1338,7 +1342,10 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     )
     if exp.schedule is not None:
         zone = ZoneInfo(exp.schedule.time_zone)
-        times = ", ".join(show(t, zone) for t in exp.schedule.upcoming(3))
+        if exp.schedule.random is None:
+            times = ", ".join(show(t, zone) for t in exp.schedule.upcoming(3))
+        else:
+            times = "the runner picks them; its status shows the next one"
         print(
             f"  schedule:    {exp.schedule.describe()}; in-cluster runner only\n"
             f"  next runs:   {times or 'none, the schedule has ended'}"
@@ -2167,6 +2174,7 @@ def _parser() -> argparse.ArgumentParser:
     approve.set_defaults(func=_cmd_approve)
 
     starters.add_parser(sub)
+    kube_monkey.add_parser(sub)
     resources_cli.add_parsers(sub)
     run_resource.add_parser(sub)
     runner_loop.add_parser(sub)

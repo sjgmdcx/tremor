@@ -28,6 +28,10 @@ class EngineError(Exception):
     """The engine could not inject, observe or halt a fault."""
 
 
+class NothingOptedIn(EngineError):
+    """No pod has the experiment's opt-in label, so nothing was changed. Not a sign of damage."""
+
+
 def describe_error(exc: Exception) -> str:
     """An API client's exception in words, saying so if it was a timeout."""
     text = str(exc) or type(exc).__name__
@@ -99,6 +103,15 @@ class Engine(Protocol):
 
         Must not raise for a target that stays unhealthy: that is a result.
         """
+        ...
+
+
+@runtime_checkable
+class ReportsPartial(Protocol):
+    """An engine that hits its targets one by one and can say which it got to."""
+
+    def injected_so_far(self) -> Injection | None:
+        """What the latest ``inject`` did, also if it then failed. None if it did nothing."""
         ...
 
 

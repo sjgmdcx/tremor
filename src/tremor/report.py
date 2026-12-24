@@ -128,6 +128,8 @@ def _blast_radius(br: BlastRadius, enforced: bool) -> str:
         parts.append(f"`{br.workload_ref.ref}`")
     else:
         parts.append(f"selector `{_cell(br.label_selector or '')}`")
+    if br.opt_in_label is not None:
+        parts.append(f"labelled {_code_list([br.opt_in_label])}")
     if br.exclude_labels:
         parts.append(f"not labelled {_code_list(br.exclude_labels)}")
     if not enforced:
@@ -233,6 +235,12 @@ def render_markdown(result: RunResult) -> str:
         if isinstance(exp.fault, ContainerKillFault):
             verb = verb.replace("one container", f"container `{exp.fault.container}`")
         lines.append(f"{verb}: {_code_list(result.injection.targets)}.")
+        if kills := result.injection.details.get("kills"):
+            lines += ["", "| Pod | Owner | Node | Deleted at |", "| --- | --- | --- | --- |"]
+            lines += [
+                f"| `{k['pod']}` | {k['owner'] or 'none'} | {k['node'] or 'unknown'} | {k['at']} |"
+                for k in kills
+            ]
         if peers := result.injection.details.get("peers"):
             lines += ["", f"Peer pods, also touched: {_code_list(peers)}."]
         if addresses := result.injection.details.get("apiServer"):

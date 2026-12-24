@@ -8,12 +8,17 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime, timedelta, timezone
-from typing import Annotated
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import AfterValidator, BeforeValidator
 
+Weekday = Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+#: In the order of ``date.weekday()``.
+WEEKDAYS: tuple[Weekday, ...] = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
 _DATE = re.compile(r"(\d{4}-\d{2}-\d{2})(T00:00:00Z)?")
+_CLOCK = re.compile(r"([01]\d|2[0-3]):([0-5]\d)|24:00")
 
 
 def _zone_name(value: str) -> str:
@@ -39,10 +44,26 @@ def _only_date(value: object) -> date:
     raise ValueError(f"{value!r} is not a date; write it as YYYY-MM-DD")
 
 
+def _clock_time(value: object) -> object:
+    if not isinstance(value, str):
+        raise ValueError('quote the time, as in "10:00"; YAML reads it as a number otherwise')
+    if not _CLOCK.fullmatch(value):
+        raise ValueError(f"{value!r} is not a time; write it as HH:MM, from 00:00 to 24:00")
+    return value
+
+
 #: An IANA time zone name this Python knows.
 ZoneName = Annotated[str, AfterValidator(_zone_name)]
 #: A calendar date, from ``YYYY-MM-DD`` with or without quotes.
 Day = Annotated[date, BeforeValidator(_only_date)]
+#: A time of day such as ``10:00``. ``24:00`` is the end of the day.
+ClockTime = Annotated[str, BeforeValidator(_clock_time)]
+
+
+def minutes_of(clock: str) -> int:
+    """Minutes past midnight."""
+    hours, minutes = clock.split(":")
+    return int(hours) * 60 + int(minutes)
 
 
 def utc_of(day: date, minute: int, zone: ZoneInfo) -> datetime:

@@ -36,7 +36,12 @@ from tremor.engines.base import (
 )
 from tremor.engines.chaos_mesh_network import network_spec
 from tremor.engines.chaos_mesh_pods import choose_container, restart_counts, stressors
-from tremor.engines.kubernetes import DEFAULT_REQUEST_TIMEOUT, KubernetesEngine, pods_to_hit
+from tremor.engines.kubernetes import (
+    DEFAULT_REQUEST_TIMEOUT,
+    KubernetesEngine,
+    kill_record,
+    pods_to_hit,
+)
 from tremor.schema import (
     ContainerKillFault,
     Experiment,
@@ -355,6 +360,10 @@ class ChaosMeshEngine:
 
         if isinstance(experiment.fault, ContainerKillFault):
             self._killed = {name: restarts.get(name, 0) for name in targets}
+        if isinstance(experiment.fault, PodDeleteFault):
+            known = {p.metadata.name: p for p in eligible}
+            # Chaos Mesh deletes them itself, so the time is when it was seen to have done so.
+            details["kills"] = [kill_record(known[name]) for name in targets if name in known]
         if peers:
             details["peers"] = self._recorded(obj, ".Target")
         return Injection(
