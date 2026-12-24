@@ -23,6 +23,7 @@ EXPERIMENTS = (
 def pod(name: str, ip: str = "10.0.0.1", **kwargs: Any) -> SimpleNamespace:
     made = make_pod(name, **kwargs)
     made.metadata.uid = f"uid-{name}"
+    made.metadata.namespace = "tremor-demo"
     made.status.pod_ip = ip
     return made
 

@@ -28,7 +28,7 @@ import random
 import secrets
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
@@ -87,13 +87,29 @@ _INJECTED, _REVERTED, _KILLED = "injected", "reverted", "targeted"
 
 
 @dataclass(frozen=True)
+class _Victims:
+    """The pods one ChaosEngine hits, as they were before the fault."""
+
+    namespace: str
+    #: Pod names and UIDs.
+    pods: dict[str, str]
+    #: The container a fault is in, and how often it had restarted. Such a fault ends with
+    #: its container. A network fault has none, and outlives the containers of its pod.
+    container: str | None = None
+    restarts: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class _Part:
     """One ChaosEngine: what Litmus does to one set of pods. Peers are a second set."""
 
     name: str
     fault: LitmusFault
-    #: Pod names and UIDs.
-    pods: dict[str, str]
+    victims: _Victims
+
+    @property
+    def pods(self) -> list[str]:
+        return sorted(self.victims.pods)
 
     @property
     def result(self) -> str:
@@ -194,8 +210,7 @@ def _confirm_clean(
     core_v1: Any,
     litmus: _Litmus,
     result_name: str,
-    namespace: str,
-    pods: dict[str, str],
+    victims: _Victims,
     *,
     request_timeout: float,
 ) -> bool:
@@ -210,27 +225,38 @@ def _confirm_clean(
     left = [
         name
         for name, state in sorted(_states(result).items())
-        if state == _INJECTED
-        and _still_there(core_v1, namespace, name, pods.get(name), request_timeout)
+        if state == _INJECTED and _still_there(core_v1, victims, name, request_timeout)
     ]
     if left:
         raise EngineError(
             f"Litmus did not confirm that {', '.join(left)} is clean again; the fault lives in "
-            f"the pod, so deleting it in namespace {namespace} also ends the fault"
+            f"the pod, so deleting it in namespace {victims.namespace} also ends the fault"
         )
     litmus.delete(RESULTS, result_name)
     return True
 
 
-def _still_there(core_v1: Any, namespace: str, name: str, uid: str | None, timeout: float) -> bool:
-    """Whether the pod that was hit still exists. One that took its name is another pod."""
+def _still_there(core_v1: Any, victims: _Victims, name: str, timeout: float) -> bool:
+    """Whether what was hit still exists. A pod that took the name is another pod."""
     try:
-        pod = core_v1.read_namespaced_pod(name, namespace, _request_timeout=timeout)
+        pod = core_v1.read_namespaced_pod(name, victims.namespace, _request_timeout=timeout)
     except Exception as exc:
         if is_not_found(exc):
             return False
-        raise EngineError(f"reading pod {namespace}/{name} failed: {describe_error(exc)}") from exc
-    return uid is None or pod.metadata.uid == uid
+        raise EngineError(
+            f"reading pod {victims.namespace}/{name} failed: {describe_error(exc)}"
+        ) from exc
+    if pod.metadata.uid != victims.pods.get(name, pod.metadata.uid):
+        return False
+    return not _restarted(pod, victims)
+
+
+def _restarted(pod: Any, victims: _Victims) -> bool:
+    if victims.container is None:
+        return False
+    name = pod.metadata.name
+    now = restart_counts([pod], victims.container)
+    return now.get(name, 0) > victims.restarts.get(name, 0)
 
 
 def chaos_engine_undoer(
@@ -261,8 +287,12 @@ def chaos_engine_undoer(
             core_v1,
             litmus,
             _result_name(p["name"], p["experiment"]),
-            p["targetNamespace"],
-            json.loads(p["pods"]),
+            _Victims(
+                namespace=p["targetNamespace"],
+                pods=json.loads(p["pods"]),
+                container=p.get("container"),
+                restarts=json.loads(p.get("restarts", "{}")),
+            ),
             request_timeout=request_timeout,
         )
         if deleted or confirmed:
@@ -321,8 +351,6 @@ class LitmusEngine:
         self._active: dict[str, _Part] = {}
         #: Restart count of the container in each target before the fault.
         self._restarts: dict[str, int] = {}
-        self._container: str | None = None
-        self._namespace = ""
         self._recorder: UndoRecorder | None = None
         self._run_id: str | None = None
         self._stop_check: StopCheck | None = None
@@ -392,10 +420,7 @@ class LitmusEngine:
                 details=details,
             )
 
-        self._namespace, self._container = namespace, container
-        if container is not None:
-            counts = restart_counts(chosen, container)
-            self._restarts = {name: counts.get(name, 0) for name in targets}
+        self._restarts = parts[0].victims.restarts
         for part in parts:
             record_undo(self._recorder, self._undo_action(part))
         for part in parts:
@@ -444,10 +469,10 @@ class LitmusEngine:
         if not peers:
             if addresses:
                 fault = _towards(fault, addresses)
-            return [_Part(name, fault, _uids(targets))]
+            return [_Part(name, fault, _victims(targets, container))]
         return [
-            _Part(name, _towards(fault, _ips(peers)), _uids(targets)),
-            _Part(f"{name}-peer", _towards(fault, _ips(targets)), _uids(peers)),
+            _Part(name, _towards(fault, _ips(peers)), _victims(targets)),
+            _Part(f"{name}-peer", _towards(fault, _ips(targets)), _victims(peers)),
         ]
 
     def _check_installed(self, experiment: str) -> None:
@@ -459,7 +484,10 @@ class LitmusEngine:
             )
 
     def _undo_action(self, part: _Part) -> UndoAction:
-        namespace = self._litmus.namespace
+        namespace, victims = self._litmus.namespace, part.victims
+        hit = {"targetNamespace": victims.namespace, "pods": _json(victims.pods)}
+        if victims.container is not None:
+            hit |= {"container": victims.container, "restarts": _json(victims.restarts)}
         return UndoAction(
             kind=UNDO_KIND,
             label=f"delete ChaosEngine {namespace}/{part.name}",
@@ -468,8 +496,7 @@ class LitmusEngine:
                 "namespace": namespace,
                 "name": part.name,
                 "experiment": part.fault.experiment,
-                "targetNamespace": self._namespace,
-                "pods": json.dumps(part.pods, sort_keys=True),
+                **hit,
             },
         )
 
@@ -497,7 +524,7 @@ class LitmusEngine:
                 # Whether the target is healthy is for Tremor's probes to say.
                 "defaultHealthCheck": False,
                 "selectors": {
-                    "pods": [{"namespace": self._namespace, "names": ",".join(sorted(part.pods))}]
+                    "pods": [{"namespace": part.victims.namespace, "names": ",".join(part.pods)}]
                 },
                 "experiments": [
                     {"name": part.fault.experiment, "spec": {"components": {"env": env}}}
@@ -527,7 +554,7 @@ class LitmusEngine:
             engine = self._litmus.get(ENGINES, part.name)
             result = self._litmus.get(RESULTS, part.result)
             states = _states(result)
-            missing = [name for name in sorted(part.pods) if states.get(name) not in want]
+            missing = [name for name in part.pods if states.get(name) not in want]
             if not missing:
                 return
             if engine is None:
@@ -554,8 +581,8 @@ class LitmusEngine:
                 name
                 for part in self._active.values()
                 for states in [_states(self._litmus.get(RESULTS, part.result))]
-                for name in sorted(part.pods)
-                if states.get(name) != _INJECTED and not self._was_restarted(name)
+                for name in part.pods
+                if states.get(name) != _INJECTED and not self._was_restarted(part.victims, name)
             ]
         except EngineError as exc:
             return f"could not check that the fault lasted: {exc}"
@@ -563,18 +590,17 @@ class LitmusEngine:
             return f"Litmus ended the fault before the run was over in {', '.join(ended)}"
         return None
 
-    def _was_restarted(self, name: str) -> bool:
+    def _was_restarted(self, victims: _Victims, name: str) -> bool:
         """Whether the stressed container was killed, and the stress in it with it."""
-        if self._container is None or name not in self._restarts:
+        if victims.container is None:
             return False
         try:
             pod = self._api.read_namespaced_pod(
-                name, self._namespace, _request_timeout=self._timeout
+                name, victims.namespace, _request_timeout=self._timeout
             )
         except Exception as exc:
             raise EngineError(f"reading pod {name!r} failed: {describe_error(exc)}") from exc
-        now = restart_counts([pod], self._container)
-        return now.get(name, 0) > self._restarts[name]
+        return _restarted(pod, victims)
 
     # --- cleanup ------------------------------------------------------------------
 
@@ -620,8 +646,7 @@ class LitmusEngine:
                     self._api,
                     self._litmus,
                     part.result,
-                    self._namespace,
-                    part.pods,
+                    part.victims,
                     request_timeout=self._timeout,
                 )
                 del self._active[part.name]
@@ -639,8 +664,20 @@ def _check_names(names: Iterable[str]) -> None:
             )
 
 
-def _uids(pods: list[Any]) -> dict[str, str]:
-    return {p.metadata.name: str(p.metadata.uid) for p in pods}
+def _victims(pods: list[Any], container: str | None = None) -> _Victims:
+    counts = restart_counts(pods, container) if container is not None else {}
+    return _Victims(
+        namespace=pods[0].metadata.namespace,
+        pods={p.metadata.name: str(p.metadata.uid) for p in pods},
+        container=container,
+        restarts={p.metadata.name: counts.get(p.metadata.name, 0) for p in pods}
+        if container is not None
+        else {},
+    )
+
+
+def _json(value: dict[str, Any]) -> str:
+    return json.dumps(value, sort_keys=True)
 
 
 def _ips(pods: list[Any]) -> list[str]:
