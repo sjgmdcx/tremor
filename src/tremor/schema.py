@@ -449,6 +449,55 @@ def _milliseconds(text: str) -> int:
     return int(match.group(1)) * (1000 if match.group(2) == "s" else 1)
 
 
+class _Latency(_Model):
+    latency: str
+    #: Random variation either side of ``latency``.
+    jitter: str | None = None
+
+    @model_validator(mode="after")
+    def _latency_in_range(self) -> _Latency:
+        if not 1 <= _milliseconds(self.latency) <= MAX_LATENCY_MS:
+            raise ValueError(f"latency must be between 1ms and {MAX_LATENCY_MS}ms")
+        if self.jitter is not None and _milliseconds(self.jitter) > self.latency_ms:
+            raise ValueError("jitter must not exceed latency")
+        return self
+
+    @property
+    def latency_ms(self) -> int:
+        return _milliseconds(self.latency)
+
+    @property
+    def jitter_ms(self) -> int:
+        return _milliseconds(self.jitter) if self.jitter is not None else 0
+
+    def _latency_text(self) -> str:
+        jitter = f" (jitter {self.jitter})" if self.jitter_ms else ""
+        return f"{self.latency} latency{jitter}"
+
+
+class _Rate(_Model):
+    #: Bits per second, as kbit, mbit or gbit. Units such as mbps are refused because
+    #: tools disagree on whether they mean bits or bytes.
+    rate: str
+
+    @model_validator(mode="after")
+    def _rate_in_range(self) -> _Rate:
+        if _RATE_RE.fullmatch(self.rate) is None:
+            raise ValueError(
+                f"rate {self.rate!r} must be whole kbit, mbit or gbit per second, such as 1mbit"
+            )
+        if not MIN_RATE_BITS <= self.rate_bits <= MAX_RATE_BITS:
+            raise ValueError("rate must be between 8kbit and 10gbit")
+        return self
+
+    @property
+    def rate_bits(self) -> int:
+        match = _RATE_RE.fullmatch(self.rate)
+        if match is None:  # refused by validation
+            raise ValueError(f"bad rate {self.rate!r}")
+        return int(match.group(1)) * _RATE_UNITS[match.group(2)]
+
+
 class NetworkPeer(_Model):
     """The other end of the traffic a network fault touches.
 
@@ -521,33 +570,13 @@ class _NetworkFault(_Fault):
         return f"on traffic to and from {self.peer}"
 
 
-class NetworkLatencyFault(_NetworkFault):
+class NetworkLatencyFault(_NetworkFault, _Latency):
     """Delay packets."""
 
     type: Literal["network-latency"]
-    latency: str
-    #: Random variation either side of ``latency``.
-    jitter: str | None = None
-
-    @model_validator(mode="after")
-    def _in_range(self) -> NetworkLatencyFault:
-        if not 1 <= _milliseconds(self.latency) <= MAX_LATENCY_MS:
-            raise ValueError(f"latency must be between 1ms and {MAX_LATENCY_MS}ms")
-        if self.jitter is not None and _milliseconds(self.jitter) > self.latency_ms:
-            raise ValueError("jitter must not exceed latency")
-        return self
-
-    @property
-    def latency_ms(self) -> int:
-        return _milliseconds(self.latency)
-
-    @property
-    def jitter_ms(self) -> int:
-        return _milliseconds(self.jitter) if self.jitter is not None else 0
 
     def summary(self) -> str:
-        jitter = f" (jitter {self.jitter})" if self.jitter_ms else ""
-        return f"{self.latency} latency{jitter} {self._shaped_traffic()}"
+        return f"{self._latency_text()} {self._shaped_traffic()}"
 
 
 class NetworkLossFault(_NetworkFault):
@@ -571,30 +600,10 @@ class NetworkPartitionFault(_NetworkFault):
         return f"no traffic to and from {self.peer}"
 
 
-class NetworkBandwidthFault(_NetworkFault):
+class NetworkBandwidthFault(_NetworkFault, _Rate):
     """Cap throughput."""
 
     type: Literal["network-bandwidth"]
-    #: Bits per second, as kbit, mbit or gbit. Units such as mbps are refused because
-    #: tools disagree on whether they mean bits or bytes.
-    rate: str
-
-    @model_validator(mode="after")
-    def _in_range(self) -> NetworkBandwidthFault:
-        if _RATE_RE.fullmatch(self.rate) is None:
-            raise ValueError(
-                f"rate {self.rate!r} must be whole kbit, mbit or gbit per second, such as 1mbit"
-            )
-        if not MIN_RATE_BITS <= self.rate_bits <= MAX_RATE_BITS:
-            raise ValueError("rate must be between 8kbit and 10gbit")
-        return self
-
-    @property
-    def rate_bits(self) -> int:
-        match = _RATE_RE.fullmatch(self.rate)
-        if match is None:  # refused by validation
-            raise ValueError(f"bad rate {self.rate!r}")
-        return int(match.group(1)) * _RATE_UNITS[match.group(2)]
 
     def summary(self) -> str:
         return f"{self.rate} limit {self._shaped_traffic()}"
@@ -757,6 +766,110 @@ class HttpAbortFault(_HttpFault):
 HttpFault = HttpDelayFault | HttpAbortFault
 
 
+#: Hard ceiling on how long a tcp-timeout holds a connection before it closes it.
+MAX_TIMEOUT_MS = 300_000
+#: Hard ceiling on the wait before a tcp-reset. A proxy may finish the wait before it lets
+#: the fault be taken away, so this is also how long an abort can take.
+MAX_RESET_MS = 5_000
+
+
+class TcpProxy(_Model):
+    """One proxy of a TCP proxy server that the application already connects through."""
+
+    #: The Service in front of the server's pods, in the blast radius's namespace.
+    service: DnsLabel
+    #: The proxy's name in that server. It goes into the path of the calls to its API.
+    name: Annotated[str, StringConstraints(max_length=100, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")]
+    #: The port of the server's API in its pods. Toxiproxy's own default.
+    api_port: int = Field(default=8474, ge=1, le=65535)
+
+    @property
+    def ref(self) -> str:
+        return f"{self.service}/{self.name}"
+
+
+class _TcpFault(_Fault):
+    """Connections through one proxy go wrong in that proxy.
+
+    Only connections made through the proxy are touched, and no packet is. So this stands
+    in for neither a network fault nor an HTTP fault.
+    """
+
+    #: Share of connections to hit, percent.
+    percent: float = Field(ge=0.1, le=100)
+    proxy: TcpProxy
+    #: ``downstream`` is what the client receives, ``upstream`` what it sends.
+    direction: Literal["downstream", "upstream"] = "downstream"
+
+    def _connections(self) -> str:
+        return f"{self.percent:g}% of connections through {self.proxy.ref}, {self.direction}"
+
+
+def _wait_in_range(text: str | None, most: int) -> None:
+    if text is not None and not 1 <= _milliseconds(text) <= most:
+        raise ValueError(f"after must be between 1ms and {most}ms")
+
+
+class TcpLatencyFault(_TcpFault, _Latency):
+    """Delay the data on a connection."""
+
+    type: Literal["tcp-latency"]
+
+    def summary(self) -> str:
+        return f"{self._latency_text()} on {self._connections()}"
+
+
+class TcpBandwidthFault(_TcpFault, _Rate):
+    """Cap the throughput of each connection."""
+
+    type: Literal["tcp-bandwidth"]
+
+    def summary(self) -> str:
+        return f"{self.rate} limit on {self._connections()}"
+
+
+class TcpTimeoutFault(_TcpFault):
+    """Stop all data on a connection, and leave it open.
+
+    Every connection hit is closed when the fault ends, because its data is lost.
+    """
+
+    type: Literal["tcp-timeout"]
+    #: Close the connection once nothing has arrived for this long. Unset: leave it hanging.
+    after: str | None = None
+
+    @model_validator(mode="after")
+    def _in_range(self) -> TcpTimeoutFault:
+        _wait_in_range(self.after, MAX_TIMEOUT_MS)
+        return self
+
+    def summary(self) -> str:
+        closed = f", then closed after {self.after}," if self.after else ""
+        return f"no data{closed} on {self._connections()}"
+
+
+class TcpResetFault(_TcpFault):
+    """Reset a connection as soon as data arrives on it."""
+
+    type: Literal["tcp-reset"]
+    #: Wait this long after the first data. Unset: at once.
+    after: str | None = None
+
+    @model_validator(mode="after")
+    def _in_range(self) -> TcpResetFault:
+        _wait_in_range(self.after, MAX_RESET_MS)
+        return self
+
+    def summary(self) -> str:
+        wait = f" after {self.after}" if self.after else ""
+        return f"reset{wait} of {self._connections()}"
+
+
+TcpFault = TcpLatencyFault | TcpBandwidthFault | TcpTimeoutFault | TcpResetFault
+#: Faults that a proxy in the path of the traffic makes. They pick no pods.
+TrafficFault = HttpFault | TcpFault
+
+
 class ExternalFault(_Model):
     """A fault that another tool injects. Tremor only watches and judges.
 
@@ -795,6 +908,10 @@ Fault = Annotated[
     | ContainerKillFault
     | HttpDelayFault
     | HttpAbortFault
+    | TcpLatencyFault
+    | TcpBandwidthFault
+    | TcpTimeoutFault
+    | TcpResetFault
     | ExternalFault,
     Field(discriminator="type"),
 ]
@@ -815,6 +932,9 @@ NETWORK_FAULT_TYPES = frozenset(
 )
 #: Faults on requests, in a mesh's or gateway's proxy. They pick no pods.
 HTTP_FAULT_TYPES = frozenset({"http-delay", "http-abort"})
+#: Faults on connections, in a TCP proxy. They pick no pods either.
+TCP_FAULT_TYPES = frozenset({"tcp-latency", "tcp-bandwidth", "tcp-timeout", "tcp-reset"})
+TRAFFIC_FAULT_TYPES = HTTP_FAULT_TYPES | TCP_FAULT_TYPES
 IN_POD_FAULT_TYPES = NETWORK_FAULT_TYPES | {"pod-stress", "container-kill"}
 #: Faults that choose some of the blast radius's pods and act on each.
 POD_FAULT_TYPES = IN_POD_FAULT_TYPES | {"pod-delete"}
@@ -992,7 +1112,7 @@ class Experiment(_Model):
         if br.opt_in_label is not None and kind not in POD_FAULT_TYPES:
             raise ValueError(f"optInLabel applies only to faults that pick pods, not {kind!r}")
         if kind == "external" or kind in (
-            NODE_FAULT_TYPES | CONTROL_PLANE_FAULT_TYPES | HTTP_FAULT_TYPES
+            NODE_FAULT_TYPES | CONTROL_PLANE_FAULT_TYPES | TRAFFIC_FAULT_TYPES
         ):
             # Another tool, whatever runs on the node, or the callers decide which are hit.
             for field, given in (
@@ -1097,6 +1217,10 @@ def is_network_fault(experiment: Experiment) -> bool:
 
 def is_http_fault(experiment: Experiment) -> bool:
     return experiment.fault.type in HTTP_FAULT_TYPES
+
+
+def is_traffic_fault(experiment: Experiment) -> bool:
+    return experiment.fault.type in TRAFFIC_FAULT_TYPES
 
 
 def takes_pods_down(fault: Fault) -> bool:

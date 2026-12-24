@@ -137,6 +137,8 @@ from tremor.schema import (
     PodStressFault,
     RolloutRestartFault,
     ScaleDownFault,
+    TcpFault,
+    TrafficFault,
     is_control_plane_fault,
     is_external_fault,
     is_node_fault,
@@ -468,7 +470,7 @@ def _target_text(exp: Experiment) -> str:
             f"{exp.fault.type} of {exp.fault.workload.ref}{to}, {br.text()} "
             f"in namespace {br.namespace!r}"
         )
-    if isinstance(exp.fault, HttpFault):
+    if isinstance(exp.fault, TrafficFault):
         return (
             f"{exp.fault.type} ({exp.fault.summary()}), watching pods "
             f"{br.pods_text()} in namespace {br.namespace!r}"
@@ -1032,7 +1034,13 @@ def execute_run(
     try:
         if choice is not None:
             engine = build_engine(
-                EngineRequest(context, exp, node_config or tool_config), choice.spec
+                EngineRequest(
+                    context,
+                    exp,
+                    node_config or tool_config,
+                    args.ledger_namespace or default_ledger_namespace(tool_config),
+                ),
+                choice.spec,
             )
     except EngineError as exc:
         print(f"engine error: {exc}", file=sys.stderr)
@@ -1190,9 +1198,11 @@ def lifecycle_of(file: str, exp: Experiment, approvals_dir: str, report_dir: str
     )
 
 
-def _plan_key(fault: InPodFault | HttpFault) -> str:
+def _plan_key(fault: InPodFault | TrafficFault) -> str:
     if isinstance(fault, HttpFault):
         return "http"
+    if isinstance(fault, TcpFault):
+        return "tcp"
     if isinstance(fault, PodStressFault):
         return "podStress"
     return "containerKill" if isinstance(fault, ContainerKillFault) else "network"
@@ -1269,7 +1279,7 @@ def build_plan(
                     ),
                 }
             }
-            if isinstance(exp.fault, InPodFault | HttpFault)
+            if isinstance(exp.fault, InPodFault | TrafficFault)
             else {}
         ),
         **(
