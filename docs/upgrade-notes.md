@@ -2,6 +2,22 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## Engine choice per fault
+
+**New**
+
+- The engine is chosen for each experiment: `fault.engine`, then `--engine`, then `engines.prefer`, `engines.default` and Tremor's own. See [Engines](../README.md#engines).
+- `engines.allowed` limits which engines may inject, and `engines.load` or a `tremor.engines` entry point adds engines from outside Tremor.
+- `tremor engines` lists each engine's faults, fields, halt support and undo method. `tremor validate` and `tremor plan` take `--engine`.
+- `report.json` has a new field, `engineChosenBy`, and `tremor plan --json` has `engine`. The schema versions stay the same.
+
+**Changed behaviour**
+
+- With `runner.engine: chaos-mesh`, run Jobs used to refuse workload, node and control-plane faults. They now run them on Tremor's own engine, if the Job's service account has the rights.
+- `tremor validate` and `tremor plan` now read the tool config, and exit 2 if the experiment's engine cannot run it as written or if the config is invalid.
+- `runner.engine` still works, but applies in the cluster only. `engines.default` covers `validate`, `plan` and local runs too, so prefer it.
+- An older image refuses an experiment that sets `fault.engine`. Upgrade the runner before using it.
+
 ## Losing the API server
 
 **New**
