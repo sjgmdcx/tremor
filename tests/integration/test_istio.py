@@ -149,7 +149,8 @@ def test_a_delay_slows_the_callers_of_a_service(tmp_path: Path) -> None:
 
 def test_an_abort_answers_a_share_of_requests_with_an_error(tmp_path: Path) -> None:
     def measure() -> Any:
-        lh.wait(lambda: get()[0] == 503, 15, "the first error")
+        # Twenty tries a second, as for Envoy Gateway: one in five fails.
+        lh.wait(lambda: any(get()[0] == 503 for _ in range(20)), 15, "the first error")
         return Counter(get()[0] for _ in range(200))
 
     code, report, seen = _run(EXAMPLES / "abort.tremor.yaml", tmp_path, measure=measure)
