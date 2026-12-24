@@ -2,6 +2,20 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## HTTP faults through Envoy Gateway
+
+**New**
+
+- Two fault types, `http-delay` and `http-abort`, hit a share of the requests to a route. They need no privileged pod. See [HTTP faults](../README.md#http-faults).
+- A new engine, `envoy-gateway`, injects them. Name it in `fault.engine`, with `--engine`, or in `engines.prefer`. If you set `engines.allowed`, add it there.
+- The chart takes `faults.envoyGateway.namespaces`, empty by default, and has a new admission policy that limits what Tremor's accounts can do with Envoy Gateway's resources.
+- The `Experiment` CRD accepts the new fault types, so apply the CRDs again if you do not install them with the chart.
+
+**Changed behaviour**
+
+- `envoy-gateway` is now a built-in engine name. An engine of your own with that name is ignored if it comes from a package, and refused in `engines.load`.
+- `examples/kind/cluster.yaml` maps one more port, 30082. A kind cluster made earlier has to be created again to run the Envoy Gateway examples.
+
 ## Engine choice per fault
 
 **New**

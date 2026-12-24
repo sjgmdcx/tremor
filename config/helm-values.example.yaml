@@ -66,6 +66,8 @@ faults:
     namespaces: []
   podStress:                      # needs Chaos Mesh, and engines.default: chaos-mesh
     namespaces: []
+  envoyGateway:                   # needs Envoy Gateway, and engines.prefer (see the tool config)
+    namespaces: []
   nodeCordon:
     enabled: false
   nodeDrain:
