@@ -3,11 +3,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from tremor.engines.kubernetes import kill_record
 from tremor.report import write_report
 from tremor.runner import RunResult, run_experiment
 from tremor.schema import parse_experiment
 
-from .fakes import FakeClock, FakeEngine, FakeProber
+from .fakes import FakeClock, FakeEngine, FakeProber, make_pod
 
 
 def _result(valid_yaml: str, prober: FakeProber | None = None) -> RunResult:
@@ -100,3 +101,14 @@ def test_run_record_defaults(valid_yaml: str, tmp_path: Path) -> None:
     assert data["context"] is None
     assert data["expect"] == "held"
     assert data["startedBy"] is None
+
+
+def test_every_kill_is_listed_with_its_owner_node_and_time(valid_yaml: str, tmp_path: Path) -> None:
+    pod = make_pod("demo-a", owner=("ReplicaSet", "demo-7d9f"))
+    pod.metadata.uid, pod.spec.node_name = "uid-a", "worker-1"
+    result = _result(valid_yaml)
+    assert result.injection is not None
+    kill = {**kill_record(pod), "at": "2026-12-22T11:42:00+00:00"}
+    result.injection.details["kills"] = [kill]
+    text = write_report(result, tmp_path)[1].read_text(encoding="utf-8")
+    assert "| `demo-a` | replicaset/demo-7d9f | worker-1 | 2026-12-22T11:42:00+00:00 |" in text
