@@ -46,6 +46,8 @@ jobs:
           skopeo copy oci:out/oci:tremor-runner docker-archive:runner.tar:localhost/tremor-runner:ci
           make helm-image RUNNER_ARCHIVE=runner.tar
       - run: make e2e-helm
+      # Here because the Job that clears a TCP fault runs the image this run built.
+      - run: make e2e-toxiproxy
       - name: Cluster state on failure
         if: failure()
         run: |
@@ -53,4 +55,6 @@ jobs:
           kubectl --context kind-tremor -n tremor-system get experiments,experimentapprovals -o yaml || true
           kubectl --context kind-tremor -n tremor-system logs deploy/tremor-runner --tail=200 || true
           kubectl --context kind-tremor -n tremor-system logs deploy/tremor-console --tail=200 || true
+          kubectl --context kind-tremor -n tremor-tcp get all -o wide || true
+          kubectl --context kind-tremor -n default get jobs,pods,configmaps,events || true
           kubectl --context kind-tremor -n tremor-system get events --sort-by=.lastTimestamp || true

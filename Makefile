@@ -9,6 +9,7 @@ GATEWAY_API_VERSION ?= v1.6.1
 NODES_CLUSTER ?= tremor-nodes
 
 .PHONY: check psa-check kind-up demo-up chaos-mesh-up experiment experiment-chaos-mesh abort-demo e2e e2e-chaos-mesh envoy-gateway-up e2e-envoy-gateway istio-up e2e-istio kind-down \
+	toxiproxy-up e2e-toxiproxy \
 	kind-nodes-up nodes-demo-up e2e-nodes e2e-runtime kind-nodes-down e2e-control-plane \
 	helm-lint helm-image helm-up e2e-helm crds console console-check
 
@@ -82,6 +83,12 @@ istio-up: $(ISTIOCTL)
 	kubectl --context kind-$(CLUSTER) -n tremor-mesh rollout status deploy/checkout --timeout=180s
 	kubectl --context kind-$(CLUSTER) -n tremor-mesh rollout status deploy/storefront --timeout=180s
 
+# A shop behind Toxiproxy, only needed for the TCP faults.
+toxiproxy-up:
+	kubectl --context kind-$(CLUSTER) apply -f examples/kind/toxiproxy/app.yaml
+	kubectl --context kind-$(CLUSTER) -n tremor-tcp rollout status deploy/shop --timeout=120s
+	kubectl --context kind-$(CLUSTER) -n tremor-tcp rollout status deploy/toxiproxy --timeout=120s
+
 experiment: demo-up
 	uv run tremor run examples/kind/demo-pod-delete.tremor.yaml --context kind-$(CLUSTER) --yes
 
@@ -102,6 +109,10 @@ e2e-envoy-gateway: envoy-gateway-up
 
 e2e-istio: istio-up
 	TREMOR_ISTIO=1 uv run pytest -m istio -v
+
+# The Job that clears a TCP fault if Tremor dies runs the runner image: see helm-image.
+e2e-toxiproxy: toxiproxy-up
+	TREMOR_TOXIPROXY=1 TREMOR_RUNNER_IMAGE=localhost/tremor-runner:ci uv run pytest -m toxiproxy -v
 
 # Control-plane faults stop kube-scheduler and kube-controller-manager on the kind
 # control plane and restore them with docker exec. Needs docker on this host.
@@ -201,7 +212,7 @@ helm-image:
 		-subj /CN=tremor-mcp -addext subjectAltName=DNS:tremor-mcp.$(HELM_NAMESPACE).svc
 
 # Installs into a namespace that enforces Pod Security "restricted", as a fork should.
-helm-up: demo-up .kind/approver .kind/verdict-token .kind/mcp-token .kind/mcp.crt
+helm-up: demo-up toxiproxy-up .kind/approver .kind/verdict-token .kind/mcp-token .kind/mcp.crt
 	kubectl --context kind-$(CLUSTER) create namespace $(HELM_NAMESPACE) --dry-run=client -o yaml | \
 		kubectl --context kind-$(CLUSTER) apply -f -
 	kubectl --context kind-$(CLUSTER) label namespace $(HELM_NAMESPACE) --overwrite \
