@@ -190,6 +190,11 @@ faults:
   # engines.default: chaos-mesh in the tool config.
   podStress:
     namespaces: []
+  # HTTP delays and errors on a route through an Envoy Gateway BackendTrafficPolicy. Needs
+  # engines.prefer: {http-delay: envoy-gateway, http-abort: envoy-gateway} in the tool config,
+  # or fault.engine in the experiment. Keep guardRails on: they limit what the policy may say.
+  envoyGateway:
+    namespaces: []
   # Node faults are cluster-scoped and off by default. They also need
   # allowedContexts: [in-cluster] in the tool config.
   nodeCordon:
@@ -221,6 +226,8 @@ probes:
 # - pods are deleted or evicted, and workloads scaled down or restarted, only in
 #   namespaces labelled <API group>/chaos=allowed, and Chaos Mesh objects are held to the
 #   same rule;
+# - an Envoy Gateway policy from Tremor needs that label too, may only inject a fault into
+#   one route, and Tremor can delete no policy but its own;
 # - a workload's restart annotation is all that Tremor may change besides its scale;
 # - the runner creates only run Jobs, with this chart's image, command and account.
 # The label is the namespace owner's consent, on top of faults.* above. Turn this off
