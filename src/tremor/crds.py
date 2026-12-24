@@ -1,4 +1,4 @@
-"""CustomResourceDefinitions for Experiment and ExperimentApproval.
+"""CustomResourceDefinitions for Experiment, ExperimentApproval and ExperimentRunRequest.
 
 Generated from :mod:`tremor.resources` for the configured API group (see
 :mod:`tremor.apigroup`). ``tremor crds`` prints them. ``tremor manifests``
@@ -10,7 +10,8 @@ The Experiment schema checks only the top-level shape. Tremor validates the rest
 itself, with the same code ``tremor validate`` runs, and the runner reports any
 problem in the Experiment's status. Keeping one validator avoids two copies of
 the rules drifting apart. The ExperimentApproval schema is complete, and an
-approval cannot be edited once created, except to add a signature.
+approval cannot be edited once created, except to add a signature. A run request is complete
+too, and takes only a heartbeat and a cancellation after that.
 """
 
 from __future__ import annotations
@@ -20,11 +21,17 @@ from typing import Any
 from tremor.resources import (
     APPROVAL_KIND,
     APPROVAL_PLURAL,
+    DEFAULT_HEARTBEAT_SECONDS,
     EXPERIMENT_KIND,
     EXPERIMENT_PLURAL,
+    MAX_HEARTBEAT_SECONDS,
     MAX_ON_DEMAND_RUNS,
     MAX_SIGNATURE_LENGTH,
     MAX_SIGNATURES,
+    MIN_HEARTBEAT_SECONDS,
+    REQUESTED_BY_PATTERN,
+    RUN_REQUEST_KIND,
+    RUN_REQUEST_PLURAL,
     VERSION,
     api_group,
 )
@@ -242,9 +249,89 @@ def approval_crd(group: str | None = None) -> dict[str, Any]:
     return _crd(APPROVAL_KIND, APPROVAL_PLURAL, ["tapr"], schema, columns, group)
 
 
+def run_request_crd(group: str | None = None) -> dict[str, Any]:
+    fixed = " && ".join(
+        [
+            "self.experiment == oldSelf.experiment",
+            "self.heartbeatSeconds == oldSelf.heartbeatSeconds",
+            "has(self.requestedBy) == has(oldSelf.requestedBy)",
+            "(!has(self.requestedBy) || self.requestedBy == oldSelf.requestedBy)",
+        ]
+    )
+    spec = {
+        "type": "object",
+        "description": "Asks for one run of an Experiment that has a signed approval with "
+        "onDemand. It cannot approve or change anything.",
+        "required": ["experiment"],
+        "x-kubernetes-validations": [
+            {
+                "rule": fixed,
+                "message": "a run request takes only heartbeatAt and cancel; create a new one",
+            },
+            {
+                "rule": "!oldSelf.cancel || self.cancel",
+                "message": "a cancelled run request stays cancelled; create a new one",
+            },
+        ],
+        "properties": {
+            "experiment": {
+                "type": "string",
+                "description": "Name of the Experiment in the same namespace.",
+                "maxLength": 63,
+                "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+            },
+            "requestedBy": {
+                "type": "string",
+                "description": "Which tool asks. Shown in reports, and not checked.",
+                "maxLength": 100,
+                "pattern": REQUESTED_BY_PATTERN,
+            },
+            "heartbeatSeconds": {
+                "type": "integer",
+                "description": "How long heartbeatAt may stay the same before the run stops.",
+                "minimum": MIN_HEARTBEAT_SECONDS,
+                "maximum": MAX_HEARTBEAT_SECONDS,
+                "default": DEFAULT_HEARTBEAT_SECONDS,
+            },
+            "heartbeatAt": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Set it to the time now, every few seconds, for as long as you "
+                "want the run.",
+            },
+            "cancel": {
+                "type": "boolean",
+                "description": "Set it to true to stop the run and restore.",
+                "default": False,
+            },
+        },
+    }
+    schema = {
+        "type": "object",
+        "required": ["spec"],
+        "x-kubernetes-validations": _NAME_RULES,
+        "properties": {
+            "apiVersion": {"type": "string"},
+            "kind": {"type": "string"},
+            "metadata": {"type": "object"},
+            "spec": spec,
+            "status": {**_OPEN, "description": "Written by the Tremor runner only."},
+        },
+    }
+    columns = [
+        {"name": "Experiment", "type": "string", "jsonPath": ".spec.experiment"},
+        {"name": "Requested by", "type": "string", "jsonPath": ".spec.requestedBy"},
+        {"name": "Phase", "type": "string", "jsonPath": ".status.phase"},
+        {"name": "Passed", "type": "boolean", "jsonPath": ".status.passed"},
+        {"name": "Age", "type": "date", "jsonPath": ".metadata.creationTimestamp"},
+    ]
+    return _crd(RUN_REQUEST_KIND, RUN_REQUEST_PLURAL, ["treq"], schema, columns, group)
+
+
 def all_crds(group: str | None = None) -> dict[str, dict[str, Any]]:
     """File name in deploy/crds (and the chart's files/crds) to CRD."""
     return {
         f"{EXPERIMENT_PLURAL}.yaml": experiment_crd(group),
         f"{APPROVAL_PLURAL}.yaml": approval_crd(group),
+        f"{RUN_REQUEST_PLURAL}.yaml": run_request_crd(group),
     }

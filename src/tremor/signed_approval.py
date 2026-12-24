@@ -13,8 +13,8 @@ itself, just before injecting. The runner makes it too, only to say sooner what 
 The signed text is JSON with sorted keys, no spaces and UTF-8 characters as they are:
 ``type``, ``approval`` (its name), ``experiment``, ``specHash``, ``approvedBy``,
 ``approvedAt``, ``note`` and ``onDemand`` (each left out when there is none), ``approver``,
-``method`` and ``signedAt``. Times are UTC to the second, ending in ``Z``. The approval's name is in it,
-so a signature cannot be copied to another approval to run the experiment again.
+``method`` and ``signedAt``. Times are UTC to the second, ending in ``Z``. The approval's name
+is in it, so a signature cannot be copied to another approval to run the experiment again.
 """
 
 from __future__ import annotations

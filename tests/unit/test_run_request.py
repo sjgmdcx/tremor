@@ -205,4 +205,5 @@ def test_a_request_cancelled_during_the_first_checks_injects_nothing(
 def test_the_api_server_is_not_asked_all_the_time(experiment: Experiment) -> None:
     requester = Requester(FakeClock())
     _run(experiment, requester)
-    assert requester.reads <= requester.clock.now / CHECK_SECONDS + 5
+    # Once a second until the first heartbeat, after 10 seconds.
+    assert requester.reads <= 10 + requester.clock.now / CHECK_SECONDS

@@ -58,6 +58,8 @@ EXPERIMENT_KIND = "Experiment"
 EXPERIMENT_PLURAL = "experiments"
 APPROVAL_KIND = "ExperimentApproval"
 APPROVAL_PLURAL = "experimentapprovals"
+RUN_REQUEST_KIND = "ExperimentRunRequest"
+RUN_REQUEST_PLURAL = "experimentrunrequests"
 
 
 def api_version(group: str | None = None) -> str:
@@ -73,7 +75,7 @@ def label_prefix() -> str:
 _DNS_LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
 
 DocumentFormat = Literal["resource", "legacy", "other-group", "unknown"]
-_KINDS = ("Experiment", "ExperimentApproval")
+_KINDS = (EXPERIMENT_KIND, APPROVAL_KIND, RUN_REQUEST_KIND)
 
 
 class ResourceError(ValueError):
@@ -312,6 +314,70 @@ class ExperimentApproval(BaseModel):
             return cls.model_validate(obj)
         except ValidationError as exc:
             raise ResourceError(f"invalid {APPROVAL_KIND}: {exc}") from exc
+
+
+#: How long a requester may be silent, in seconds, before its run stops.
+DEFAULT_HEARTBEAT_SECONDS = 60
+MIN_HEARTBEAT_SECONDS = 15
+MAX_HEARTBEAT_SECONDS = 300
+#: It ends up in reports, so it is one short plain line.
+REQUESTED_BY_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9 ._:/@-]{0,99}$"
+
+
+class RunRequestSpec(_Model):
+    #: Name of the Experiment in the same namespace.
+    experiment: DnsLabel
+    #: Which tool asks, and for what. A claim: the API server's audit log has the account.
+    requested_by: Annotated[str, StringConstraints(pattern=REQUESTED_BY_PATTERN)] | None = None
+    heartbeat_seconds: int = Field(
+        default=DEFAULT_HEARTBEAT_SECONDS, ge=MIN_HEARTBEAT_SECONDS, le=MAX_HEARTBEAT_SECONDS
+    )
+    #: Changed by the requester every few seconds. Only that it changes matters.
+    heartbeat_at: AwareDatetime | None = None
+    cancel: bool = False
+
+
+class RunRequest(BaseModel):
+    """Asks for one run that an on-demand approval allows; see :mod:`tremor.run_request`."""
+
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+    metadata: ApprovalMeta
+    spec: RunRequestSpec
+    status: dict[str, Any] = Field(default_factory=dict)
+
+    @classmethod
+    def from_resource(cls, obj: dict[str, Any]) -> RunRequest:
+        if obj.get("kind", RUN_REQUEST_KIND) != RUN_REQUEST_KIND:
+            raise ResourceError(f"kind must be {RUN_REQUEST_KIND}")
+        try:
+            return cls.model_validate(obj)
+        except ValidationError as exc:
+            raise ResourceError(f"invalid {RUN_REQUEST_KIND}: {exc}") from exc
+
+
+def run_request_manifest(
+    experiment: str,
+    *,
+    name: str,
+    namespace: str | None = None,
+    requested_by: str | None = None,
+    heartbeat_seconds: int | None = None,
+) -> dict[str, Any]:
+    """An ExperimentRunRequest, ready to create."""
+    if not _DNS_LABEL.fullmatch(name):
+        raise ResourceError(f"request name {name!r} must be a DNS label")
+    spec: dict[str, Any] = {"experiment": experiment}
+    if requested_by:
+        spec["requestedBy"] = requested_by
+    if heartbeat_seconds is not None:
+        spec["heartbeatSeconds"] = heartbeat_seconds
+    meta: dict[str, Any] = {"name": name}
+    if namespace:
+        meta["namespace"] = namespace
+    doc = {"apiVersion": api_version(), "kind": RUN_REQUEST_KIND, "metadata": meta, "spec": spec}
+    RunRequest.from_resource(doc)
+    return doc
 
 
 def default_approval_name(experiment: str, digest: str, now: datetime) -> str:
