@@ -4,7 +4,8 @@ metadata:
   name: fragile-survives-memory-pressure
 spec:
   description: >-
-    Hold 24MiB of the single-replica app's 64MiB memory limit. Needs Chaos Mesh.
+    Hold 24MiB of the single-replica app's 64MiB memory limit. Needs Chaos Mesh or
+    LitmusChaos.
   hypothesis: >-
     With a good part of its memory limit taken the fragile app still answers.
   steadyState:
