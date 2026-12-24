@@ -142,7 +142,9 @@ engines: {}
 #   default: chaos-mesh
 #   prefer:
 #     pod-delete: kubernetes
-#   allowed: [kubernetes, chaos-mesh]   # unset means every engine
+#     http-delay: istio
+#     http-abort: istio
+#   allowed: [kubernetes, chaos-mesh, istio]   # unset means every engine
 #   load:                               # engines of your own; see docs/fork-guide.md
 #     acme: acme_chaos.engine:ENGINE
 
