@@ -23,6 +23,7 @@ CHAOS_MESH_ENGINE = "chaos-mesh"
 ENVOY_GATEWAY_ENGINE = "envoy-gateway"
 ISTIO_ENGINE = "istio"
 LITMUS_ENGINE = "litmus"
+TOXIPROXY_ENGINE = "toxiproxy"
 #: Names no other engine can take. See :mod:`tremor.engines.builtin`.
 BUILTIN_ENGINES = (
     NATIVE_ENGINE,
@@ -30,6 +31,7 @@ BUILTIN_ENGINES = (
     LITMUS_ENGINE,
     ENVOY_GATEWAY_ENGINE,
     ISTIO_ENGINE,
+    TOXIPROXY_ENGINE,
 )
 
 

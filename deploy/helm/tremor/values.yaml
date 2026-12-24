@@ -214,6 +214,13 @@ faults:
     # The account Litmus's pods run as (litmus.serviceAccount in the tool config), which may
     # find pods only in the namespaces above. Set false to bring your own.
     createServiceAccount: true
+  # TCP latency, bandwidth, timeout and reset through a Toxiproxy that the application already
+  # connects through. Run Jobs call its API in the pods of these namespaces, and may start a
+  # Job here that clears the fault if the run dies. Keep guardRails on: RBAC cannot limit
+  # calls to pods to that API, and the guard does. A NetworkPolicy of yours around Toxiproxy
+  # has to let this namespace in, on its API port.
+  toxiproxy:
+    namespaces: []
   # Node faults are cluster-scoped and off by default. They also need
   # allowedContexts: [in-cluster] in the tool config.
   nodeCordon:
@@ -247,8 +254,10 @@ probes:
 #   same rule;
 # - an Envoy Gateway policy from Tremor needs that label too, may only inject a fault into
 #   one route, and Tremor can delete no policy but its own;
+# - calls to pods reach only Toxiproxy's API, to list and add toxics and delete Tremor's own;
 # - a workload's restart annotation is all that Tremor may change besides its scale;
-# - the runner creates only run Jobs, with this chart's image, command and account.
+# - the runner creates only run Jobs, with this chart's image, command and account, and a run
+#   Job only the Job that clears its TCP fault.
 # The label is the namespace owner's consent, on top of faults.* above. Turn this off
 # only if another policy engine enforces the same.
 guardRails:

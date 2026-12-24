@@ -33,6 +33,7 @@ from tremor import (
     run_resource,
     runner_loop,
     starters,
+    toxic_timer,
 )
 from tremor.approval import (
     Approval,
@@ -139,6 +140,8 @@ from tremor.schema import (
     PodStressFault,
     RolloutRestartFault,
     ScaleDownFault,
+    TcpFault,
+    TrafficFault,
     is_control_plane_fault,
     is_external_fault,
     is_node_fault,
@@ -269,6 +272,7 @@ def build_undoers(context: str | None) -> dict[str, Undoer]:
     from tremor.engines.istio import created_undoer, patched_undoer
     from tremor.engines.litmus import chaos_engine_undoer
     from tremor.engines.nodes import chaosd_undoer, uncordon_undoer, vm_undoer
+    from tremor.engines.toxiproxy import UNDO_KIND, PodApi, toxics_undoer
     from tremor.engines.workloads import replicas_undoer, restart_undoer
 
     api: list[object] = []
@@ -302,6 +306,9 @@ def build_undoers(context: str | None) -> dict[str, Undoer]:
             a
         ),
         "restore-virtual-service": lambda a: patched_undoer(client.CustomObjectsApi(api_client()))(
+            a
+        ),
+        UNDO_KIND: lambda a: toxics_undoer(client.BatchV1Api(api_client()), PodApi(api_client()))(
             a
         ),
         "undo-restart": lambda a: restart_undoer(client.AppsV1Api(api_client()))(a),
@@ -474,7 +481,7 @@ def _target_text(exp: Experiment) -> str:
             f"{exp.fault.type} of {exp.fault.workload.ref}{to}, {br.text()} "
             f"in namespace {br.namespace!r}"
         )
-    if isinstance(exp.fault, HttpFault):
+    if isinstance(exp.fault, TrafficFault):
         return (
             f"{exp.fault.type} ({exp.fault.summary()}), watching pods "
             f"{br.pods_text()} in namespace {br.namespace!r}"
@@ -1041,7 +1048,13 @@ def execute_run(
     try:
         if choice is not None:
             engine = build_engine(
-                EngineRequest(context, exp, node_config or tool_config), choice.spec
+                EngineRequest(
+                    context,
+                    exp,
+                    node_config or tool_config,
+                    args.ledger_namespace or default_ledger_namespace(tool_config),
+                ),
+                choice.spec,
             )
     except EngineError as exc:
         print(f"engine error: {exc}", file=sys.stderr)
@@ -1200,9 +1213,11 @@ def lifecycle_of(file: str, exp: Experiment, approvals_dir: str, report_dir: str
     )
 
 
-def _plan_key(fault: InPodFault | HttpFault) -> str:
+def _plan_key(fault: InPodFault | TrafficFault) -> str:
     if isinstance(fault, HttpFault):
         return "http"
+    if isinstance(fault, TcpFault):
+        return "tcp"
     if isinstance(fault, PodStressFault):
         return "podStress"
     return "containerKill" if isinstance(fault, ContainerKillFault) else "network"
@@ -1279,7 +1294,7 @@ def build_plan(
                     ),
                 }
             }
-            if isinstance(exp.fault, InPodFault | HttpFault)
+            if isinstance(exp.fault, InPodFault | TrafficFault)
             else {}
         ),
         **(
@@ -2218,6 +2233,7 @@ def _parser() -> argparse.ArgumentParser:
     resources_cli.add_parsers(sub)
     run_resource.add_parser(sub)
     runner_loop.add_parser(sub)
+    toxic_timer.add_parser(sub)
     request_cli.add_parser(sub)
     console_server.add_parser(sub, DEFAULT_REPORT_DIR)
 

@@ -37,6 +37,7 @@ kind node, which no pod can do, so the chart has no way to enable them.
 {{- if and $f.litmus.apiServer (not $f.litmus.namespaces) }}
 {{- fail "faults.litmus.apiServer needs at least one namespace in faults.litmus.namespaces" }}
 {{- end }}
+{{- include "tremor.checkNamespaces" (list . "toxiproxy" $f.toxiproxy.namespaces) }}
 {{- if and $f.istio.patchExisting (not $f.istio.namespaces) }}
 {{- fail "faults.istio.patchExisting needs at least one namespace in faults.istio.namespaces" }}
 {{- end }}
@@ -580,6 +581,86 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get"]
+---
+# The TCP faults through Toxiproxy: call its API in each of its pods, through the API server.
+# RBAC cannot grant less than every port and path of a pod, so the Toxiproxy guard limits it
+# to that API.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-fault-toxiproxy
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: toxiproxy
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  # To find the pods of a workload named in blastRadius.workloadRef.
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get"]
+  # To find the Toxiproxy pods.
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get"]
+  # GET, POST and DELETE.
+  - apiGroups: [""]
+    resources: ["pods/proxy"]
+    verbs: ["get", "create", "delete"]
+  {{- if $events }}
+  # To say on the Service what was done to it.
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create"]
+  {{- end }}
+---
+# Recovery by the runner (tremor recover): delete a toxic that a dead Job left.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-recover-toxiproxy
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: toxiproxy
+rules:
+  - apiGroups: [""]
+    resources: ["pods/proxy"]
+    verbs: ["delete"]
+{{- if $f.toxiproxy.namespaces }}
+{{- range $who, $verbs := dict $job (list "create" "get" "delete") $runner (list "delete") }}
+---
+# A run starts a Job that clears its toxic if nothing else has, and the undo deletes that Job.
+# The timer guard limits both to such Jobs.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $who }}-toxic-timer
+  namespace: {{ $ns }}
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: {{ toJson $verbs }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $who }}-toxic-timer
+  namespace: {{ $ns }}
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $who }}-toxic-timer
+subjects:
+  - kind: ServiceAccount
+    name: {{ $who }}
+    namespace: {{ $ns }}
+{{- end }}
+{{- end }}
 {{- range $f.podDelete.namespaces }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -763,7 +844,7 @@ subjects:
     namespace: {{ $ns }}
 {{- end }}
 {{- /* Here the Job injects, and the runner may only undo. */ -}}
-{{- range $fault := list "scale-down" "rollout-restart" "envoy-gateway" "istio" "litmus" }}
+{{- range $fault := list "scale-down" "rollout-restart" "envoy-gateway" "istio" "litmus" "toxiproxy" }}
 {{- range $target := (index $f ($fault | camelcase | untitle)).namespaces }}
 {{- range $role, $account := dict "fault" $job "recover" $runner }}
 ---

@@ -442,6 +442,104 @@ spec:
   validationActions: ["Deny"]
 {{- end }}
 ---
+# The right to call a pod would otherwise be the right to use any API that a pod in the
+# namespace serves. Tremor may call only Toxiproxy's, to list and add toxics and to delete its
+# own. Admission does not see the HTTP method, so a path is allowed only if every method on it
+# is harmless: not /reset, and not a proxy itself, which could be deleted. Nor does it see the
+# body, so it cannot hold Tremor to its own names when a toxic is added.
+# A call that names a toxic of Tremor's is the undo and never needs the label.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $prefix }}-toxiproxy-guard
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CONNECT"]
+        resources: ["pods/proxy"]
+  matchConditions:
+    - name: tremor-accounts-only
+      expression: {{ printf "request.userInfo.username in %s" (toJson (list $runner $job)) | quote }}
+  variables:
+    - name: path
+      expression: "object.?path.orValue('')"
+    - name: undo
+      expression: "variables.path.matches('^/proxies/[A-Za-z0-9][A-Za-z0-9._-]*/toxics/tremor-[a-z0-9-]+$')"
+  validations:
+    - expression: {{ printf "!(request.namespace in %s)" (toJson $protected) | quote }}
+      message: "Tremor never injects faults in system namespaces or its own"
+    - expression: "variables.undo || variables.path.matches('^/(version|proxies/[A-Za-z0-9][A-Za-z0-9._-]*/toxics)$')"
+      message: "Tremor uses Toxiproxy's API only to list and add toxics and to delete its own"
+    - expression: {{ printf "variables.undo || request.userInfo.username == %s" (squote $job) | quote }}
+      message: "the runner only undoes faults; a run Job injects them"
+    - expression: {{ printf "variables.undo || (%s)" $labelled | quote }}
+      messageExpression: {{ $needLabel | quote }}
+      message: "the namespace is not labelled for chaos"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $prefix }}-toxiproxy-guard
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $prefix }}-toxiproxy-guard
+  validationActions: ["Deny"]
+---
+# A run of a TCP fault starts a Job of its own, which could otherwise run anything as any
+# account here. It may create only the timer tremor.toxic_timer.timer_job describes, which
+# holds no credentials, and Tremor deletes no other Job.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $prefix }}-toxic-timer-guard
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["jobs"]
+  matchConditions:
+    - name: tremor-accounts-only
+      expression: {{ printf "request.userInfo.username in %s || (request.operation == 'DELETE' && request.userInfo.username in %s)" (toJson (list $job)) (toJson (list $runner)) | quote }}
+  variables:
+    - name: job
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+    - name: pod
+      expression: "variables.job.spec.template.spec"
+    - name: containers
+      expression: "variables.pod.containers + variables.pod.?initContainers.orValue([])"
+  validations:
+    - expression: "variables.job.spec.template.metadata.?labels[?'app.kubernetes.io/component'].orValue('') == 'toxic-timer'"
+      message: "a run Job may start and delete only the Job that clears its toxic"
+    - expression: {{ printf "variables.containers.all(c, c.image == %s)" (include "tremor.jobImage" . | squote) | quote }}
+      message: "a timer Job uses the image this chart was installed with"
+    - expression: "variables.containers.all(c, !has(c.command) && has(c.args) && c.args[0] == 'toxic-timer' && !has(c.lifecycle))"
+      message: "a timer Job runs tremor toxic-timer and nothing else"
+    - expression: "variables.containers.all(c, !has(c.env) && !has(c.envFrom) && !has(c.volumeMounts)) && !has(variables.pod.volumes)"
+      message: "a timer Job is given no values, Secrets or volumes"
+    - expression: {{ printf "variables.pod.?automountServiceAccountToken.orValue(true) == false && variables.pod.?serviceAccountName.orValue('') == %s" (include "tremor.jobName" . | squote) | quote }}
+      message: "a timer Job uses the Job service account and mounts no token of it"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $prefix }}-toxic-timer-guard
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $prefix }}-toxic-timer-guard
+  validationActions: ["Deny"]
+---
 # The runner can create Jobs that run as {{ include "tremor.jobName" . }}, so without this it could reach
 # that account's rights and any Secret here through a Job of its own making. It may
 # create only the run Job tremor.controller.build_job describes.
@@ -461,7 +559,7 @@ spec:
         resources: ["jobs"]
   matchConditions:
     - name: tremor-accounts-only
-      expression: {{ printf "request.userInfo.username in %s" (toJson (list $runner $job)) | quote }}
+      expression: {{ printf "request.userInfo.username in %s" (toJson (list $runner)) | quote }}
   variables:
     - name: pod
       expression: "object.spec.template.spec"

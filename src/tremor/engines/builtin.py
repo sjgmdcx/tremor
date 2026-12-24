@@ -3,7 +3,8 @@
 ``kubernetes`` is Tremor's own: the Kubernetes API, with EC2, chaosd or docker for the
 faults that need them. ``chaos-mesh`` drives an installed Chaos Mesh, ``litmus`` an
 installed LitmusChaos, and ``envoy-gateway`` an installed Envoy Gateway. ``istio`` adds HTTP
-faults to an Istio mesh's routing.
+faults to an Istio mesh's routing, and ``toxiproxy`` TCP faults to a Toxiproxy the
+application connects through.
 
 Each fault lists its fields by hand. A field added to the schema is then refused until
 somebody has made an engine honour it, and says so here.
@@ -17,6 +18,7 @@ from tremor.engines.base import (
     ISTIO_ENGINE,
     LITMUS_ENGINE,
     NATIVE_ENGINE,
+    TOXIPROXY_ENGINE,
     Engine,
 )
 from tremor.engines.registry import EngineRequest, EngineSpec, FaultSupport, UndoMethod
@@ -109,6 +111,27 @@ def _istio(request: EngineRequest) -> Engine:
     from tremor.engines.istio import IstioEngine
 
     return IstioEngine.from_kubeconfig(context=request.context)
+
+
+def _toxiproxy(request: EngineRequest) -> Engine:
+    from tremor.engines.toxiproxy import ToxiproxyEngine
+    from tremor.kube import IN_CLUSTER, in_pod
+    from tremor.toolconfig import runner_image
+
+    own_cluster = in_pod() and request.context in (None, IN_CLUSTER)
+    return ToxiproxyEngine.from_kubeconfig(
+        context=request.context,
+        namespace=request.namespace,
+        image=runner_image(request.config),
+        # It exists only where the runner is installed.
+        service_account=request.config.runner.job_service_account if own_cluster else None,
+    )
+
+
+def _toxiproxy_check(experiment: Experiment) -> None:
+    from tremor.engines.toxiproxy import check_supported
+
+    check_supported(experiment)
 
 
 KUBERNETES = EngineSpec(
@@ -205,4 +228,29 @@ ISTIO = EngineSpec(
     build=_istio,
 )
 
-SPECS = {spec.name: spec for spec in (KUBERNETES, CHAOS_MESH, LITMUS, ENVOY_GATEWAY, ISTIO)}
+_TCP = (
+    *_WATCHED,
+    "fault.percent",
+    "fault.direction",
+    "fault.proxy.service",
+    "fault.proxy.name",
+    "fault.proxy.apiPort",
+)
+
+TOXIPROXY = EngineSpec(
+    name=TOXIPROXY_ENGINE,
+    needs="Toxiproxy 2.13 or later that the application connects through, and runner.jobImage "
+    "in the tool config for the Job that clears the fault if Tremor dies",
+    faults={
+        "tcp-latency": _support(*_TCP, "fault.latency", "fault.jitter"),
+        "tcp-bandwidth": _support(*_TCP, "fault.rate"),
+        "tcp-timeout": _support(*_TCP, "fault.after"),
+        "tcp-reset": _support(*_TCP, "fault.after"),
+    },
+    build=_toxiproxy,
+    check=_toxiproxy_check,
+)
+
+SPECS = {
+    spec.name: spec for spec in (KUBERNETES, CHAOS_MESH, LITMUS, ENVOY_GATEWAY, ISTIO, TOXIPROXY)
+}

@@ -144,7 +144,8 @@ engines: {}
 #     pod-delete: kubernetes
 #     http-delay: envoy-gateway          # or istio
 #     http-abort: envoy-gateway
-#   allowed: [kubernetes, chaos-mesh, litmus, envoy-gateway, istio]   # unset means every engine
+#     tcp-latency: toxiproxy
+#   allowed: [kubernetes, chaos-mesh, litmus, envoy-gateway, istio, toxiproxy]   # unset means every engine
 #   load:                               # engines of your own; see docs/fork-guide.md
 #     acme: acme_chaos.engine:ENGINE
 

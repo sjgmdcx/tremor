@@ -75,7 +75,7 @@ from tremor.signed_approval import (
     ApprovalRefusedError,
     authenticate,
 )
-from tremor.toolconfig import ToolConfig
+from tremor.toolconfig import IMAGE_ENV, ToolConfig
 
 log = logging.getLogger("tremor.runner")
 
@@ -382,6 +382,8 @@ def build_job(
             {"name": "TREMOR_CONFIG", "value": f"{CONFIG_DIR}/config.yaml"},
             # The runner's own group, so a Job never resolves a different one.
             {"name": API_GROUP_ENV, "value": api_group()},
+            # Some faults need a clean-up Job, which runs this same image.
+            {"name": IMAGE_ENV, "value": image},
             {"name": "TREMOR_STARTED_BY", "value": f"tremor-runner (approval {apr_name})"},
             {"name": "HOME", "value": TMP_DIR},
         ],

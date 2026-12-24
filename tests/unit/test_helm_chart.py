@@ -50,6 +50,7 @@ FAULT_ROLES = {
     "istio",
     "istio-patch",
     "litmus",
+    "toxiproxy",
 }
 
 
@@ -231,6 +232,7 @@ def test_no_wildcards_and_no_secrets_anywhere(tmp_path: Path) -> None:
             "envoyGateway": {"namespaces": ["h"]},
             "istio": {"namespaces": ["i"], "patchExisting": True},
             "litmus": {"namespaces": ["j"], "apiServer": True},
+            "toxiproxy": {"namespaces": ["j"]},
             "nodeCordon": {"enabled": True},
             "nodeDrain": {"enabled": True},
             "nodeStop": {"enabled": True},
@@ -486,6 +488,46 @@ def test_nothing_about_litmus_is_bound_by_default(tmp_path: Path) -> None:
         assert not rbac.can(who, "get", "chaosengines", group="litmuschaos.io", namespace="litmus")
 
 
+TOXIPROXY = {"faults": {"toxiproxy": {"namespaces": ["shop"]}}}
+
+
+def test_tcp_faults_may_call_pods_only_in_listed_namespaces(tmp_path: Path) -> None:
+    rbac = Rbac(render(tmp_path, TOXIPROXY))
+    # A call through the API server needs the verb of its HTTP method.
+    for verb in ("get", "create", "delete"):
+        assert rbac.can(JOB, verb, "pods/proxy", namespace="shop")
+        assert not rbac.can(JOB, verb, "pods/proxy", namespace="default")
+        assert not rbac.can(JOB, verb, "pods/proxy", namespace=NAMESPACE)
+    assert rbac.can(JOB, "get", "services", namespace="shop")
+    assert rbac.can(JOB, "list", "pods", namespace="shop")
+    # tremor recover runs in the runner. It undoes, and never injects.
+    assert rbac.can(RUNNER, "delete", "pods/proxy", namespace="shop")
+    assert not rbac.can(RUNNER, "create", "pods/proxy", namespace="shop")
+    for who in (JOB, RUNNER):
+        assert not rbac.can(who, "delete", "pods", namespace="shop")
+
+
+def test_run_jobs_start_the_timer_that_clears_a_tcp_fault(tmp_path: Path) -> None:
+    rbac = Rbac(render(tmp_path, TOXIPROXY))
+    for verb in ("create", "get", "delete"):
+        assert rbac.can(JOB, verb, "jobs", group="batch", namespace=NAMESPACE)
+        assert not rbac.can(JOB, verb, "jobs", group="batch", namespace="shop")
+    assert rbac.can(RUNNER, "delete", "jobs", group="batch", namespace=NAMESPACE)
+
+
+def test_nothing_about_toxiproxy_is_bound_by_default(tmp_path: Path) -> None:
+    rbac = Rbac(render(tmp_path))
+    for verb in ("get", "create", "delete"):
+        assert not rbac.can(JOB, verb, "pods/proxy", namespace="shop")
+        assert not rbac.can(JOB, verb, "jobs", group="batch", namespace=NAMESPACE)
+    assert not rbac.can(RUNNER, "delete", "jobs", group="batch", namespace=NAMESPACE)
+
+
+def test_tcp_faults_are_refused_in_a_protected_namespace(tmp_path: Path) -> None:
+    values = {**base_values(), "faults": {"toxiproxy": {"namespaces": ["kube-system"]}}}
+    assert "protected" in render_raw(values, tmp_path).stderr
+
+
 def test_rollout_restart_is_granted_only_in_listed_namespaces(tmp_path: Path) -> None:
     rbac = Rbac(render(tmp_path, {"faults": {"rolloutRestart": {"namespaces": ["shop"]}}}))
     for kind in ("deployments", "statefulsets"):
@@ -715,6 +757,23 @@ def test_job_egress_for_probes_and_sinks_is_added_by_the_fork(tmp_path: Path) ->
     assert rule not in named(docs, "NetworkPolicy", "tremor-runner")["spec"]["egress"]
 
 
+def test_the_timer_of_a_tcp_fault_reaches_only_the_listed_namespaces(tmp_path: Path) -> None:
+    from tremor.toxic_timer import COMPONENT
+
+    spec = named(render(tmp_path, TOXIPROXY), "NetworkPolicy", "tremor-toxic-timer")["spec"]
+    assert spec["podSelector"]["matchLabels"] == {
+        "app.kubernetes.io/name": "tremor",
+        "app.kubernetes.io/component": COMPONENT,
+    }
+    assert sorted(spec["policyTypes"]) == ["Egress", "Ingress"]
+    assert spec["ingress"] == []
+    # No DNS and no Kubernetes API: it is given addresses, and has no credentials.
+    (rule,) = spec["egress"]
+    assert rule["to"] == [
+        {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "shop"}}}
+    ]
+
+
 def test_network_policies_can_be_turned_off(tmp_path: Path) -> None:
     assert of_kind(render(tmp_path, {"networkPolicy": {"enabled": False}}), "NetworkPolicy") == []
 
@@ -738,7 +797,7 @@ def _expressions(policy: dict[str, Any]) -> str:
 def test_every_policy_matches_only_tremors_own_accounts(tmp_path: Path) -> None:
     """A guard rail for Tremor must never block anyone else's deletes."""
     policies = of_kind(render(tmp_path), "ValidatingAdmissionPolicy")
-    assert len(policies) == 10
+    assert len(policies) == 12
     for policy in policies:
         (condition,) = policy["spec"]["matchConditions"]
         assert "request.userInfo.username in" in condition["expression"]
@@ -819,6 +878,36 @@ def test_the_litmus_guard_lets_through_every_setting_the_engine_uses(
     assert used == set(settings)
     ips = destinations(["10.0.0.1", "10.0.0.0/8", "192.0.2.1:6443"])
     assert re.search(settings["DESTINATION_IPS"], ips)
+
+
+def test_the_toxiproxy_guard_limits_calls_to_toxics(tmp_path: Path) -> None:
+    policy = _policy(render(tmp_path), "toxiproxy-guard")
+    (rule,) = policy["spec"]["matchConstraints"]["resourceRules"]
+    assert rule["apiGroups"] == [""]
+    # Every call to a pod is a CONNECT to admission, whatever its HTTP method.
+    assert rule["operations"] == ["CONNECT"]
+    assert rule["resources"] == ["pods/proxy"]
+    text = _expressions(policy)
+    assert f"{api_group()}/chaos" in text
+    # Whoever may read a proxy by its path could delete it, so only its toxics are open.
+    assert "'^/(version|proxies/[A-Za-z0-9][A-Za-z0-9._-]*/toxics)$'" in text
+    for ns in ("kube-system", "kube-public", "kube-node-lease", NAMESPACE):
+        assert ns in text
+
+
+def test_the_guards_agree_with_the_toxics_and_the_timer(tmp_path: Path) -> None:
+    from tremor.toxic_timer import COMMAND, COMPONENT, TOXIC_PREFIX
+
+    docs = render(tmp_path)
+    assert f"/toxics/{TOXIC_PREFIX}" in json.dumps(_policy(docs, "toxiproxy-guard"))
+    guard = _policy(docs, "toxic-timer-guard")
+    (rule,) = guard["spec"]["matchConstraints"]["resourceRules"]
+    assert (rule["operations"], rule["resources"]) == (["CREATE", "UPDATE", "DELETE"], ["jobs"])
+    text = _expressions(guard)
+    assert f"c.args[0] == '{COMMAND}'" in text
+    assert f"'{COMPONENT}'" in text
+    image = _deployment(docs)["spec"]["template"]["spec"]["containers"][0]["image"]
+    assert image in text
 
 
 def test_the_restart_guard_and_the_engine_agree_on_the_annotation(tmp_path: Path) -> None:
@@ -1048,12 +1137,13 @@ def test_events_may_be_created_only_where_faults_are(tmp_path: Path) -> None:
         "envoyGateway": {"namespaces": ["edge"]},
         "istio": {"namespaces": ["mesh"]},
         "litmus": {"namespaces": ["bus"]},
+        "toxiproxy": {"namespaces": ["cache"]},
     }
     # A new namespaced fault belongs in this test.
     defaults = yaml.safe_load((CHART / "values.yaml").read_text(encoding="utf-8"))["faults"]
     assert set(faults) == {name for name, fault in defaults.items() if "namespaces" in fault}
     rbac = Rbac(render(tmp_path, {"faults": faults}))
-    for ns in ("shop", "cart", "pay", "search", "api", "web", "edge", "mesh", "bus"):
+    for ns in ("shop", "cart", "pay", "search", "api", "web", "edge", "mesh", "bus", "cache"):
         assert rbac.can(JOB, "create", "events", namespace=ns)
         assert not rbac.can(JOB, "patch", "events", namespace=ns)
         assert not rbac.can(RUNNER, "create", "events", namespace=ns)

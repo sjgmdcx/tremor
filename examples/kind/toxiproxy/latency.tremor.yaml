@@ -1,0 +1,36 @@
+apiVersion: tremor.sjgmdcx.github.io/v1alpha1
+kind: Experiment
+metadata:
+  name: shop-survives-a-slow-connection
+spec:
+  description: >-
+    Hold everything the shop sends back for 500ms on the way through Toxiproxy.
+  hypothesis: >-
+    With 500ms added to every connection the shop still answers within 3 seconds.
+  steadyState:
+    allowedHosts:
+      - 127.0.0.1
+    intervalSeconds: 2
+    probes:
+      - name: shop-responds
+        type: http
+        url: http://127.0.0.1:30084/
+        expectStatus: 200
+        timeoutSeconds: 3
+  fault:
+    type: tcp-latency
+    engine: toxiproxy
+    latency: 500ms
+    percent: 100
+    proxy:
+      service: toxiproxy
+      name: shop
+  blastRadius:
+    namespace: tremor-tcp
+    labelSelector: app=shop
+  abortConditions:
+    - probe: shop-responds
+      consecutiveFailures: 3
+  duration: 30s
+  restore:
+    timeoutSeconds: 60

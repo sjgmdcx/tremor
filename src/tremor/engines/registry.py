@@ -41,9 +41,9 @@ from tremor.engines.base import BUILTIN_ENGINES, NATIVE_ENGINE, Engine, EngineEr
 from tremor.schema import (
     CONTROL_PLANE_FAULT_TYPES,
     FAULT_MODELS,
-    HTTP_FAULT_TYPES,
     NODE_FAULT_TYPES,
     POD_FAULT_TYPES,
+    TRAFFIC_FAULT_TYPES,
     WORKLOAD_FAULT_TYPES,
     BlastRadius,
     Experiment,
@@ -102,6 +102,8 @@ class EngineRequest:
     context: str | None
     experiment: Experiment
     config: ToolConfig
+    #: Where Tremor keeps its own objects, such as the fault ledger.
+    namespace: str = "default"
 
 
 @dataclass(frozen=True)
@@ -191,7 +193,7 @@ def _set_paths(value: BaseModel, prefix: str) -> set[str]:
 def _radius_fields(fault_type: str) -> set[str]:
     """The blast radius settings that mean something for a fault type."""
     names = {"labelSelector", "workloadRef"}
-    if fault_type not in NODE_FAULT_TYPES | CONTROL_PLANE_FAULT_TYPES | HTTP_FAULT_TYPES:
+    if fault_type not in NODE_FAULT_TYPES | CONTROL_PLANE_FAULT_TYPES | TRAFFIC_FAULT_TYPES:
         names |= {"maxPods", "excludeLabels"}
     if fault_type in POD_FAULT_TYPES:
         names |= {"percent", "optInLabel"}

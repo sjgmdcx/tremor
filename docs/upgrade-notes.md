@@ -15,6 +15,22 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 - `litmus` is now a built-in engine name. An engine of your own with that name is ignored if it comes from a package, and refused in `engines.load`.
 - Every network fault now also refuses pods labelled as LitmusChaos.
 
+## TCP faults through Toxiproxy
+
+**New**
+
+- Four fault types, `tcp-latency`, `tcp-bandwidth`, `tcp-timeout` and `tcp-reset`, and an engine, `toxiproxy`, that injects them into connections through a Toxiproxy you already run, version 2.13 or later. See [TCP faults](../README.md#tcp-faults). Name the engine in `fault.engine`, with `--engine`, or in `engines.prefer`. If you set `engines.allowed`, add it there.
+- These faults start a clean-up Job from the runner image. Outside the cluster, set `runner.jobImage` in the tool config or `TREMOR_RUNNER_IMAGE`.
+- The chart takes `faults.toxiproxy.namespaces`, empty by default. With a namespace set, run Jobs can call pods there through the API server and create that clean-up Job in the release namespace, and the runner can delete Jobs. Two new admission policies limit the calls to toxics and the Jobs to clean-up Jobs, so keep `guardRails.enabled` on.
+- The `Experiment` CRD accepts the new fault types, so apply the CRDs again if you do not install them with the chart.
+
+**Changed behaviour**
+
+- Tremor now needs version 37 or later of the `kubernetes` Python client. The runner image already had it.
+- `toxiproxy` is now a built-in engine name. An engine of your own with that name is ignored if it comes from a package, and refused in `engines.load`.
+- Run Jobs get `TREMOR_RUNNER_IMAGE`, set to the image they run.
+- `examples/kind/cluster.yaml` maps one more port, 30084. A kind cluster made earlier has to be created again to run the Toxiproxy examples.
+
 ## Run requests from other tools
 
 **New**

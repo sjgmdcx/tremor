@@ -33,6 +33,8 @@ faults:
     namespaces: [tremor-demo]
   litmus:
     namespaces: [tremor-demo]
+  toxiproxy:
+    namespaces: [tremor-tcp]
 
 probes:
   kubernetes:
@@ -64,4 +66,12 @@ networkPolicy:
                 kubernetes.io/metadata.name: tremor-demo
         ports:
           - port: 80
+            protocol: TCP
+      # The shop behind Toxiproxy, for the TCP fault.
+      - to:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: tremor-tcp
+        ports:
+          - port: 8080
             protocol: TCP
