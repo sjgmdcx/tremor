@@ -82,3 +82,7 @@ def test_the_report_names_the_requests(
         assert "elete" not in text
         assert f"| Effect | {exp.fault.summary()} |" in text  # type: ignore[union-attr]
         assert "max 1 pod(s)" not in text
+
+
+def test_recover_knows_both_istio_undo_steps() -> None:
+    assert {"delete-virtual-service", "restore-virtual-service"} <= set(cli.build_undoers(None))

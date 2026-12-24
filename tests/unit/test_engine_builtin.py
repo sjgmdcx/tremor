@@ -10,11 +10,12 @@ from tremor.engines import builtin
 from tremor.engines.base import RecordsUndo
 from tremor.engines.chaos_mesh import ChaosMeshEngine
 from tremor.engines.control_plane import ControlPlaneEngine
+from tremor.engines.istio import IstioEngine
 from tremor.engines.kubernetes import KubernetesEngine
 from tremor.engines.nodes import NodeEngine
 from tremor.engines.registry import EngineRequest
 from tremor.engines.workloads import WorkloadEngine
-from tremor.schema import FAULT_MODELS, parse_experiment
+from tremor.schema import FAULT_MODELS, HTTP_FAULT_TYPES, parse_experiment
 from tremor.toolconfig import ToolConfig
 
 CLASSES: list[Any] = [
@@ -23,6 +24,7 @@ CLASSES: list[Any] = [
     WorkloadEngine,
     ControlPlaneEngine,
     ChaosMeshEngine,
+    IstioEngine,
 ]
 NATIVE = {
     "pod-delete": KubernetesEngine,
@@ -83,3 +85,14 @@ def test_chaos_mesh_runs_all_it_declares(
 ) -> None:
     builtin.CHAOS_MESH.start(_request(valid_yaml, fault_type))
     assert [cls for cls, _ in built] == [ChaosMeshEngine]
+
+
+@pytest.mark.parametrize("fault_type", sorted(HTTP_FAULT_TYPES))
+def test_istio_runs_http_faults(
+    valid_yaml: str, built: list[tuple[type, dict[str, Any]]], fault_type: str
+) -> None:
+    support = builtin.ISTIO.faults[fault_type]
+    assert (support.halt, support.undo) == (True, "reverts")
+    assert "fault.route.name" not in support.fields
+    assert isinstance(builtin.ISTIO.start(_request(valid_yaml, fault_type)), RecordsUndo)
+    assert [cls for cls, _ in built] == [IstioEngine]

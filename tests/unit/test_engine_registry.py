@@ -72,22 +72,21 @@ def test_the_built_in_engines_are_registered() -> None:
         assert registry.load(name).name == name
 
 
-#: In the schema before the engine that honours it. Each engine's change empties its own.
-AWAITED_TYPES = {"http-delay", "http-abort"}
-AWAITED_FIELDS = {"fault.service", "fault.route.kind", "fault.route.name"}
+#: In the schema before the engine that honours it. The engine's change removes it.
+AWAITED_FIELDS = {"fault.route.kind", "fault.route.name"}
 
 
 def test_every_fault_tremor_injects_has_an_engine() -> None:
     registry = EngineRegistry(ToolConfig())
     covered = {t for name in registry.names() for t in registry.load(name).faults}
-    assert covered == set(FAULT_MODELS) - {"external"} - AWAITED_TYPES
+    assert covered == set(FAULT_MODELS) - {"external"}
 
 
 def test_every_schema_field_is_honoured_by_some_engine() -> None:
     """A field added to the schema must be declared, or every run that uses it is refused."""
     registry = EngineRegistry(ToolConfig())
     specs = [registry.load(name) for name in registry.names()]
-    for fault_type in set(FAULT_MODELS) - {"external"} - AWAITED_TYPES:
+    for fault_type in set(FAULT_MODELS) - {"external"}:
         declared: set[str] = set()
         for spec in specs:
             if fault_type in spec.faults:

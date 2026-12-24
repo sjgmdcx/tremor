@@ -115,3 +115,11 @@ def test_an_abort_says_which_status(valid_yaml: str) -> None:
 def test_settings_that_pick_pods_are_refused(valid_yaml: str, radius: dict[str, Any]) -> None:
     with pytest.raises(ValidationError, match=next(iter(radius))):
         _parse(valid_yaml, DELAY, **radius)
+
+
+def test_changing_routing_someone_else_owns_has_to_be_asked_for(valid_yaml: str) -> None:
+    assert _parse(valid_yaml, DELAY).fault.patch_existing is None
+    fault = _parse(valid_yaml, {**DELAY, "patchExisting": True}).fault
+    assert "may change routing Tremor did not create" in fault.summary()
+    with pytest.raises(ValidationError, match="patchExisting"):
+        _parse(valid_yaml, {**_without(DELAY, "service"), "route": ROUTE, "patchExisting": True})
