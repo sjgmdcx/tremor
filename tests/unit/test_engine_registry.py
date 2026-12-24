@@ -159,8 +159,10 @@ def test_an_engine_must_carry_the_name_it_is_registered_under() -> None:
 
 def test_an_engine_cannot_replace_a_built_in_one(entry_points: list[EntryPoint]) -> None:
     entry_points.append(_entry("chaos-mesh"))
-    with pytest.raises(EngineLoadError, match="built in"):
-        EngineRegistry(ToolConfig()).load("chaos-mesh")
+    registry = EngineRegistry(ToolConfig())
+    assert registry.load("chaos-mesh") is not plugin_engine.ENGINE
+    (ignored,) = registry.ignored()
+    assert "chaos-mesh from package" in ignored
 
 
 def test_two_engines_with_one_name_are_refused(entry_points: list[EntryPoint]) -> None:

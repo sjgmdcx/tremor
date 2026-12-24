@@ -9,13 +9,19 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
-from typing import Any, Literal, Protocol, runtime_checkable
+from typing import Annotated, Any, Protocol, runtime_checkable
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from pydantic.alias_generators import to_camel
 
 from tremor.schema import Experiment
 from tremor.sensitivity import INTERNAL, level
+
+#: Tremor's own engine, used when nothing names another.
+NATIVE_ENGINE = "kubernetes"
+CHAOS_MESH_ENGINE = "chaos-mesh"
+#: Names no other engine can take. See :mod:`tremor.engines.builtin`.
+BUILTIN_ENGINES = (NATIVE_ENGINE, CHAOS_MESH_ENGINE)
 
 
 class EngineError(Exception):
@@ -105,16 +111,10 @@ class PlansRestore(Protocol):
         ...
 
 
-#: The kinds of undo step the fault ledger knows how to carry out without the run.
-UndoKind = Literal[
-    "delete-chaos-object",
-    "uncordon",
-    "start-vm",
-    "recover-chaosd",
-    "restore-manifest",
-    "restore-replicas",
-    "undo-restart",
-]
+#: A kind of undo step that ``tremor recover`` can carry out without the run. Built-in
+#: engines use a bare name (see ``build_undoers`` in :mod:`tremor.cli`). Any other engine
+#: uses ``<engine name>/<step>``, with the step in its ``undoers``.
+UndoKind = Annotated[str, StringConstraints(pattern=r"^([a-z0-9][-a-z0-9]*/)?[a-z0-9][-a-z0-9]*$")]
 
 
 class UndoAction(BaseModel):

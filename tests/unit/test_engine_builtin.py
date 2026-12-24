@@ -1,0 +1,85 @@
+"""Which class the built-in engines hand each fault to, with no cluster."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from tremor.engines import builtin
+from tremor.engines.base import RecordsUndo
+from tremor.engines.chaos_mesh import ChaosMeshEngine
+from tremor.engines.control_plane import ControlPlaneEngine
+from tremor.engines.kubernetes import KubernetesEngine
+from tremor.engines.nodes import NodeEngine
+from tremor.engines.registry import EngineRequest
+from tremor.engines.workloads import WorkloadEngine
+from tremor.schema import FAULT_MODELS, parse_experiment
+from tremor.toolconfig import ToolConfig
+
+CLASSES: list[Any] = [
+    KubernetesEngine,
+    NodeEngine,
+    WorkloadEngine,
+    ControlPlaneEngine,
+    ChaosMeshEngine,
+]
+NATIVE = {
+    "pod-delete": KubernetesEngine,
+    "scale-down": WorkloadEngine,
+    "rollout-restart": WorkloadEngine,
+    "node-cordon": NodeEngine,
+    "node-drain": NodeEngine,
+    "node-stop": NodeEngine,
+    "host-stress": NodeEngine,
+    "runtime-outage": NodeEngine,
+    "control-plane-stop": ControlPlaneEngine,
+}
+
+
+@pytest.fixture
+def built(monkeypatch: pytest.MonkeyPatch) -> list[tuple[type, dict[str, Any]]]:
+    calls: list[tuple[type, dict[str, Any]]] = []
+
+    def fake(cls: type) -> Any:
+        def from_kubeconfig(context: str | None = None, **kwargs: Any) -> Any:
+            calls.append((cls, {"context": context, **kwargs}))
+            return object.__new__(cls)
+
+        return from_kubeconfig
+
+    for cls in CLASSES:
+        monkeypatch.setattr(cls, "from_kubeconfig", fake(cls))
+    return calls
+
+
+def _request(valid_yaml: str, fault_type: str) -> EngineRequest:
+    exp = parse_experiment(valid_yaml)
+    # Only the type decides, so the other fields can stay unset.
+    values: dict[str, Any] = {"type": fault_type, "provider": "aws"}
+    fault = FAULT_MODELS[fault_type].model_construct(**values)
+    return EngineRequest("ctx", exp.model_copy(update={"fault": fault}), ToolConfig())
+
+
+@pytest.mark.parametrize("fault_type", sorted(builtin.KUBERNETES.faults))
+def test_the_native_engine_uses_the_right_class(
+    valid_yaml: str, built: list[tuple[type, dict[str, Any]]], fault_type: str
+) -> None:
+    request = _request(valid_yaml, fault_type)
+    engine = builtin.KUBERNETES.start(request)
+    ((cls, kwargs),) = built
+    assert cls is NATIVE[fault_type]
+    assert kwargs["context"] == "ctx"
+    if cls in (NodeEngine, ControlPlaneEngine):
+        assert kwargs["tool_config"] is request.config
+    if builtin.KUBERNETES.faults[fault_type].undo == "reverts":
+        assert isinstance(engine, RecordsUndo)
+    assert (kwargs.get("vm_adapter") is not None) == (fault_type == "node-stop")
+
+
+@pytest.mark.parametrize("fault_type", sorted(builtin.CHAOS_MESH.faults))
+def test_chaos_mesh_runs_all_it_declares(
+    valid_yaml: str, built: list[tuple[type, dict[str, Any]]], fault_type: str
+) -> None:
+    builtin.CHAOS_MESH.start(_request(valid_yaml, fault_type))
+    assert [cls for cls, _ in built] == [ChaosMeshEngine]
