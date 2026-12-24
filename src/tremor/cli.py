@@ -28,6 +28,7 @@ from tremor import (
     mcp_http,
     mcp_server,
     remediation_cli,
+    request_cli,
     resources_cli,
     run_resource,
     runner_loop,
@@ -2213,6 +2214,7 @@ def _parser() -> argparse.ArgumentParser:
     resources_cli.add_parsers(sub)
     run_resource.add_parser(sub)
     runner_loop.add_parser(sub)
+    request_cli.add_parser(sub)
     console_server.add_parser(sub, DEFAULT_REPORT_DIR)
 
     findings = sub.add_parser("findings", help="derive findings from past run reports")

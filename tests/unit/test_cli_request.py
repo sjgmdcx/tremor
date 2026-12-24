@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from itertools import pairwise
 from typing import Any
 
 import pytest
@@ -47,7 +48,7 @@ class FakeRunner:
         assert name == self.request["metadata"]["name"]
         if "heartbeatAt" in spec:
             self.beats.append((self.clock.now, spec["heartbeatAt"]))
-        if spec.get("cancel"):
+        if spec.get("cancel") and self.cancelled_at is None:
             self.cancelled_at = self.clock.now
         self.request["spec"].update(spec)
         status: dict[str, Any] = {}
@@ -120,7 +121,7 @@ def test_it_beats_often_and_every_beat_differs(
     assert runner.request["spec"]["heartbeatSeconds"] == 15
     assert runner.request["spec"]["requestedBy"] == "harness"
     times = [t for t, _ in runner.beats]
-    assert max(b - a for a, b in zip(times, times[1:], strict=False)) <= 5
+    assert max(b - a for a, b in pairwise(times)) <= 5
     values = [v for _, v in runner.beats]
     assert len(set(values)) == len(values)
 
