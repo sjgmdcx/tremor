@@ -14,6 +14,7 @@ from tremor.schema import (
     POD_FAULT_TYPES,
     TCP_FAULT_TYPES,
     TcpBandwidthFault,
+    TcpFault,
     TcpLatencyFault,
     TcpResetFault,
     TcpTimeoutFault,
@@ -84,6 +85,7 @@ def test_each_tcp_fault_parses_and_says_what_it_does(
     assert exp.fault.type in TCP_FAULT_TYPES
     assert is_traffic_fault(exp)
     assert not takes_pods_down(exp.fault)
+    assert isinstance(exp.fault, TcpFault)
     assert isinstance(exp.fault, model)
     assert exp.fault.summary() == summary
     assert exp.fault.proxy.api_port == 8474

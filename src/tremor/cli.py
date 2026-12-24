@@ -32,6 +32,7 @@ from tremor import (
     run_resource,
     runner_loop,
     starters,
+    toxic_timer,
 )
 from tremor.approval import (
     Approval,
@@ -268,6 +269,7 @@ def build_undoers(context: str | None) -> dict[str, Undoer]:
     from tremor.engines.control_plane import DockerNodeShell, manifest_undoer
     from tremor.engines.istio import created_undoer, patched_undoer
     from tremor.engines.nodes import chaosd_undoer, uncordon_undoer, vm_undoer
+    from tremor.engines.toxiproxy import UNDO_KIND, PodApi, toxics_undoer
     from tremor.engines.workloads import replicas_undoer, restart_undoer
 
     api: list[object] = []
@@ -298,6 +300,9 @@ def build_undoers(context: str | None) -> dict[str, Undoer]:
             a
         ),
         "restore-virtual-service": lambda a: patched_undoer(client.CustomObjectsApi(api_client()))(
+            a
+        ),
+        UNDO_KIND: lambda a: toxics_undoer(client.BatchV1Api(api_client()), PodApi(api_client()))(
             a
         ),
         "undo-restart": lambda a: restart_undoer(client.AppsV1Api(api_client()))(a),
@@ -2203,6 +2208,7 @@ def _parser() -> argparse.ArgumentParser:
     resources_cli.add_parsers(sub)
     run_resource.add_parser(sub)
     runner_loop.add_parser(sub)
+    toxic_timer.add_parser(sub)
     console_server.add_parser(sub, DEFAULT_REPORT_DIR)
 
     findings = sub.add_parser("findings", help="derive findings from past run reports")

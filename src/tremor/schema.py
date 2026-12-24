@@ -805,9 +805,16 @@ class _TcpFault(_Fault):
         return f"{self.percent:g}% of connections through {self.proxy.ref}, {self.direction}"
 
 
-def _wait_in_range(text: str | None, most: int) -> None:
-    if text is not None and not 1 <= _milliseconds(text) <= most:
-        raise ValueError(f"after must be between 1ms and {most}ms")
+class _After(_Model):
+    after: str | None = None
+
+    def _check_after(self, most: int) -> None:
+        if self.after is not None and not 1 <= self.after_ms <= most:
+            raise ValueError(f"after must be between 1ms and {most}ms")
+
+    @property
+    def after_ms(self) -> int:
+        return _milliseconds(self.after) if self.after is not None else 0
 
 
 class TcpLatencyFault(_TcpFault, _Latency):
@@ -828,7 +835,7 @@ class TcpBandwidthFault(_TcpFault, _Rate):
         return f"{self.rate} limit on {self._connections()}"
 
 
-class TcpTimeoutFault(_TcpFault):
+class TcpTimeoutFault(_TcpFault, _After):
     """Stop all data on a connection, and leave it open.
 
     Every connection hit is closed when the fault ends, because its data is lost.
@@ -840,7 +847,7 @@ class TcpTimeoutFault(_TcpFault):
 
     @model_validator(mode="after")
     def _in_range(self) -> TcpTimeoutFault:
-        _wait_in_range(self.after, MAX_TIMEOUT_MS)
+        self._check_after(MAX_TIMEOUT_MS)
         return self
 
     def summary(self) -> str:
@@ -848,7 +855,7 @@ class TcpTimeoutFault(_TcpFault):
         return f"no data{closed} on {self._connections()}"
 
 
-class TcpResetFault(_TcpFault):
+class TcpResetFault(_TcpFault, _After):
     """Reset a connection as soon as data arrives on it."""
 
     type: Literal["tcp-reset"]
@@ -857,7 +864,7 @@ class TcpResetFault(_TcpFault):
 
     @model_validator(mode="after")
     def _in_range(self) -> TcpResetFault:
-        _wait_in_range(self.after, MAX_RESET_MS)
+        self._check_after(MAX_RESET_MS)
         return self
 
     def summary(self) -> str:

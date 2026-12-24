@@ -10,9 +10,9 @@ from typing import Any
 
 import pytest
 import yaml
-from tremor.engines.toxiproxy import PodApi, ToxiproxyEngine, check_supported, toxics_undoer
 
 from tremor.engines.base import EngineError, UndoAction
+from tremor.engines.toxiproxy import PodApi, ToxiproxyEngine, check_supported, toxics_undoer
 from tremor.schema import Experiment, parse_experiment
 
 from .fakes import FakeClock
@@ -435,7 +435,7 @@ def test_calls_go_through_the_api_server_with_its_credentials() -> None:
 
     server = HTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    config = client.Configuration()  # type: ignore[no-untyped-call]
+    config = client.Configuration()
     config.host = f"http://127.0.0.1:{server.server_port}"
     config.api_key = {"authorization": "Bearer secret"}
     config.api_key.update({"BearerToken": "Bearer secret"})

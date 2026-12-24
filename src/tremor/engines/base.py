@@ -22,8 +22,15 @@ NATIVE_ENGINE = "kubernetes"
 CHAOS_MESH_ENGINE = "chaos-mesh"
 ENVOY_GATEWAY_ENGINE = "envoy-gateway"
 ISTIO_ENGINE = "istio"
+TOXIPROXY_ENGINE = "toxiproxy"
 #: Names no other engine can take. See :mod:`tremor.engines.builtin`.
-BUILTIN_ENGINES = (NATIVE_ENGINE, CHAOS_MESH_ENGINE, ENVOY_GATEWAY_ENGINE, ISTIO_ENGINE)
+BUILTIN_ENGINES = (
+    NATIVE_ENGINE,
+    CHAOS_MESH_ENGINE,
+    ENVOY_GATEWAY_ENGINE,
+    ISTIO_ENGINE,
+    TOXIPROXY_ENGINE,
+)
 
 
 class EngineError(Exception):
