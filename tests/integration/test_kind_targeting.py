@@ -74,6 +74,7 @@ def two_kept() -> Iterator[set[str]]:
 def _run(engine: str, tmp_path: Path, **radius: Any) -> tuple[int, dict[str, Any]]:
     data = to_flat(yaml.safe_load(EXAMPLE.read_text(encoding="utf-8")))
     data["blastRadius"].update(radius)
+    tmp_path.mkdir(exist_ok=True)
     path = tmp_path / "exp.yaml"
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
     out = tmp_path / "reports"
@@ -115,3 +116,22 @@ def test_a_run_that_would_break_the_budget_changes_nothing(engine: str, tmp_path
     assert "PodDisruptionBudget 'demo', which now allows 1" in data["error"]
     assert set(_pods()) == before
     assert lh.entries(CONTEXT) == []
+
+
+@both_engines
+def test_only_a_workload_that_opted_in_is_hit(engine: str, tmp_path: Path) -> None:
+    lh.wait(_settled, 120, "the demo pods to be ready")
+    before = _pods()
+    code, data = _run(engine, tmp_path / "out", optInLabel="chaos=allowed")
+    assert code == 1
+    assert (data["status"], data["restore"]) == ("failed", None), data
+    assert "labelled chaos=allowed" in data["error"]
+    assert set(_pods()) == set(before)
+    assert lh.entries(CONTEXT) == []
+
+    code, data = _run(engine, tmp_path / "in", optInLabel="app=demo")
+    assert code == 0, data
+    (kill,) = data["injection"]["details"]["kills"]
+    assert kill["uid"] == before[kill["pod"]].metadata.uid
+    assert kill["node"] == before[kill["pod"]].spec.node_name
+    assert kill["owner"].startswith("replicaset/demo-")

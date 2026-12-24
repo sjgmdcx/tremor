@@ -11,6 +11,7 @@ from typing import Any
 from tremor.engines.base import (
     EngineError,
     Injection,
+    NothingOptedIn,
     RestoreResult,
     TargetSnapshot,
     describe_error,
@@ -34,6 +35,20 @@ def _is_ready(pod: Any) -> bool:
 
 def _is_eligible(pod: Any) -> bool:
     return pod.status.phase == "Running" and pod.metadata.deletion_timestamp is None
+
+
+def kill_record(pod: Any) -> dict[str, Any]:
+    """What the run record says about one deleted pod. Its name alone is soon meaningless."""
+    owner = next(
+        (o for o in getattr(pod.metadata, "owner_references", None) or [] if o.controller), None
+    )
+    return {
+        "pod": pod.metadata.name,
+        "uid": getattr(pod.metadata, "uid", None),
+        "node": getattr(pod.spec, "node_name", None),
+        "owner": f"{owner.kind.lower()}/{owner.name}" if owner is not None else None,
+        "at": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 def pods_to_hit(radius: BlastRadius, running: int) -> int:
@@ -85,6 +100,7 @@ class KubernetesEngine:
         self._apps = apps_v1
         self._policy = policy_v1
         self._selections: dict[str, Selection] = {}
+        self._so_far: Injection | None = None
         # Random target selection is a chaos choice, not a security one.
         self._rng = rng or random.Random()  # noqa: S311
         self._timeout = request_timeout
@@ -132,6 +148,14 @@ class KubernetesEngine:
         """The blast radius's running pods, if there are any and all are the ones it means."""
         br = experiment.blast_radius
         pods = self.running_pods(br.namespace, str(self.selection(experiment)))
+        if (
+            not pods
+            and br.opt_in_label is not None
+            and not self._list(br.namespace, str(self.selection(experiment)))
+        ):
+            raise NothingOptedIn(
+                f"no pods {br.pods_text()} in namespace {br.namespace!r}; nothing was done"
+            )
         if not pods:
             raise EngineError(f"no running pods {br.pods_text()} in namespace {br.namespace!r}")
         if br.workload_ref is not None:
@@ -188,6 +212,7 @@ class KubernetesEngine:
         )
 
     def inject(self, experiment: Experiment, *, dry_run: bool = False) -> Injection:
+        self._so_far = None
         fault = experiment.fault
         if not isinstance(fault, PodDeleteFault):
             hint = "; it needs --engine chaos-mesh" if is_in_pod_fault(experiment) else ""
@@ -198,7 +223,17 @@ class KubernetesEngine:
         targets = self.choose(experiment, eligible)
         started = datetime.now(timezone.utc)
         grace = fault.grace_period_seconds
+        injection = Injection(
+            engine=self.name,
+            fault_type=fault.type,
+            targets=targets,
+            started_at=started,
+            dry_run=dry_run,
+            details={**details, "gracePeriodSeconds": grace},
+        )
         if not dry_run:
+            pods = {p.metadata.name: p for p in eligible}
+            kills: list[dict[str, Any]] = []
             for name in targets:
                 try:
                     self._api.delete_namespaced_pod(
@@ -211,14 +246,18 @@ class KubernetesEngine:
                     raise EngineError(
                         f"deleting pod {name!r} failed: {describe_error(exc)}"
                     ) from exc
-        return Injection(
-            engine=self.name,
-            fault_type=experiment.fault.type,
-            targets=targets,
-            started_at=started,
-            dry_run=dry_run,
-            details={**details, "gracePeriodSeconds": grace},
-        )
+                kills.append(kill_record(pods[name]))
+                injection = injection.model_copy(
+                    update={
+                        "targets": [k["pod"] for k in kills],
+                        "details": {**injection.details, "kills": list(kills)},
+                    }
+                )
+                self._so_far = injection
+        return injection
+
+    def injected_so_far(self) -> Injection | None:
+        return self._so_far
 
     def halt(self, injection: Injection) -> str:
         return (

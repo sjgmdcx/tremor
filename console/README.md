@@ -1,3 +1,5 @@
+<h1><img src="../docs/brand/tremor-banner.svg" alt="Tremor: Chaos-as-Code for Kubernetes" width="100%"></h1>
+
 # Tremor console
 
 The console's pages are in `app/`, described in [docs/console.md](../docs/console.md). Build it with `make console`, which writes the pages into `src/tremor/console/static`, and check it with `make console-check`.

@@ -123,14 +123,15 @@ spec:
               schedule:
                 type: object
                 x-kubernetes-preserve-unknown-fields: true
-                description: Run it again on a cron schedule. One approval covers
-                  every run.
-                required:
-                - cron
+                description: Run it again, by cron or at random times. One approval
+                  covers all.
                 properties:
                   cron:
                     type: string
                     maxLength: 200
+                  random:
+                    type: object
+                    x-kubernetes-preserve-unknown-fields: true
                   timeZone:
                     type: string
                   until:

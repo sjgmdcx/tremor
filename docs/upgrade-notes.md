@@ -16,6 +16,25 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 - `envoy-gateway` is now a built-in engine name. An engine of your own with that name is ignored if it comes from a package, and refused in `engines.load`.
 - `examples/kind/cluster.yaml` maps one more port, 30082. A kind cluster made earlier has to be created again to run the Envoy Gateway examples.
 
+## Random schedules
+
+**New**
+
+- `schedule.random` runs an experiment at random times inside a daily window, instead of on a `cron`. See [Random times](runner.md#random-times).
+- `blastRadius.optInLabel` limits a fault that picks pods to pods with that label. A random schedule needs it.
+- `tremor kube-monkey` writes such experiments from kube-monkey's labels. See [Moving from kube-monkey](kube-monkey.md).
+- `injection.details.kills` in `report.json` lists each pod that `pod-delete` deleted, with its UID, owner, node and time.
+
+**Changed behaviour**
+
+- If a pod deletion fails or is interrupted part-way, the report now names the pods already deleted. It used to say that no fault was injected.
+- `tremor plan --json` has `schedule.nextRuns: null` for a random schedule.
+
+**Do**
+
+- Apply the new `experiments` CRD, in which `schedule` no longer requires `cron`. `helm upgrade` does it unless `crds.install` is false.
+- Upgrade the runner before using any of the new fields. An older image calls such an Experiment `Invalid`.
+
 ## Engine choice per fault
 
 **New**

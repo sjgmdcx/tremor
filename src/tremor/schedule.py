@@ -1,4 +1,4 @@
-"""The ``schedule`` block: run an experiment again and again on a cron schedule.
+"""The ``schedule`` block: run an experiment again and again.
 
 .. code-block:: yaml
 
@@ -7,6 +7,22 @@
       timeZone: Europe/Dublin          # default UTC
       until: "2027-03-31"              # last day it may start; unset has no end
       startingDeadlineSeconds: 300     # how late a run may start before it is missed
+
+``random`` takes the place of ``cron`` for runs nobody can prepare for:
+
+.. code-block:: yaml
+
+    schedule:
+      random:
+        days: [mon, tue, wed, thu, fri]   # the default
+        start: "10:00"                    # a run starts at or after this
+        end: "16:00"                      # and before this
+        oneDayIn: 3                       # on average one such day in 3; default 1, every one
+        runsPerDay: 1                     # the default
+
+Its times come from a hash of the date and a seed, the Experiment's UID. So the runner
+works out the same ones after a restart without keeping them anywhere, approving again does
+not add a run, and no two experiments share their times.
 
 Only the in-cluster runner acts on it. The block is part of the spec, so an approval
 of the experiment approves the schedule too, and a change to it needs a new one.
@@ -17,22 +33,36 @@ run that day, and one that happens twice in autumn runs once.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import hashlib
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
-from tremor.localtime import Day, ZoneName, is_on_the_clock, utc_of
+from tremor.localtime import (
+    WEEKDAYS,
+    ClockTime,
+    Day,
+    Weekday,
+    ZoneName,
+    is_on_the_clock,
+    minutes_of,
+    utc_of,
+)
 
 _MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 _DAYS = ("sun", "mon", "tue", "wed", "thu", "fri", "sat")
 
 #: Long enough to find 29 February on either side of a century without one.
 _SEARCH_DAYS = 366 * 8 + 1
+#: Long enough that the rarest random schedule all but certainly has a time in it.
+_RANDOM_SEARCH_DAYS = 366 * 200
+
+MAX_RUNS_PER_DAY = 24
 
 
 @dataclass(frozen=True)
@@ -129,55 +159,149 @@ def parse_cron(text: str) -> Cron:
     return cron
 
 
-class Schedule(BaseModel):
-    """When the runner starts a recurring experiment."""
+def random_times_text(
+    days: Sequence[str], start: str, end: str, one_day_in: int = 1, runs_per_day: int = 1
+) -> str:
+    often = "once" if runs_per_day == 1 else f"{runs_per_day} times"
+    at = "a random time" if runs_per_day == 1 else "random times"
+    when = f"{at} from {start} to {end}"
+    if one_day_in == 1:
+        return f"{often} a day at {when} on {', '.join(days)}"
+    return f"{often} at {when}, on average one day in {one_day_in} of {', '.join(days)}"
+
+
+class RandomTimes(BaseModel):
+    """Runs at random times inside a window on the days listed."""
 
     model_config = ConfigDict(
         alias_generator=to_camel, populate_by_name=True, extra="forbid", frozen=True
     )
 
-    cron: str = Field(max_length=200)
+    days: list[Weekday] = Field(default_factory=lambda: list(WEEKDAYS[:5]), min_length=1)
+    #: A run starts at or after ``start`` and before ``end``.
+    start: ClockTime
+    end: ClockTime
+    #: Run on one of the listed days in this many, on average. Each day is a separate draw.
+    one_day_in: int = Field(default=1, ge=1, le=365)
+    #: The window is cut into this many equal parts, with one run in each.
+    runs_per_day: int = Field(default=1, ge=1, le=MAX_RUNS_PER_DAY)
+
+    @field_validator("days")
+    @classmethod
+    def _unique(cls, days: list[Weekday]) -> list[Weekday]:
+        if len(days) != len(set(days)):
+            raise ValueError("days must be unique")
+        return days
+
+    @model_validator(mode="after")
+    def _order(self) -> RandomTimes:
+        if minutes_of(self.end) <= minutes_of(self.start):
+            raise ValueError("end must be later than start, on the same day")
+        if self.minutes_per_run < 1:
+            raise ValueError("the window has fewer minutes than runsPerDay")
+        return self
+
+    @property
+    def minutes_per_run(self) -> int:
+        """The length of the part of the window each run has to itself."""
+        return (minutes_of(self.end) - minutes_of(self.start)) // self.runs_per_day
+
+    def on(self, day: date, seed: str) -> tuple[int, ...]:
+        """The times on ``day``, in minutes past midnight and in order."""
+        if WEEKDAYS[day.weekday()] not in self.days:
+            return ()
+
+        def draw(what: str, below: int) -> int:
+            digest = hashlib.sha256(f"{seed}/{day}/{what}".encode()).digest()
+            return int.from_bytes(digest[:8], "big") % below
+
+        if draw("day", self.one_day_in) != 0:
+            return ()
+        first, length = minutes_of(self.start), self.minutes_per_run
+        return tuple(
+            first + i * length + draw(f"run {i}", length) for i in range(self.runs_per_day)
+        )
+
+    def describe(self) -> str:
+        return random_times_text(
+            self.days, self.start, self.end, self.one_day_in, self.runs_per_day
+        )
+
+
+class Schedule(BaseModel):
+    """When the runner starts a recurring experiment.
+
+    The methods that work out times need ``seed`` for a random schedule and ignore it for a
+    cron one.
+    """
+
+    model_config = ConfigDict(
+        alias_generator=to_camel, populate_by_name=True, extra="forbid", frozen=True
+    )
+
+    #: Exactly one of this and ``random``.
+    cron: str | None = Field(default=None, max_length=200)
+    random: RandomTimes | None = None
     time_zone: ZoneName = "UTC"
     until: Day | None = None
     starting_deadline_seconds: int = Field(default=300, ge=60, le=86400)
 
     @field_validator("cron")
     @classmethod
-    def _cron(cls, value: str) -> str:
-        parse_cron(value)
+    def _cron(cls, value: str | None) -> str | None:
+        if value is not None:
+            parse_cron(value)
         return value
 
-    def _on(self, day: date, zone: ZoneInfo) -> Iterator[datetime]:
-        """The times on ``day``, in order and in UTC."""
+    @model_validator(mode="after")
+    def _one_kind(self) -> Schedule:
+        if (self.cron is None) == (self.random is None):
+            raise ValueError("schedule needs exactly one of cron or random")
+        return self
+
+    def _minutes(self, day: date, seed: str | None) -> tuple[int, ...]:
+        """The times on ``day``, in minutes past midnight and in order."""
+        if self.random is not None:
+            if seed is None:
+                raise ValueError("the times of a random schedule need a seed")
+            return self.random.on(day, seed)
+        if self.cron is None:  # refused by validation
+            return ()
         cron = parse_cron(self.cron)
-        if (self.until is not None and day > self.until) or not cron.on(day):
+        return cron.times if cron.on(day) else ()
+
+    def _on(self, day: date, zone: ZoneInfo, seed: str | None) -> Iterator[datetime]:
+        """The times on ``day``, in order and in UTC."""
+        if self.until is not None and day > self.until:
             return
-        for minute in cron.times:
+        for minute in self._minutes(day, seed):
             at = utc_of(day, minute, zone)
             if is_on_the_clock(at, day, minute, zone):
                 yield at
 
-    def next_after(self, after: datetime) -> datetime | None:
+    def next_after(self, after: datetime, seed: str | None = None) -> datetime | None:
         """The first time later than ``after``, or None if the schedule has ended."""
         zone = ZoneInfo(self.time_zone)
         first = after.astimezone(zone).date()
-        for offset in range(_SEARCH_DAYS):
+        for offset in range(_SEARCH_DAYS if self.random is None else _RANDOM_SEARCH_DAYS):
             day = first + timedelta(days=offset)
             if self.until is not None and day > self.until:
                 return None
-            for at in self._on(day, zone):
+            for at in self._on(day, zone, seed):
                 if at > after:
                     return at
         return None
 
-    def latest_due(self, after: datetime, now: datetime) -> datetime | None:
+    def latest_due(
+        self, after: datetime, now: datetime, seed: str | None = None
+    ) -> datetime | None:
         """The newest time later than ``after`` that has come, or None."""
         zone = ZoneInfo(self.time_zone)
         day, first = now.astimezone(zone).date(), after.astimezone(zone).date()
         if self.until is not None:
             day = min(day, self.until)
         while day >= first:
-            due = [at for at in self._on(day, zone) if after < at <= now]
+            due = [at for at in self._on(day, zone, seed) if after < at <= now]
             if due:
                 return due[-1]
             day -= timedelta(days=1)
@@ -194,4 +318,5 @@ class Schedule(BaseModel):
 
     def describe(self) -> str:
         end = f", until {self.until}" if self.until is not None else ", with no end date"
-        return f"{self.cron} ({self.time_zone}){end}"
+        when = self.random.describe() if self.random is not None else self.cron
+        return f"{when} ({self.time_zone}){end}"

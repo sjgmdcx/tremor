@@ -841,6 +841,8 @@ class BlastRadius(_Model):
     label_selector: NonBlank | None = None
     #: The pods of one Deployment or StatefulSet, whatever its selector is.
     workload_ref: Workload | None = None
+    #: Touch only pods with this label, ``key`` or ``key=value``, which their owners set.
+    opt_in_label: str | None = None
     #: Pods with any of these labels, each ``key`` or ``key=value``, are never touched.
     exclude_labels: list[str] = Field(default_factory=list, max_length=20)
     #: Hit this share of the running pods, rounded down.
@@ -869,6 +871,13 @@ class BlastRadius(_Model):
             raise ValueError(f"namespace {value!r} is protected and cannot be targeted")
         return value
 
+    @field_validator("opt_in_label")
+    @classmethod
+    def _opt_in(cls, label: str | None) -> str | None:
+        if label is not None and _LABEL_RE.fullmatch(label) is None:
+            raise ValueError(f"optInLabel {label!r} must be key or key=value")
+        return label
+
     @field_validator("exclude_labels")
     @classmethod
     def _labels(cls, labels: list[str]) -> list[str]:
@@ -892,6 +901,8 @@ class BlastRadius(_Model):
             if self.workload_ref is not None
             else f"matching {self.label_selector!r}"
         )
+        if self.opt_in_label is not None:
+            text += f" and labelled {self.opt_in_label}"
         if self.exclude_labels:
             text += f" and not labelled {' or '.join(self.exclude_labels)}"
         return text
@@ -951,7 +962,7 @@ class Experiment(_Model):
     abort_conditions: list[AbortCondition] = Field(default_factory=list)
     restore: Restore = Field(default_factory=Restore)
     duration_seconds: int = Field(alias="duration")
-    #: Start it again on a cron schedule. Only the in-cluster runner acts on this.
+    #: Start it again on a schedule. Only the in-cluster runner acts on this.
     schedule: Schedule | None = None
 
     @field_validator("duration_seconds", mode="before")
@@ -972,6 +983,8 @@ class Experiment(_Model):
         br, kind = self.blast_radius, self.fault.type
         if br.percent is not None and kind not in POD_FAULT_TYPES:
             raise ValueError(f"percent applies only to faults that pick pods, not {kind!r}")
+        if br.opt_in_label is not None and kind not in POD_FAULT_TYPES:
+            raise ValueError(f"optInLabel applies only to faults that pick pods, not {kind!r}")
         if kind == "external" or kind in (
             NODE_FAULT_TYPES | CONTROL_PLANE_FAULT_TYPES | HTTP_FAULT_TYPES
         ):
@@ -990,6 +1003,24 @@ class Experiment(_Model):
             and br.workload_ref != self.fault.workload
         ):
             raise ValueError("blastRadius.workloadRef must be the workload the fault acts on")
+        return self
+
+    @model_validator(mode="after")
+    def _random_runs_are_opted_in_to_and_fit(self) -> Experiment:
+        times = self.schedule.random if self.schedule is not None else None
+        if times is None:
+            return self
+        if self.blast_radius.opt_in_label is None:
+            raise ValueError(
+                "schedule.random needs blastRadius.optInLabel: only pods whose owners have "
+                "labelled them may be hit at a time nobody chose"
+            )
+        needed = self.duration_seconds + self.restore.timeout_seconds
+        if times.minutes_per_run * 60 < needed:
+            raise ValueError(
+                f"a run can take {needed}s, but runsPerDay leaves each one "
+                f"{times.minutes_per_run} minute(s) of the window"
+            )
         return self
 
     @model_validator(mode="after")

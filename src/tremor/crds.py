@@ -120,10 +120,10 @@ def experiment_crd(group: str | None = None) -> dict[str, Any]:
             "duration": {"x-kubernetes-int-or-string": True},
             "schedule": {
                 **_OPEN,
-                "description": "Run it again on a cron schedule. One approval covers every run.",
-                "required": ["cron"],
+                "description": "Run it again, by cron or at random times. One approval covers all.",
                 "properties": {
                     "cron": {"type": "string", "maxLength": 200},
+                    "random": dict(_OPEN),
                     "timeZone": {"type": "string"},
                     "until": {"type": "string", "format": "date"},
                     "startingDeadlineSeconds": {"type": "integer"},

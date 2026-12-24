@@ -136,3 +136,28 @@ def test_the_pods_in_words(valid_yaml: str, radius: dict[str, Any], text: str) -
 )
 def test_the_blast_radius_in_words(valid_yaml: str, radius: dict[str, Any], text: str) -> None:
     assert _exp(valid_yaml, radius).blast_radius.text() == text
+
+
+# --- optInLabel -----------------------------------------------------------------------
+
+
+def test_the_opt_in_label_narrows_either_way_of_finding_pods(valid_yaml: str) -> None:
+    br = _exp(valid_yaml, {"optInLabel": "example.com/chaos=allowed"}).blast_radius
+    assert br.pods_text() == "matching 'app=demo' and labelled example.com/chaos=allowed"
+    by_workload = {"labelSelector": None, "workloadRef": DEMO, "optInLabel": "chaos"}
+    br = _exp(valid_yaml, {**by_workload, "excludeLabels": ["canary"]}).blast_radius
+    assert br.pods_text() == "of deployment/demo and labelled chaos and not labelled canary"
+
+
+@pytest.mark.parametrize("label", ["", "a b", "a,b", "a in (b)", "!a", "=x", "a!=b"])
+def test_malformed_opt_in_labels(valid_yaml: str, label: str) -> None:
+    with pytest.raises(ValidationError, match="optInLabel"):
+        _exp(valid_yaml, {"optInLabel": label})
+
+
+@pytest.mark.parametrize("extra", [CORDON, STOP, SCALE])
+def test_only_faults_that_pick_pods_can_honour_an_opt_in(
+    valid_yaml: str, extra: dict[str, Any]
+) -> None:
+    with pytest.raises(ValidationError, match="optInLabel applies only to faults that pick pods"):
+        _exp(valid_yaml, {"optInLabel": "chaos"}, **extra)

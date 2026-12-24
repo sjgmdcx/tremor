@@ -22,7 +22,7 @@ from tremor.schema import (
 
 _WATCHED = ("blastRadius.labelSelector", "blastRadius.workloadRef")
 _LIMITED = (*_WATCHED, "blastRadius.maxPods", "blastRadius.excludeLabels")
-_PICKED = (*_LIMITED, "blastRadius.percent")
+_PICKED = (*_LIMITED, "blastRadius.percent", "blastRadius.optInLabel")
 _BUDGETS = "blastRadius.podDisruptionBudgets"
 _PEER = (
     "fault.peer.labelSelector",
