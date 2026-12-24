@@ -68,6 +68,9 @@ faults:
     namespaces: []
   envoyGateway:                   # needs Envoy Gateway, and engines.prefer (see the tool config)
     namespaces: []
+  istio:                          # HTTP delay and abort, needs Istio
+    namespaces: []
+    patchExisting: false          # true lets fault.patchExisting change existing routing
   nodeCordon:
     enabled: false
   nodeDrain:

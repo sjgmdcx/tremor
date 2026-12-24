@@ -45,6 +45,8 @@ FAULT_ROLES = {
     "network",
     "pod-stress",
     "envoy-gateway",
+    "istio",
+    "istio-patch",
 }
 
 
@@ -223,6 +225,7 @@ def test_no_wildcards_and_no_secrets_anywhere(tmp_path: Path) -> None:
             "network": {"namespaces": ["e"]},
             "podStress": {"namespaces": ["f"]},
             "envoyGateway": {"namespaces": ["h"]},
+            "istio": {"namespaces": ["i"], "patchExisting": True},
             "nodeCordon": {"enabled": True},
             "nodeDrain": {"enabled": True},
             "nodeStop": {"enabled": True},
@@ -335,6 +338,54 @@ def test_scale_down_writes_only_the_scale_subresource(tmp_path: Path) -> None:
     # Bound per namespace, never cluster-wide.
     for who in (JOB, RUNNER):
         assert not rbac.can(who, "patch", "deployments/scale", group="apps")
+
+
+ISTIO = {"group": "networking.istio.io", "namespace": "shop"}
+
+
+def test_istio_faults_may_create_routing_but_not_change_what_is_there(tmp_path: Path) -> None:
+    rbac = Rbac(render(tmp_path, {"faults": {"istio": {"namespaces": ["shop"]}}}))
+    for verb in ("get", "create", "delete"):
+        assert rbac.can(JOB, verb, "virtualservices", **ISTIO)
+        assert not rbac.can(JOB, verb, "virtualservices", group=ISTIO["group"], namespace="default")
+    # A VirtualService in any namespace can route the same host.
+    assert rbac.can(JOB, "list", "virtualservices", group=ISTIO["group"], namespace="default")
+    assert rbac.can(JOB, "get", "services", namespace="shop")
+    assert rbac.can(JOB, "get", "namespaces", namespace="shop")
+    assert rbac.can(JOB, "list", "httproutes", group="gateway.networking.k8s.io", namespace="shop")
+    # tremor recover runs in the runner. It undoes, and never injects.
+    assert rbac.can(RUNNER, "delete", "virtualservices", **ISTIO)
+    assert not rbac.can(RUNNER, "create", "virtualservices", **ISTIO)
+    for who in (JOB, RUNNER):
+        assert not rbac.can(who, "update", "virtualservices", **ISTIO)
+        assert not rbac.can(who, "patch", "virtualservices", **ISTIO)
+
+
+def test_changing_existing_routing_is_a_separate_right(tmp_path: Path) -> None:
+    istio = {"namespaces": ["shop"], "patchExisting": True}
+    rbac = Rbac(render(tmp_path, {"faults": {"istio": istio}}))
+    for who in (JOB, RUNNER):
+        assert rbac.can(who, "update", "virtualservices", **ISTIO)
+        assert rbac.can(who, "get", "virtualservices", **ISTIO)
+        assert not rbac.can(who, "update", "virtualservices", group=ISTIO["group"])
+
+
+def test_nothing_about_istio_is_bound_by_default(tmp_path: Path) -> None:
+    rbac = Rbac(render(tmp_path))
+    for verb in ("get", "list", "create", "update", "delete"):
+        assert not rbac.can(JOB, verb, "virtualservices", **ISTIO)
+
+
+def test_istio_patching_without_a_namespace_is_a_mistake(tmp_path: Path) -> None:
+    values = {**base_values(), "faults": {"istio": {"patchExisting": True}}}
+    result = render_raw(values, tmp_path)
+    assert result.returncode != 0
+    assert "faults.istio.namespaces" in result.stderr
+
+
+def test_istio_faults_are_refused_in_a_protected_namespace(tmp_path: Path) -> None:
+    values = {**base_values(), "faults": {"istio": {"namespaces": ["kube-system"]}}}
+    assert "protected" in render_raw(values, tmp_path).stderr
 
 
 def test_rollout_restart_is_granted_only_in_listed_namespaces(tmp_path: Path) -> None:
@@ -589,7 +640,7 @@ def _expressions(policy: dict[str, Any]) -> str:
 def test_every_policy_matches_only_tremors_own_accounts(tmp_path: Path) -> None:
     """A guard rail for Tremor must never block anyone else's deletes."""
     policies = of_kind(render(tmp_path), "ValidatingAdmissionPolicy")
-    assert len(policies) == 7
+    assert len(policies) == 8
     for policy in policies:
         (condition,) = policy["spec"]["matchConditions"]
         assert "request.userInfo.username in" in condition["expression"]
@@ -626,6 +677,17 @@ def test_workload_changes_need_a_labelled_namespace(
     assert rule["apiGroups"] == ["apps"]
     assert rule["operations"] == ["UPDATE"]
     assert rule["resources"] == resources
+    assert f"{api_group()}/chaos" in _expressions(policy)
+    for ns in ("kube-system", "kube-public", "kube-node-lease", NAMESPACE):
+        assert ns in _expressions(policy)
+
+
+def test_the_istio_guard_covers_every_write_to_a_virtual_service(tmp_path: Path) -> None:
+    policy = _policy(render(tmp_path), "istio-guard")
+    (rule,) = policy["spec"]["matchConstraints"]["resourceRules"]
+    assert rule["apiGroups"] == ["networking.istio.io"]
+    assert rule["operations"] == ["CREATE", "UPDATE", "DELETE"]
+    assert rule["resources"] == ["virtualservices"]
     assert f"{api_group()}/chaos" in _expressions(policy)
     for ns in ("kube-system", "kube-public", "kube-node-lease", NAMESPACE):
         assert ns in _expressions(policy)
@@ -856,12 +918,13 @@ def test_events_may_be_created_only_where_faults_are(tmp_path: Path) -> None:
         "scaleDown": {"namespaces": ["api"]},
         "rolloutRestart": {"namespaces": ["web"]},
         "envoyGateway": {"namespaces": ["edge"]},
+        "istio": {"namespaces": ["mesh"]},
     }
     # A new namespaced fault belongs in this test.
     defaults = yaml.safe_load((CHART / "values.yaml").read_text(encoding="utf-8"))["faults"]
     assert set(faults) == {name for name, fault in defaults.items() if "namespaces" in fault}
     rbac = Rbac(render(tmp_path, {"faults": faults}))
-    for ns in ("shop", "cart", "pay", "search", "api", "web", "edge"):
+    for ns in ("shop", "cart", "pay", "search", "api", "web", "edge", "mesh"):
         assert rbac.can(JOB, "create", "events", namespace=ns)
         assert not rbac.can(JOB, "patch", "events", namespace=ns)
         assert not rbac.can(RUNNER, "create", "events", namespace=ns)

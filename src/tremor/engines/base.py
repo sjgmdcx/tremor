@@ -21,8 +21,9 @@ from tremor.sensitivity import INTERNAL, level
 NATIVE_ENGINE = "kubernetes"
 CHAOS_MESH_ENGINE = "chaos-mesh"
 ENVOY_GATEWAY_ENGINE = "envoy-gateway"
+ISTIO_ENGINE = "istio"
 #: Names no other engine can take. See :mod:`tremor.engines.builtin`.
-BUILTIN_ENGINES = (NATIVE_ENGINE, CHAOS_MESH_ENGINE, ENVOY_GATEWAY_ENGINE)
+BUILTIN_ENGINES = (NATIVE_ENGINE, CHAOS_MESH_ENGINE, ENVOY_GATEWAY_ENGINE, ISTIO_ENGINE)
 
 
 class EngineError(Exception):
@@ -176,6 +177,19 @@ class StopsEarly(Protocol):
     """
 
     def set_stop_check(self, check: StopCheck | None) -> None: ...
+
+
+@runtime_checkable
+class ChecksFault(Protocol):
+    """An engine that can tell whether its fault was still there when the window ended.
+
+    For a fault that something else in the cluster can take away. A hypothesis that held
+    without its fault has not been tested.
+    """
+
+    def fault_doubt(self, injection: Injection) -> str | None:
+        """Why the fault may not have lasted, or None. Must not raise."""
+        ...
 
 
 def record_undo(recorder: UndoRecorder | None, action: UndoAction) -> None:

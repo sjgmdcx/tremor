@@ -2,6 +2,19 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## HTTP faults through Istio
+
+**New**
+
+- A new engine, `istio`, injects `http-delay` and `http-abort` for a Service, with a `VirtualService` of its own. See [HTTP faults](../README.md#through-istio). `fault.patchExisting` lets an experiment add the fault to one that is already there. Name the engine in `fault.engine`, with `--engine`, or in `engines.prefer`. If you set `engines.allowed`, add it there.
+- The chart takes `faults.istio.namespaces` and `faults.istio.patchExisting`, both off by default, and has a new admission policy that limits what Tremor's accounts can do with a `VirtualService`. With a namespace set, run Jobs can also list the VirtualServices of the whole cluster.
+- The `Experiment` CRD accepts `fault.service` and `fault.patchExisting`, so apply the CRDs again if you do not install them with the chart.
+
+**Changed behaviour**
+
+- `istio` is now a built-in engine name. An engine of your own with that name is ignored if it comes from a package, and refused in `engines.load`.
+- `examples/kind/cluster.yaml` maps one more port, 30083. A kind cluster made earlier has to be created again to run the Istio examples.
+
 ## HTTP faults through Envoy Gateway
 
 **New**

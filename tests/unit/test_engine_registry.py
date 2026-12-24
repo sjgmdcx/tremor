@@ -72,27 +72,22 @@ def test_the_built_in_engines_are_registered() -> None:
         assert registry.load(name).name == name
 
 
-#: In the schema before the engine that honours it. Each engine's change empties its own.
-AWAITED_TYPES: set[str] = set()
-AWAITED_FIELDS = {"fault.service"}
-
-
 def test_every_fault_tremor_injects_has_an_engine() -> None:
     registry = EngineRegistry(ToolConfig())
     covered = {t for name in registry.names() for t in registry.load(name).faults}
-    assert covered == set(FAULT_MODELS) - {"external"} - AWAITED_TYPES
+    assert covered == set(FAULT_MODELS) - {"external"}
 
 
 def test_every_schema_field_is_honoured_by_some_engine() -> None:
     """A field added to the schema must be declared, or every run that uses it is refused."""
     registry = EngineRegistry(ToolConfig())
     specs = [registry.load(name) for name in registry.names()]
-    for fault_type in set(FAULT_MODELS) - {"external"} - AWAITED_TYPES:
+    for fault_type in set(FAULT_MODELS) - {"external"}:
         declared: set[str] = set()
         for spec in specs:
             if fault_type in spec.faults:
                 declared |= spec.faults[fault_type].fields
-        assert declared == reg.known_fields(fault_type) - AWAITED_FIELDS, fault_type
+        assert declared == reg.known_fields(fault_type), fault_type
 
 
 def test_a_pod_delete_heals_and_cannot_be_halted() -> None:
@@ -319,7 +314,8 @@ def test_an_engine_can_refuse_a_value_it_cannot_express(valid_yaml: str) -> None
 
 
 def test_an_unknown_engine_is_refused(valid_yaml: str) -> None:
-    with pytest.raises(EngineChoiceError, match=r"'nope'.*chaos-mesh, envoy-gateway, kubernetes"):
+    known = r"'nope'.*chaos-mesh, envoy-gateway, istio, kubernetes"
+    with pytest.raises(EngineChoiceError, match=known):
         _choose(_exp(valid_yaml), flag="nope")
 
 

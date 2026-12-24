@@ -2,7 +2,7 @@
 
 ``kubernetes`` is Tremor's own: the Kubernetes API, with EC2, chaosd or docker for the
 faults that need them. ``chaos-mesh`` drives an installed Chaos Mesh, and ``envoy-gateway``
-an installed Envoy Gateway.
+an installed Envoy Gateway. ``istio`` adds HTTP faults to an Istio mesh's routing.
 
 Each fault lists its fields by hand. A field added to the schema is then refused until
 somebody has made an engine honour it, and says so here.
@@ -10,7 +10,13 @@ somebody has made an engine honour it, and says so here.
 
 from __future__ import annotations
 
-from tremor.engines.base import CHAOS_MESH_ENGINE, ENVOY_GATEWAY_ENGINE, NATIVE_ENGINE, Engine
+from tremor.engines.base import (
+    CHAOS_MESH_ENGINE,
+    ENVOY_GATEWAY_ENGINE,
+    ISTIO_ENGINE,
+    NATIVE_ENGINE,
+    Engine,
+)
 from tremor.engines.registry import EngineRequest, EngineSpec, FaultSupport, UndoMethod
 from tremor.schema import (
     CONTROL_PLANE_FAULT_TYPES,
@@ -85,6 +91,12 @@ def _chaos_mesh_check(experiment: Experiment) -> None:
     check_supported(experiment)
 
 
+def _istio(request: EngineRequest) -> Engine:
+    from tremor.engines.istio import IstioEngine
+
+    return IstioEngine.from_kubeconfig(context=request.context)
+
+
 KUBERNETES = EngineSpec(
     name=NATIVE_ENGINE,
     needs="nothing in the cluster; AWS credentials, chaosd or docker for some node and "
@@ -150,4 +162,16 @@ ENVOY_GATEWAY = EngineSpec(
     build=_envoy_gateway,
 )
 
-SPECS = {spec.name: spec for spec in (KUBERNETES, CHAOS_MESH, ENVOY_GATEWAY)}
+_ISTIO_HTTP = (*_WATCHED, "fault.percent", "fault.service", "fault.patchExisting")
+
+ISTIO = EngineSpec(
+    name=ISTIO_ENGINE,
+    needs="Istio, and callers in the mesh: with sidecars, or through a waypoint",
+    faults={
+        "http-delay": _support(*_ISTIO_HTTP, "fault.delay"),
+        "http-abort": _support(*_ISTIO_HTTP, "fault.status"),
+    },
+    build=_istio,
+)
+
+SPECS = {spec.name: spec for spec in (KUBERNETES, CHAOS_MESH, ENVOY_GATEWAY, ISTIO)}

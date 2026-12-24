@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
+from typing import Any
 
 import pytest
 import yaml
@@ -362,6 +364,45 @@ def test_abort_cause_says_what_stopped_the_run(experiment: Experiment) -> None:
     )
     assert tripped.abort_cause == "probe"
     assert json.loads(tripped.model_dump_json(by_alias=True))["abortCause"] == "probe"
+
+
+@dataclass
+class _DoubtfulEngine(FakeEngine):
+    doubt: str | None = None
+
+    def fault_doubt(self, injection: Injection) -> str | None:
+        self.calls.append("fault_doubt")
+        return self.doubt
+
+
+def _run_doubtful(valid_yaml: str, engine: FakeEngine, **kw: Any) -> RunResult:
+    clock = FakeClock()
+    prober = kw.pop("prober", FakeProber())
+    return run_experiment(
+        parse_experiment(valid_yaml), engine, prober=prober, sleep=clock.sleep, clock=clock, **kw
+    )
+
+
+def test_a_fault_that_ended_early_proves_nothing(valid_yaml: str) -> None:
+    """The service was fine, but perhaps only because there was no fault."""
+    engine = _DoubtfulEngine(doubt="something put the routes back")
+    result = _run_doubtful(valid_yaml, engine)
+    assert (result.verdict, result.status) == (Verdict.INCONCLUSIVE, RunStatus.FAILED)
+    assert result.error == "something put the routes back"
+    assert engine.calls.index("fault_doubt") < engine.calls.index("restore")
+    assert result.restore is not None
+    assert result.restore.ok
+
+
+def test_a_fault_that_lasted_leaves_the_verdict_alone(valid_yaml: str) -> None:
+    assert _run_doubtful(valid_yaml, _DoubtfulEngine()).verdict is Verdict.HELD
+
+
+def test_a_dry_run_has_no_fault_to_doubt(valid_yaml: str) -> None:
+    engine = _DoubtfulEngine(doubt="no")
+    result = _run_doubtful(valid_yaml, engine, dry_run=True)
+    assert result.error is None
+    assert "fault_doubt" not in engine.calls
 
 
 def test_a_run_nobody_opted_in_to_changes_nothing_and_restores_nothing(

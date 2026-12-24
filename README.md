@@ -30,7 +30,7 @@ Tremor then checks the system is healthy, injects the fault, watches the probes,
 | `network-latency`, `network-loss`, `network-partition`, `network-bandwidth` | Delays, drops, cuts or caps pods' traffic, or only their traffic with [the API server](docs/api-server-loss.md) | Chaos Mesh only | On kind |
 | `pod-stress` | Uses up CPU or memory inside one container of a pod | Chaos Mesh only | On kind |
 | `container-kill` | Kills one container and leaves the pod in place | Chaos Mesh only | On kind |
-| `http-delay`, `http-abort` | Holds back, or answers with an error, a share of the HTTP requests to a route | [Envoy Gateway](#http-faults) | On kind |
+| `http-delay`, `http-abort` | Holds back, or answers with an error, a share of the HTTP requests to a route or a Service | [Envoy Gateway](#through-envoy-gateway) or [Istio](#through-istio) | On kind |
 | `node-cordon` | Marks nodes unschedulable | Tremor | On kind |
 | `node-drain` | Cordons nodes and evicts their pods | Tremor | On kind |
 | `node-stop` | Stops the VM behind a node (AWS EC2 only) | Tremor, through the EC2 API | Against a fake only |
@@ -85,7 +85,7 @@ Needs Python 3.10+, [uv](https://docs.astral.sh/uv/), Docker, [kind](https://kin
 
 ```sh
 uv sync
-make kind-up            # kind cluster "tremor", Kubernetes v1.37.0, NodePorts 30080 to 30082 on localhost
+make kind-up            # kind cluster "tremor", Kubernetes v1.37.0, NodePorts 30080 to 30083 on localhost
 make experiment         # 3-replica app loses a pod; the hypothesis should hold
 make abort-demo         # 1-replica app loses its pod; the probe fails, the run aborts and restores
 make experiment-chaos-mesh   # same experiment, with Chaos Mesh injecting the fault (needs helm)
@@ -342,7 +342,7 @@ What it does not do yet:
 - **Nothing runs `tremor recover` for you.** The in-cluster runner calls it on start-up and every `recoverEverySeconds`. Outside the cluster, run it by hand or from CI after a run that did not finish.
 - **It does not wait for pods.** It undoes the changes and reports. It does not judge whether the blast radius recovered, because it has no experiment file.
 - **Clocks.** Staleness compares the heartbeat with the clock of the machine running recover. A clock more than `--stale-seconds` ahead could treat a live run as orphaned.
-- **Verification.** CI kills `tremor run` with SIGKILL mid-fault and then runs `tremor recover` for native pod delete, scale-down, rollout restart, Chaos Mesh pod kill, a Chaos Mesh network fault, Chaos Mesh pod stress, an HTTP delay through Envoy Gateway, cordon, drain and the kind control-plane stop. A runtime outage is also killed this way, with chaosd stopped as well, to show the node restarts containerd alone. Host stress is killed this way too. VM start is tested against a fake only, like the fault itself. CI kills the process, not a runner pod, so recovery after a lost runner pod is not tested on a cluster.
+- **Verification.** CI kills `tremor run` with SIGKILL mid-fault and then runs `tremor recover` for native pod delete, scale-down, rollout restart, Chaos Mesh pod kill, a Chaos Mesh network fault, Chaos Mesh pod stress, an HTTP delay through Envoy Gateway and through Istio (in routing Tremor made, and in routing that was already there), cordon, drain and the kind control-plane stop. A runtime outage is also killed this way, with chaosd stopped as well, to show the node restarts containerd alone. Host stress is killed this way too. VM start is tested against a fake only, like the fault itself. CI kills the process, not a runner pod, so recovery after a lost runner pod is not tested on a cluster.
 - **A lost cluster or a lost ledger.** If the cluster's API is gone, the ledger is gone with it. Deleting a ledger ConfigMap by hand removes the only record outside the run report.
 
 ## Run record
@@ -844,17 +844,18 @@ fault:
   engine: envoy-gateway
   status: 503
   percent: 10
-  route:                      # in the blast radius's namespace
+  route:                      # for Envoy Gateway, in the blast radius's namespace
     kind: HTTPRoute           # or GRPCRoute
     name: checkout
+  # service: checkout         # for Istio, in place of route
 blastRadius:
   namespace: shop
-  labelSelector: app=checkout # every pod behind the route
+  labelSelector: app=checkout # every pod behind the route or Service
 ```
 
 **They are not network faults.** `network-latency` delays packets on a pod's network, whoever sent them. `http-delay` delays requests in the proxy that carries them, so calls that reach the pods some other way are untouched. Tremor never swaps one for the other.
 
-**No privileged pod is needed.** The proxy already carries the traffic and is told to misbehave through the Kubernetes API. So these faults work on clusters that enforce Pod Security `restricted` and refuse Chaos Mesh's daemon, such as a hardened Talos cluster.
+**No privileged pod is needed.** The proxy already carries the traffic and is told to misbehave through the Kubernetes API. So these faults work on clusters that enforce Pod Security `restricted` and refuse Chaos Mesh's daemon, such as a hardened Talos cluster. An Istio mesh has needs of its own, but Tremor adds none to them.
 
 **The blast radius is watched, not picked.** `labelSelector` or `workloadRef` say which pods to judge. `maxPods`, `percent` (of pods), `excludeLabels` and `podDisruptionBudgets` do not apply, because no pod is chosen.
 
@@ -881,6 +882,55 @@ What to know before using it:
 - **A GRPCRoute** gets an HTTP status from `http-abort`. gRPC status codes cannot be set.
 
 **Tested.** CI runs delay, abort, an early stop and `tremor recover` after a SIGKILL on kind with Kubernetes 1.35, 1.36 and 1.37 and Envoy Gateway 1.10, and measures the answers while each fault is on. A GRPCRoute, and a route on several Gateways, are covered by unit tests only.
+
+### Through Istio
+
+`--engine istio` creates one `VirtualService` for the Service, which sends its requests where they went before and adds the fault. It is deleted on an abort, at restore or in `tremor recover`. Try it on kind:
+
+```sh
+make kind-up istio-up
+uv run tremor run examples/kind/istio/delay.tremor.yaml --context kind-tremor
+```
+
+**Probe through a caller in the mesh.** The fault happens in the caller's sidecar or, in ambient mode, in the Service's waypoint. With sidecars, a probe that calls the Service from outside the mesh sees nothing wrong, and the run is `held` for the wrong reason. Point probes at something in the mesh that calls the Service, as the example does with its storefront. Run Jobs are normally outside the mesh too.
+
+**Checked first, on dry runs too:**
+
+- **Every running pod behind the Service is in the blast radius.** Otherwise the approver was shown less than the fault can hurt.
+- **The Service speaks HTTP** on at least one port, as Istio reads its port names and `appProtocol`.
+- **In ambient mode, the Service has a waypoint.** Without one nothing reads its requests.
+- **No `VirtualService` in any namespace, `HTTPRoute` or `GRPCRoute` already routes the Service's calls inside the mesh.** Sidecars use only one `VirtualService` for a host, so a second would displace yours or be ignored.
+
+#### Routing that is already there
+
+If a `VirtualService` already routes the Service, Tremor refuses, unless the experiment says otherwise:
+
+```yaml
+fault:
+  type: http-delay
+  engine: istio
+  delay: 500ms
+  percent: 20
+  service: checkout
+  patchExisting: true
+```
+
+It then adds the fault to each HTTP route of that `VirtualService` and changes nothing else. The routes as they were go in the [fault ledger](#fault-ledger-and-recovery) before the change, so `tremor recover` can put them back after a crash.
+
+- **Undo takes out only Tremor's fault.** If someone changed the routing during the run, their change stays.
+- **Pause GitOps for that object during the run.** If Argo CD or Flux puts it back early, the fault ends with it. Tremor checks at the end that the fault was still there, and a run that lost it is `inconclusive`, not `held`.
+- **Routing shared with a gateway is hit for both.** If the `VirtualService` also serves an ingress gateway, requests from outside get the fault too.
+- **Still refused:** routing that also covers other hosts, has a fault already, delegates to another `VirtualService`, or lives in another namespace.
+- **In the cluster it is a separate right**, `faults.istio.patchExisting` in the [chart](deploy/helm/tremor/README.md), off by default.
+
+What else to know:
+
+- **Istio switches off the retries and timeouts of a route while it has a fault.** A mesh that normally hides a failed call behind a retry will not do so during the run, so results can look worse than a real failure.
+- **Nothing ends the fault by itself.** If Tremor is killed, the fault stays until `tremor recover` removes it. The in-cluster runner does that for its own Jobs.
+- **Restore waits 10 seconds** after the change, for the proxies to hear of it.
+- **Waypoints and `VirtualService`:** Istio calls this combination alpha.
+
+**Tested.** CI runs delay, abort, an early stop, a fault in existing routing, and `tremor recover` after a SIGKILL on kind with Kubernetes 1.35, 1.36 and 1.37 and Istio 1.32 with sidecars, and measures the answers while each fault is on. It also runs a delay through a waypoint in ambient mode. Multi-cluster meshes are not tested.
 
 ## Node faults
 
@@ -1216,6 +1266,7 @@ The report and the plan name the engine and the setting that chose it.
 | Native | `--engine kubernetes` (default) | Deletes pods, scales and restarts workloads, and cordons and drains nodes, through the Kubernetes API. Uses the EC2 API for `node-stop`, chaosd for `host-stress` and `runtime-outage`, and docker for `control-plane-stop` | A kubeconfig, or a service account in a pod. AWS credentials, chaosd or docker for the faults that use them |
 | Chaos Mesh | `--engine chaos-mesh` | Creates a `PodChaos`, `StressChaos` or `NetworkChaos` object, waits for the controller to report it injected, and deletes it afterwards | [Chaos Mesh](https://chaos-mesh.org/) 2.8 already installed in the cluster |
 | Envoy Gateway | `--engine envoy-gateway` | Creates a `BackendTrafficPolicy` on a route for the [HTTP faults](#through-envoy-gateway), waits until it is accepted, and deletes it afterwards | [Envoy Gateway](https://gateway.envoyproxy.io/) already serving the route. CI uses 1.10 |
+| Istio | `--engine istio` | Creates a `VirtualService` for the [HTTP faults](#through-istio), or adds the fault to one that is there if the experiment allows it, and undoes it afterwards | [Istio](https://istio.io/) already carrying the calls to the Service. CI uses 1.32 |
 
 Chaos Mesh 2.8 lists Kubernetes 1.35 to 1.37 as supported, and CI installs it with helm on kind for each of those versions and runs the pod-kill, container-kill, stress and network experiments through it. Snapshots, dry-run target selection and the restore wait use the Kubernetes API for every engine, so the evidence is judged the same way whatever injected the fault.
 
@@ -1259,7 +1310,7 @@ engines:
 
 It is imported only when something names it, except by `tremor engines`, which imports them all. Its code runs with Tremor's rights, so install only what you trust. An engine can inject only the fault types in Tremor's schema. For runs in the cluster its code must also be in the runner image, which the image workflow does not do for you. See the [fork guide](docs/fork-guide.md#engines-of-your-own).
 
-An engine that ships with Tremor goes in `src/tremor/engines/builtin.py` and, if it injects `pod-delete`, in `ENGINES` in `tests/unit/test_engine_contract.py`. Every engine must meet that contract, with tests of its own where the suite does not fit, as for Envoy Gateway: snapshot, respecting the blast radius, dry runs that change nothing, a repeatable halt, and a restore that returns a result instead of raising. Engines that need an external service should add an opt-in end-to-end test like `tests/integration/test_chaos_mesh.py`.
+An engine that ships with Tremor goes in `src/tremor/engines/builtin.py` and, if it injects `pod-delete`, in `ENGINES` in `tests/unit/test_engine_contract.py`. Every engine must meet that contract, with tests of its own where the suite does not fit, as for Envoy Gateway and Istio: snapshot, respecting the blast radius, dry runs that change nothing, a repeatable halt, and a restore that returns a result instead of raising. Engines that need an external service should add an opt-in end-to-end test like `tests/integration/test_chaos_mesh.py`.
 
 ## Design
 
@@ -1274,12 +1325,13 @@ make check                      # ruff, ruff format, mypy (strict), pytest
 make kind-up && make e2e        # opt-in end-to-end tests against kind, including the abort path
 make e2e-chaos-mesh             # installs Chaos Mesh with helm, then runs the Chaos Mesh tests
 make e2e-envoy-gateway          # installs Envoy Gateway with helm, then runs the HTTP fault tests
+make e2e-istio                  # installs Istio with istioctl, then runs the HTTP fault tests
 make kind-nodes-up && make e2e-nodes   # node faults on a separate two-worker kind cluster
 make e2e-control-plane                 # control-plane faults on the "tremor" cluster; needs docker
 make psa-check                         # the example runner pod is admitted under Pod Security restricted
 ```
 
-Unit tests use fake Kubernetes clients and need no cluster. CI runs unit tests on Python 3.10 to 3.13 and the end-to-end tests, for the native engine, Chaos Mesh, Envoy Gateway, node faults and control-plane faults, on kind with Kubernetes 1.35, 1.36 and 1.37. It also installs the Helm chart on kind with 1.35 and 1.37.
+Unit tests use fake Kubernetes clients and need no cluster. CI runs unit tests on Python 3.10 to 3.13 and the end-to-end tests, for the native engine, Chaos Mesh, Envoy Gateway, Istio, node faults and control-plane faults, on kind with Kubernetes 1.35, 1.36 and 1.37. It also installs the Helm chart on kind with 1.35 and 1.37.
 
 ### Live GitHub tests
 

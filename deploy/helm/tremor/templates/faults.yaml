@@ -23,6 +23,10 @@ kind node, which no pod can do, so the chart has no way to enable them.
 {{- end }}
 {{- include "tremor.checkNamespaces" (list . "podStress" $f.podStress.namespaces) }}
 {{- include "tremor.checkNamespaces" (list . "envoyGateway" $f.envoyGateway.namespaces) }}
+{{- include "tremor.checkNamespaces" (list . "istio" $f.istio.namespaces) }}
+{{- if and $f.istio.patchExisting (not $f.istio.namespaces) }}
+{{- fail "faults.istio.patchExisting needs at least one namespace in faults.istio.namespaces" }}
+{{- end }}
 # pod-delete: find the target pods, delete them, wait for their replacements.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -438,6 +442,82 @@ rules:
   - apiGroups: ["apps"]
     resources: ["deployments", "statefulsets"]
     verbs: ["get", "patch"]
+---
+# The HTTP faults (delay, abort) through Istio: create a VirtualService of Tremor's own for
+# one Service, and delete it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-fault-istio
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: istio
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  # To find the pods of a workload named in blastRadius.workloadRef.
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get"]
+  # The Service's pods and ports, and whether an ambient mesh has a waypoint for it.
+  - apiGroups: [""]
+    resources: ["services", "namespaces"]
+    verbs: ["get"]
+  # A Service these already route is refused.
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["httproutes", "grpcroutes"]
+    verbs: ["list"]
+  - apiGroups: ["networking.istio.io"]
+    resources: ["virtualservices"]
+    verbs: ["get", "create", "delete"]
+  {{- if $events }}
+  # To say on the Service what was done to it.
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create"]
+  {{- end }}
+---
+# fault.patchExisting: add the fault to a VirtualService that is already there, and take it
+# out again. RBAC cannot grant less than the whole object, so the Istio guard limits it to
+# the fault blocks.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-fault-istio-patch
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: istio
+rules:
+  - apiGroups: ["networking.istio.io"]
+    resources: ["virtualservices"]
+    verbs: ["get", "update"]
+---
+# Recovery by the runner (tremor recover): delete a VirtualService that a dead Job left.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-recover-istio
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: istio
+rules:
+  - apiGroups: ["networking.istio.io"]
+    resources: ["virtualservices"]
+    verbs: ["get", "delete"]
+---
+# A VirtualService in any namespace can route the same host, so all of them are read.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-read-virtual-services
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: istio
+rules:
+  - apiGroups: ["networking.istio.io"]
+    resources: ["virtualservices"]
+    verbs: ["list"]
 {{- range $f.podDelete.namespaces }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -621,7 +701,7 @@ subjects:
     namespace: {{ $ns }}
 {{- end }}
 {{- /* Here the Job injects, and the runner may only undo. */ -}}
-{{- range $fault := list "scale-down" "rollout-restart" "envoy-gateway" }}
+{{- range $fault := list "scale-down" "rollout-restart" "envoy-gateway" "istio" }}
 {{- range $target := (index $f ($fault | camelcase | untitle)).namespaces }}
 {{- range $role, $account := dict "fault" $job "recover" $runner }}
 ---
@@ -641,6 +721,47 @@ subjects:
     name: {{ $account }}
     namespace: {{ $ns }}
 {{- end }}
+{{- end }}
+{{- end }}
+{{- if $f.istio.namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $full }}-read-virtual-services
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $full }}-read-virtual-services
+subjects:
+  - kind: ServiceAccount
+    name: {{ $job }}
+    namespace: {{ $ns }}
+{{- end }}
+{{- if $f.istio.patchExisting }}
+{{- range $f.istio.namespaces }}
+---
+# The runner too, because it undoes what a dead Job left. The Istio guard holds it to that.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $full }}-fault-istio-patch
+  namespace: {{ . }}
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $full }}-fault-istio-patch
+subjects:
+  - kind: ServiceAccount
+    name: {{ $job }}
+    namespace: {{ $ns }}
+  - kind: ServiceAccount
+    name: {{ $runner }}
+    namespace: {{ $ns }}
 {{- end }}
 {{- end }}
 {{- range $fault := list "node-cordon" "node-drain" "node-stop" "host-stress" "runtime-outage" }}

@@ -195,6 +195,14 @@ faults:
   # or fault.engine in the experiment. Keep guardRails on: they limit what the policy may say.
   envoyGateway:
     namespaces: []
+  # HTTP delay and abort through Istio. Tremor creates a VirtualService of its own and
+  # deletes it. Run Jobs may also list the VirtualServices of every namespace, because any
+  # of them can route the same host.
+  istio:
+    namespaces: []
+    # Lets fault.patchExisting add a fault to a VirtualService that is already there. The
+    # guard rails limit the change to the fault blocks. Pause GitOps for it during a run.
+    patchExisting: false
   # Node faults are cluster-scoped and off by default. They also need
   # allowedContexts: [in-cluster] in the tool config.
   nodeCordon:

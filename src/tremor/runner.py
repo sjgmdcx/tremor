@@ -45,6 +45,7 @@ from pydantic.alias_generators import to_camel
 
 from tremor import __version__
 from tremor.engines.base import (
+    ChecksFault,
     Engine,
     EngineError,
     Injection,
@@ -821,6 +822,8 @@ def run_experiment(
                     sleep,
                     clock,
                 )
+                if isinstance(engine, ChecksFault):
+                    doubt = engine.fault_doubt(injection)
     except _Aborted as exc:
         status = RunStatus.ABORTED
         abort_reason = str(exc)
