@@ -1,0 +1,35 @@
+apiVersion: tremor.sjgmdcx.github.io/v1alpha1
+kind: Experiment
+metadata:
+  name: storefront-survives-a-slow-checkout
+spec:
+  description: >-
+    Hold every request to checkout back for 500ms in the mesh. Needs Istio.
+  hypothesis: >-
+    With 500ms added to every checkout request the storefront still answers within 3
+    seconds.
+  steadyState:
+    allowedHosts:
+      - 127.0.0.1
+    intervalSeconds: 2
+    probes:
+      - name: storefront-responds
+        type: http
+        url: http://127.0.0.1:30083/
+        expectStatus: 200
+        timeoutSeconds: 3
+  fault:
+    type: http-delay
+    engine: istio
+    delay: 500ms
+    percent: 100
+    service: checkout
+  blastRadius:
+    namespace: tremor-mesh
+    labelSelector: app=checkout
+  abortConditions:
+    - probe: storefront-responds
+      consecutiveFailures: 3
+  duration: 30s
+  restore:
+    timeoutSeconds: 60

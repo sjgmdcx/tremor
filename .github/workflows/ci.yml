@@ -92,6 +92,44 @@ jobs:
           path: /tmp/pytest-of-*/**/report.*
           if-no-files-found: ignore
 
+  kind-istio:
+    # HTTP faults through Istio, with sidecars and in ambient mode, on a cluster of its own.
+    needs: check
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        k8s: ["v1.35.8", "v1.36.4", "v1.37.0"]
+    env:
+      KIND_VERSION: v0.33.0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+      - name: Install kind
+        run: |
+          curl -fsSLo kind "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
+          sudo install kind /usr/local/bin/kind
+      - run: uv sync --locked
+      - run: make kind-up K8S_VERSION=${{ matrix.k8s }}
+      - run: make e2e-istio
+      - name: Istio state on failure
+        if: failure()
+        run: |
+          kubectl --context kind-tremor get pods -A -o wide || true
+          kubectl --context kind-tremor get virtualservices,gateways -A -o yaml || true
+          kubectl --context kind-tremor -n istio-system logs deploy/istiod --tail=200 || true
+          kubectl --context kind-tremor -n tremor-mesh describe pods || true
+          kubectl --context kind-tremor -n tremor-ambient describe pods || true
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tremor-istio-report-${{ matrix.k8s }}
+          path: /tmp/pytest-of-*/**/report.*
+          if-no-files-found: ignore
+
   kind-nodes:
     # Node faults (cordon and drain) on a kind cluster with two workers.
     needs: check

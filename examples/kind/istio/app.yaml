@@ -1,0 +1,129 @@
+# Two services in an Istio mesh, for the http-delay and http-abort examples. Apply it with
+# make istio-up, to a kind cluster created from ../cluster.yaml. The storefront answers on
+# http://127.0.0.1:30083/ with whatever checkout tells it.
+#
+# The storefront is what the examples call, because the fault happens in the caller's
+# sidecar. A probe that called checkout from outside the mesh would never see it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tremor-mesh
+  labels:
+    istio-injection: enabled
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: checkout
+  namespace: tremor-mesh
+spec:
+  selector:
+    app: checkout
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: checkout
+  namespace: tremor-mesh
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: checkout
+  template:
+    metadata:
+      labels:
+        app: checkout
+    spec:
+      containers:
+        - name: web
+          image: nginxinc/nginx-unprivileged:1.29-alpine
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8080
+            periodSeconds: 2
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: storefront
+  namespace: tremor-mesh
+data:
+  default.conf: |
+    server {
+      listen 8080;
+      location = /healthz {
+        return 200;
+      }
+      location / {
+        proxy_http_version 1.1;
+        proxy_pass http://checkout;
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: storefront
+  namespace: tremor-mesh
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: storefront
+  template:
+    metadata:
+      labels:
+        app: storefront
+    spec:
+      containers:
+        - name: web
+          image: nginxinc/nginx-unprivileged:1.29-alpine
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 2
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+          volumeMounts:
+            - name: conf
+              mountPath: /etc/nginx/conf.d
+      volumes:
+        - name: conf
+          configMap:
+            name: storefront
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: storefront
+  namespace: tremor-mesh
+spec:
+  type: NodePort
+  selector:
+    app: storefront
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+      nodePort: 30083

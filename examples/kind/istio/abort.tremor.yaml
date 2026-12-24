@@ -1,0 +1,36 @@
+apiVersion: tremor.sjgmdcx.github.io/v1alpha1
+kind: Experiment
+metadata:
+  name: storefront-survives-some-checkout-errors
+spec:
+  description: >-
+    Answer one request to checkout in five with a 503 in the mesh. Needs Istio.
+  hypothesis: >-
+    With one checkout request in five failing, most visits still work and the storefront
+    never fails six in a row.
+  steadyState:
+    allowedHosts:
+      - 127.0.0.1
+    intervalSeconds: 2
+    probes:
+      - name: storefront-responds
+        type: http
+        url: http://127.0.0.1:30083/
+        expectStatus: 200
+        timeoutSeconds: 3
+        toleratedFailures: 12
+  fault:
+    type: http-abort
+    engine: istio
+    status: 503
+    percent: 20
+    service: checkout
+  blastRadius:
+    namespace: tremor-mesh
+    labelSelector: app=checkout
+  abortConditions:
+    - probe: storefront-responds
+      consecutiveFailures: 6
+  duration: 30s
+  restore:
+    timeoutSeconds: 60
