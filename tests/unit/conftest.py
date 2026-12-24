@@ -6,6 +6,8 @@ import pytest
 
 from tremor import cli
 
+# First, because it swaps functions that the test modules import.
+from . import go_runner as go_runner
 from .killswitch_fakes import MemorySwitch
 from .ledger_fakes import MemoryStore
 
