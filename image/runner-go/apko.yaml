@@ -1,0 +1,37 @@
+# The Go runner image: one static binary and the certificate bundle. Run Jobs and recovery
+# Jobs still use the Python image (image/apko.yaml), which has the engines.
+contents:
+  keyring:
+    - https://packages.wolfi.dev/os/wolfi-signing.rsa.pub
+  repositories:
+    - https://packages.wolfi.dev/os
+  packages:
+    - wolfi-baselayout
+    - ca-certificates-bundle
+    - tremor-runner-go
+
+accounts:
+  groups:
+    - groupname: tremor
+      gid: 65532
+  users:
+    - username: tremor
+      uid: 65532
+      gid: 65532
+      homedir: /home/tremor
+  run-as: "65532"
+
+entrypoint:
+  command: /usr/bin/tremor-runner
+
+environment:
+  PATH: /usr/bin
+
+annotations:
+  org.opencontainers.image.title: tremor-runner-go
+  org.opencontainers.image.description: Tremor's in-cluster runner, in Go
+  org.opencontainers.image.licenses: Apache-2.0
+
+archs:
+  - x86_64
+  - aarch64

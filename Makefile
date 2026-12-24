@@ -10,7 +10,7 @@ NODES_CLUSTER ?= tremor-nodes
 
 .PHONY: check psa-check kind-up demo-up chaos-mesh-up experiment experiment-chaos-mesh abort-demo e2e e2e-chaos-mesh envoy-gateway-up e2e-envoy-gateway istio-up e2e-istio kind-down \
 	kind-nodes-up nodes-demo-up e2e-nodes e2e-runtime kind-nodes-down e2e-control-plane \
-	helm-lint helm-image helm-up e2e-helm crds console console-check
+	helm-lint helm-image helm-up e2e-helm crds console console-check go-check go-runner go-parity
 
 check:
 	uv run ruff check .
@@ -31,6 +31,18 @@ console-check: console/app/node_modules
 console/app/node_modules: console/app/package-lock.json
 	npm --prefix console/app ci --ignore-scripts --no-audit --no-fund
 	touch $@
+
+# The Go runner (runner-go). Needs Go.
+go-check:
+	cd runner-go && test -z "$$(gofmt -l .)" && go vet ./... && go test -race ./...
+
+go-runner:
+	cd runner-go && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/tremor-runner ./cmd/tremor-runner
+
+# Every unit test of the Python runner, with the Go runner doing the same work beside it.
+go-parity:
+	cd runner-go && go build -o bin/parity ./cmd/parity
+	TREMOR_GO_PARITY=$(CURDIR)/runner-go/bin/parity uv run pytest -q
 
 kind-up:
 	kind create cluster --name $(CLUSTER) --image kindest/node:$(K8S_VERSION) \
@@ -172,6 +184,8 @@ HELM_NAMESPACE ?= tremor-system
 # from the image workflow's artifact: skopeo copy oci:out/oci:tremor-runner \
 #   docker-archive:runner.tar:localhost/tremor-runner:ci
 RUNNER_ARCHIVE ?= runner.tar
+# python or go. The Go runner needs localhost/tremor-runner-go:ci loaded as well.
+RUNNER ?= python
 
 helm-lint:
 	helm lint --strict deploy/helm/tremor --namespace $(HELM_NAMESPACE) \
@@ -220,10 +234,11 @@ helm-up: demo-up .kind/approver .kind/verdict-token .kind/mcp-token .kind/mcp.cr
 		tests/integration/helm/tool-config.yaml > .kind/tool-config.yaml
 	helm upgrade --install tremor deploy/helm/tremor --kube-context kind-$(CLUSTER) \
 		--namespace $(HELM_NAMESPACE) -f tests/integration/helm/values-kind.yaml \
-		--set-file config.toolConfig=.kind/tool-config.yaml --wait --timeout 5m
+		--set-file config.toolConfig=.kind/tool-config.yaml \
+		--set runner.implementation=$(RUNNER) --set runner.goImage.tag=ci --wait --timeout 5m
 
 e2e-helm: helm-up
-	TREMOR_KIND_HELM=1 TREMOR_OWNER=tremor-ci uv run pytest -m kind_helm -v
+	TREMOR_KIND_HELM=1 TREMOR_KIND_RUNNER=$(RUNNER) TREMOR_OWNER=tremor-ci uv run pytest -m kind_helm -v
 
 # Regenerate the CRDs from src/tremor/resources.py, for kubectl and for the chart.
 crds:

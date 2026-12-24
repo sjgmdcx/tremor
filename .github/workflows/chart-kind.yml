@@ -1,9 +1,9 @@
 name: Helm chart on kind
 
-# Called by the image workflow once the runner image is built: installs the chart on
-# kind with that image (the runner-image artifact of the same run), checks what each
-# account may do with kubectl auth can-i, and runs one experiment with only the
-# permissions the chart grants.
+# Called by the image workflow once the runner images are built: installs the chart on
+# kind with them (artifacts of the same run), checks what each account may do with kubectl
+# auth can-i, and runs experiments with only the permissions the chart grants. The same
+# tests run with the Python and the Go runner.
 
 on:
   workflow_call:
@@ -21,6 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         k8s: ["v1.35.8", "v1.37.0"]
+        runner: [python, go]
     env:
       KIND_VERSION: v0.33.0
     steps:
@@ -28,7 +29,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: runner-image
-      - run: mkdir out && tar -C out -xf image.tar
+          path: python
+      - uses: actions/download-artifact@v4
+        with:
+          name: runner-go-image
+          path: go
+      - run: for r in python go; do tar -C "$r" -xf "$r/image.tar"; done
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.13"
@@ -41,11 +47,13 @@ jobs:
           sudo install kind /usr/local/bin/kind
       - run: uv sync --locked
       - run: make kind-up K8S_VERSION=${{ matrix.k8s }}
-      - name: Load the image built by this run
+      - name: Load the images built by this run
         run: |
-          skopeo copy oci:out/oci:tremor-runner docker-archive:runner.tar:localhost/tremor-runner:ci
+          skopeo copy oci:python/oci:tremor-runner docker-archive:runner.tar:localhost/tremor-runner:ci
           make helm-image RUNNER_ARCHIVE=runner.tar
-      - run: make e2e-helm
+          skopeo copy oci:go/oci:tremor-runner-go docker-archive:runner-go.tar:localhost/tremor-runner-go:ci
+          make helm-image RUNNER_ARCHIVE=runner-go.tar
+      - run: make e2e-helm RUNNER=${{ matrix.runner }}
       - name: Cluster state on failure
         if: failure()
         run: |
