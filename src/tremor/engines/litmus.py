@@ -9,7 +9,7 @@ The ``ChaosEngine`` lives in Litmus's namespace and not in the target's, because
 its privileged helper pods next to it. The target namespace can then keep a strict Pod
 Security level.
 
-How the fault is taken back, from Litmus's source (3.33):
+How the fault is taken back, from Litmus's source (3.31 and 3.33):
 
 - Deleting a ``ChaosEngine`` makes the operator stop the helper pods, which revert the fault
   as they are told to stop. With ``terminationGracePeriodSeconds`` left out they are killed
