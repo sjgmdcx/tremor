@@ -61,6 +61,18 @@ def _experiment(**changes: Any) -> dict[str, Any]:
             "256MiB of memory held in container 'web', "
             "for up to 1 pod matching app=web in namespace shop",
         ),
+        (
+            {
+                "fault": {
+                    "type": "http-abort",
+                    "status": 503,
+                    "percent": 50,
+                    "service": "web",
+                }
+            },
+            "HTTP 503 instead of an answer to 50% of requests to service/web",
+            "HTTP 503 instead of an answer to 50% of requests to service/web in namespace shop",
+        ),
         ({"fault": {"type": "node-drain"}, **NODES}, None, "Drains n1"),
         (
             {
@@ -197,3 +209,8 @@ def test_a_run_that_may_break_a_budget_says_so() -> None:
     says = "Ignores PodDisruptionBudgets."
     assert says in plan(_experiment(blastRadius=radius))["lines"]
     assert says not in plan(_experiment())["lines"]
+
+
+def test_the_limit_of_an_http_fault_is_its_share_of_requests() -> None:
+    fault = {"type": "http-delay", "delay": "2s", "percent": 12.5, "service": "web"}
+    assert limit(_experiment(fault=fault)) == "12.5% of requests to service/web"
