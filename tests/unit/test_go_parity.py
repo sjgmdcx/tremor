@@ -110,7 +110,7 @@ def test_both_refuse_the_same_broken_experiments(path: Path) -> None:
 
 
 def _manifest(name: str, rng: random.Random) -> dict[str, Any]:
-    doc = yaml.safe_load(rng.choice(EXAMPLES).read_text("utf-8"))
+    doc: dict[str, Any] = yaml.safe_load(rng.choice(EXAMPLES).read_text("utf-8"))
     if "spec" not in doc:
         doc = to_manifest(doc, namespace=NS)
     doc["metadata"]["name"] = name
