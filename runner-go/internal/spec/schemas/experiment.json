@@ -553,8 +553,8 @@
     }
    },
    "required": [
-    "type",
-    "rate"
+    "rate",
+    "type"
    ],
    "type": "object"
   },
@@ -595,8 +595,8 @@
     }
    },
    "required": [
-    "type",
-    "latency"
+    "latency",
+    "type"
    ],
    "type": "object"
   },
@@ -1277,6 +1277,218 @@
    },
    "type": "object"
   },
+  "TcpBandwidthFault": {
+   "additionalProperties": false,
+   "properties": {
+    "direction": {
+     "enum": [
+      "downstream",
+      "upstream"
+     ],
+     "type": "string"
+    },
+    "engine": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "percent": {
+     "maximum": 100,
+     "minimum": 0.1,
+     "type": "number"
+    },
+    "proxy": {
+     "$ref": "#/$defs/TcpProxy"
+    },
+    "rate": {
+     "type": "string"
+    },
+    "type": {
+     "const": "tcp-bandwidth",
+     "type": "string"
+    }
+   },
+   "required": [
+    "rate",
+    "percent",
+    "proxy",
+    "type"
+   ],
+   "type": "object"
+  },
+  "TcpLatencyFault": {
+   "additionalProperties": false,
+   "properties": {
+    "direction": {
+     "enum": [
+      "downstream",
+      "upstream"
+     ],
+     "type": "string"
+    },
+    "engine": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "jitter": {
+     "else": {
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "latency": {
+     "type": "string"
+    },
+    "percent": {
+     "maximum": 100,
+     "minimum": 0.1,
+     "type": "number"
+    },
+    "proxy": {
+     "$ref": "#/$defs/TcpProxy"
+    },
+    "type": {
+     "const": "tcp-latency",
+     "type": "string"
+    }
+   },
+   "required": [
+    "latency",
+    "percent",
+    "proxy",
+    "type"
+   ],
+   "type": "object"
+  },
+  "TcpProxy": {
+   "additionalProperties": false,
+   "properties": {
+    "apiPort": {
+     "maximum": 65535,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "name": {
+     "maxLength": 100,
+     "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+     "type": "string"
+    },
+    "service": {
+     "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+     "type": "string"
+    }
+   },
+   "required": [
+    "service",
+    "name"
+   ],
+   "type": "object"
+  },
+  "TcpResetFault": {
+   "additionalProperties": false,
+   "properties": {
+    "after": {
+     "else": {
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "direction": {
+     "enum": [
+      "downstream",
+      "upstream"
+     ],
+     "type": "string"
+    },
+    "engine": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "percent": {
+     "maximum": 100,
+     "minimum": 0.1,
+     "type": "number"
+    },
+    "proxy": {
+     "$ref": "#/$defs/TcpProxy"
+    },
+    "type": {
+     "const": "tcp-reset",
+     "type": "string"
+    }
+   },
+   "required": [
+    "percent",
+    "proxy",
+    "type"
+   ],
+   "type": "object"
+  },
+  "TcpTimeoutFault": {
+   "additionalProperties": false,
+   "properties": {
+    "after": {
+     "else": {
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "direction": {
+     "enum": [
+      "downstream",
+      "upstream"
+     ],
+     "type": "string"
+    },
+    "engine": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "percent": {
+     "maximum": 100,
+     "minimum": 0.1,
+     "type": "number"
+    },
+    "proxy": {
+     "$ref": "#/$defs/TcpProxy"
+    },
+    "type": {
+     "const": "tcp-timeout",
+     "type": "string"
+    }
+   },
+   "required": [
+    "percent",
+    "proxy",
+    "type"
+   ],
+   "type": "object"
+  },
   "Workload": {
    "additionalProperties": false,
    "properties": {
@@ -1593,6 +1805,66 @@
      "then": {
       "$ref": "#/$defs/ScaleDownFault"
      }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "tcp-bandwidth"
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "then": {
+      "$ref": "#/$defs/TcpBandwidthFault"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "tcp-latency"
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "then": {
+      "$ref": "#/$defs/TcpLatencyFault"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "tcp-reset"
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "then": {
+      "$ref": "#/$defs/TcpResetFault"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "tcp-timeout"
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "then": {
+      "$ref": "#/$defs/TcpTimeoutFault"
+     }
     }
    ],
    "properties": {
@@ -1615,7 +1887,11 @@
       "pod-stress",
       "rollout-restart",
       "runtime-outage",
-      "scale-down"
+      "scale-down",
+      "tcp-bandwidth",
+      "tcp-latency",
+      "tcp-reset",
+      "tcp-timeout"
      ]
     }
    },

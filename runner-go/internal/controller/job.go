@@ -102,11 +102,13 @@ func (s *Settings) pod(image, serviceAccount string, labels object, args, env li
 	}, container
 }
 
-func (s *Settings) env(startedBy string) list {
+func (s *Settings) env(image, startedBy string) list {
 	return list{
 		object{"name": "TREMOR_CONFIG", "value": configDir + "/config.yaml"},
 		// The runner's own group, so a Job never resolves a different one.
 		object{"name": "TREMOR_API_GROUP", "value": s.APIGroup},
+		// Some faults need a clean-up Job, which runs this same image.
+		object{"name": "TREMOR_RUNNER_IMAGE", "value": image},
 		object{"name": "TREMOR_STARTED_BY", "value": startedBy},
 		object{"name": "HOME", "value": tmpDir},
 	}
@@ -127,7 +129,7 @@ func (s *Settings) buildJob(exp *parsed, approval object, job, image, key, reque
 		args = append(args, "--request", request)
 	}
 	template, container := s.pod(image, runner.JobServiceAccount, labels, args,
-		s.env("tremor-runner (approval "+approvalName+")"))
+		s.env(image, "tremor-runner (approval "+approvalName+")"))
 	if runner.CredentialsSecret != "" {
 		container["envFrom"] = list{
 			object{"secretRef": object{"name": runner.CredentialsSecret, "optional": true}},

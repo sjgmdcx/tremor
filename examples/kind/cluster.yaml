@@ -1,6 +1,6 @@
 # kind cluster for the examples. NodePorts 30080 (demo), 30081 (fragile), 30082 (the shop
-# behind Envoy Gateway) and 30083 (the storefront in an Istio mesh) are mapped to 127.0.0.1
-# on the host so HTTP probes can reach them.
+# behind Envoy Gateway), 30083 (the storefront in an Istio mesh) and 30084 (the shop behind
+# Toxiproxy) are mapped to 127.0.0.1 on the host so HTTP probes can reach them.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 nodes:
@@ -17,4 +17,7 @@ nodes:
         listenAddress: 127.0.0.1
       - containerPort: 30083
         hostPort: 30083
+        listenAddress: 127.0.0.1
+      - containerPort: 30084
+        hostPort: 30084
         listenAddress: 127.0.0.1

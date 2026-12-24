@@ -758,6 +758,19 @@ class ToolConfig(_Model):
         return PROTECTED_NAMESPACES | frozenset(self.protected_namespaces)
 
 
+IMAGE_ENV = "TREMOR_RUNNER_IMAGE"
+
+
+def default_image_from_env() -> str | None:
+    value = os.environ.get(IMAGE_ENV, "").strip()
+    return value or None
+
+
+def runner_image(config: ToolConfig) -> str | None:
+    """The image of the Jobs that Tremor starts, if there is one."""
+    return config.runner.job_image or default_image_from_env()
+
+
 def default_config_path(environ: Mapping[str, str] | None = None) -> Path:
     env = os.environ if environ is None else environ
     named = env.get(CONFIG_ENV)

@@ -1,0 +1,146 @@
+# A shop that is reached only through Toxiproxy, for the TCP fault examples. Apply it with
+# make toxiproxy-up, to a kind cluster created from ../cluster.yaml. The shop answers on
+# http://127.0.0.1:30084/. Two Toxiproxy pods carry the connections, and Tremor has to change
+# both. The namespace enforces Pod Security "restricted".
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tremor-tcp
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shop
+  namespace: tremor-tcp
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: shop
+  template:
+    metadata:
+      labels:
+        app: shop
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: web
+          image: nginxinc/nginx-unprivileged:1.29-alpine
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8080
+            periodSeconds: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: shop
+  namespace: tremor-tcp
+spec:
+  selector:
+    app: shop
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: toxiproxy
+  namespace: tremor-tcp
+data:
+  toxiproxy.json: |
+    [{"name": "shop", "listen": "0.0.0.0:8080", "upstream": "shop:80", "enabled": true}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: toxiproxy
+  namespace: tremor-tcp
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: toxiproxy
+  template:
+    metadata:
+      labels:
+        app: toxiproxy
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: toxiproxy
+          image: ghcr.io/shopify/toxiproxy:2.13.0
+          # The API has to listen on every address, or Tremor cannot reach it.
+          args: ["-host=0.0.0.0", "-config=/etc/toxiproxy/toxiproxy.json"]
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: api
+              containerPort: 8474
+          readinessProbe:
+            httpGet:
+              path: /version
+              port: api
+            periodSeconds: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/toxiproxy
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: toxiproxy
+---
+# Only the proxied port. Whoever reaches the API can break the shop, so no Service offers it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: toxiproxy
+  namespace: tremor-tcp
+spec:
+  type: NodePort
+  selector:
+    app: toxiproxy
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      nodePort: 30084

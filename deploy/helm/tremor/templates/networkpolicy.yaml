@@ -69,4 +69,32 @@ spec:
     {{- toYaml . | nindent 4 }}
     {{- end }}
 {{- end }}
+{{- with .Values.faults.toxiproxy.namespaces }}
+---
+# The Job that clears a toxic if its run died. It calls Toxiproxy's API in these namespaces, on
+# the port the experiment names. It gets addresses, so it needs no DNS, and has no credentials.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "tremor.fullname" $ }}-toxic-timer
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: tremor
+      app.kubernetes.io/component: toxic-timer
+  policyTypes: ["Ingress", "Egress"]
+  ingress: []
+  egress:
+    - to:
+        {{- range . }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+{{- end }}
 {{- end }}

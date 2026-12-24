@@ -31,6 +31,7 @@ Tremor then checks the system is healthy, injects the fault, watches the probes,
 | `pod-stress` | Uses up CPU or memory inside one container of a pod | Chaos Mesh only | On kind |
 | `container-kill` | Kills one container and leaves the pod in place | Chaos Mesh only | On kind |
 | `http-delay`, `http-abort` | Holds back, or answers with an error, a share of the HTTP requests to a route or a Service | [Envoy Gateway](#through-envoy-gateway) or [Istio](#through-istio) | On kind |
+| `tcp-latency`, `tcp-bandwidth`, `tcp-timeout`, `tcp-reset` | Slows, caps, hangs or resets a share of the TCP connections to something the application calls, such as Redis | [Toxiproxy](#tcp-faults) | On kind |
 | `node-cordon` | Marks nodes unschedulable | Tremor | On kind |
 | `node-drain` | Cordons nodes and evicts their pods | Tremor | On kind |
 | `node-stop` | Stops the VM behind a node (AWS EC2 only) | Tremor, through the EC2 API | Against a fake only |
@@ -39,7 +40,7 @@ Tremor then checks the system is healthy, injects the fault, watches the probes,
 | `control-plane-stop` | Stops the scheduler or controller manager (kind only) | Tremor | On kind |
 | `external` | Nothing. Another tool injects, and Tremor [watches and judges](docs/runner.md#watch-only-runs) | Any other tool | On kind, with `kubectl` as the other tool |
 
-Network faults, pod stress and container kill need `--engine chaos-mesh`. See [Network faults](#network-faults) and [Pod stress and container kill](#pod-stress-and-container-kill). HTTP faults need an engine that carries the requests, and work where no privileged pod may run. See [HTTP faults](#http-faults). Node faults are refused until an operator allows the cluster, and control-plane faults also have to be switched on. See [Node faults](#node-faults) and [Control-plane faults](#control-plane-faults). For any other fault, an external tool can inject while Tremor watches and judges. See [Observe mode](#observe-mode).
+Network faults, pod stress and container kill need `--engine chaos-mesh`. See [Network faults](#network-faults) and [Pod stress and container kill](#pod-stress-and-container-kill). HTTP faults need an engine that carries the requests, and work where no privileged pod may run. See [HTTP faults](#http-faults). TCP faults need the application to connect through Toxiproxy. See [TCP faults](#tcp-faults). Node faults are refused until an operator allows the cluster, and control-plane faults also have to be switched on. See [Node faults](#node-faults) and [Control-plane faults](#control-plane-faults). For any other fault, an external tool can inject while Tremor watches and judges. See [Observe mode](#observe-mode).
 
 ### Who it is for
 
@@ -85,7 +86,7 @@ Needs Python 3.10+, [uv](https://docs.astral.sh/uv/), Docker, [kind](https://kin
 
 ```sh
 uv sync
-make kind-up            # kind cluster "tremor", Kubernetes v1.37.0, NodePorts 30080 to 30083 on localhost
+make kind-up            # kind cluster "tremor", Kubernetes v1.37.0, NodePorts 30080 to 30084 on localhost
 make experiment         # 3-replica app loses a pod; the hypothesis should hold
 make abort-demo         # 1-replica app loses its pod; the probe fails, the run aborts and restores
 make experiment-chaos-mesh   # same experiment, with Chaos Mesh injecting the fault (needs helm)
@@ -162,7 +163,7 @@ blastRadius:
 | `workloadRef` | The pods of one Deployment or StatefulSet, found through its own selector |
 | `optInLabel` | Only pods with this label, `key` or `key=value`, are touched, watched or counted. For faults that pick pods. Put it in the workload's pod template: a pod labelled by hand is replaced by one without it, and the restore then fails |
 | `excludeLabels` | Pods with any of these labels, each `key` or `key=value`, are never touched, watched or counted. The same goes for the peers of a network fault |
-| `percent` | Hit this share of the running pods, a whole number from 1 to 100. Only for faults that pick pods, not for HTTP, workload, node, control-plane or `external` faults |
+| `percent` | Hit this share of the running pods, a whole number from 1 to 100. Only for faults that pick pods, not for HTTP, TCP, workload, node, control-plane or `external` faults |
 | `maxPods` | The most pods to hit, up to 10. Defaults to 1, or to 10 with `percent` |
 | `podDisruptionBudgets` | `respect` or `ignore`, see below |
 
@@ -176,7 +177,7 @@ blastRadius:
 | `network-partition` and 100% `network-loss`, without `peer` | Every pod hit, as each fails its readiness probe |
 | `scale-down` | The replicas removed |
 | `rollout-restart` | The most its update strategy takes down at once |
-| Other network faults, `pod-stress`, `http-delay`, `http-abort` | None. The pods stay up, though one that gets too slow can still go unready |
+| Other network faults, `pod-stress`, HTTP and TCP faults | None. The pods stay up, though one that gets too slow can still go unready |
 | `node-drain` | Kubernetes itself, as it evicts |
 | Other node faults, control-plane faults | None. They are not checked |
 
@@ -335,6 +336,7 @@ tremor recover --context kind-tremor
 | `container-kill`, Chaos Mesh | Deletes the `PodChaos` object. The kubelet restarts the container by itself |
 | `pod-stress`, Chaos Mesh | Deletes the `StressChaos` object, which stops the stress. Chaos Mesh also ends it by itself, as for network faults |
 | Network faults, Chaos Mesh | Deletes the `NetworkChaos` object, which removes the fault. Chaos Mesh also ends it by itself, about two and a half minutes after the run should have finished |
+| TCP faults, Toxiproxy | Deletes the toxic from every Toxiproxy pod, then its timer Job. The timer clears the toxic by itself too, about two and a half minutes after the fault should have finished |
 | `node-cordon`, `node-drain` | Uncordons the node, but only if it still carries this run's `tremor/run-id` annotation. Evicted pods are not moved back |
 | `node-stop` (AWS) | Starts the instance if it is stopped. Needs AWS credentials where recover runs |
 | `host-stress` (chaosd) | Recovers the chaosd attack. Needs the `chaosd` section of the tool config |
@@ -346,7 +348,7 @@ What it does not do yet:
 - **Nothing runs `tremor recover` for you.** The in-cluster runner calls it on start-up and every `recoverEverySeconds`. Outside the cluster, run it by hand or from CI after a run that did not finish.
 - **It does not wait for pods.** It undoes the changes and reports. It does not judge whether the blast radius recovered, because it has no experiment file.
 - **Clocks.** Staleness compares the heartbeat with the clock of the machine running recover. A clock more than `--stale-seconds` ahead could treat a live run as orphaned.
-- **Verification.** CI kills `tremor run` with SIGKILL mid-fault and then runs `tremor recover` for native pod delete, scale-down, rollout restart, Chaos Mesh pod kill, a Chaos Mesh network fault, Chaos Mesh pod stress, an HTTP delay through Envoy Gateway and through Istio (in routing Tremor made, and in routing that was already there), cordon, drain and the kind control-plane stop. A runtime outage is also killed this way, with chaosd stopped as well, to show the node restarts containerd alone. Host stress is killed this way too. VM start is tested against a fake only, like the fault itself. CI kills the process, not a runner pod, so recovery after a lost runner pod is not tested on a cluster.
+- **Verification.** CI kills `tremor run` with SIGKILL mid-fault and then runs `tremor recover` for native pod delete, scale-down, rollout restart, Chaos Mesh pod kill, a Chaos Mesh network fault, Chaos Mesh pod stress, an HTTP delay through Envoy Gateway and through Istio (in routing Tremor made, and in routing that was already there), TCP latency through Toxiproxy, cordon, drain and the kind control-plane stop. A runtime outage is also killed this way, with chaosd stopped as well, to show the node restarts containerd alone, and TCP latency without running recover, to show the timer Job clears it alone. Host stress is killed this way too. VM start is tested against a fake only, like the fault itself. CI kills the process, not a runner pod, so recovery after a lost runner pod is not tested on a cluster.
 - **A lost cluster or a lost ledger.** If the cluster's API is gone, the ledger is gone with it. Deleting a ledger ConfigMap by hand removes the only record outside the run report.
 
 ## Run record
@@ -936,6 +938,67 @@ What else to know:
 
 **Tested.** CI runs delay, abort, an early stop, a fault in existing routing, and `tremor recover` after a SIGKILL on kind with Kubernetes 1.35, 1.36 and 1.37 and Istio 1.32 with sidecars, and measures the answers while each fault is on. It also runs a delay through a waypoint in ambient mode. Multi-cluster meshes are not tested.
 
+## TCP faults
+
+TCP faults go wrong with connections. They answer questions such as "what does the app do when Redis accepts a connection and then says nothing?" They need [Toxiproxy](https://github.com/Shopify/toxiproxy) 2.13 or later, already installed, with the application connecting to its dependency through it.
+
+| Fault | Settings | What it does |
+| --- | --- | --- |
+| `tcp-latency` | `latency`, at most 30s, and optional `jitter` | Holds back everything sent |
+| `tcp-bandwidth` | `rate`, a multiple of `8kbit`, such as `800kbit` | Caps the speed of each connection |
+| `tcp-timeout` | optional `after`, at most 300s | Delivers nothing, and closes the connection after that long. Without `after` it hangs until the fault ends |
+| `tcp-reset` | optional `after`, at most 5s | Resets the connection once data is sent, or that long after it |
+
+All need `percent`, the share of connections to hit, from 0.1 to 100.
+
+```yaml
+fault:
+  type: tcp-latency
+  engine: toxiproxy
+  latency: 500ms
+  jitter: 50ms
+  percent: 100
+  direction: downstream       # what the dependency sends back, the default. upstream: what the app sends
+  proxy:
+    service: toxiproxy        # the Service in front of Toxiproxy, in the blast radius's namespace
+    name: redis               # the proxy's name in Toxiproxy
+    apiPort: 8474             # the default
+blastRadius:
+  namespace: shop
+  labelSelector: app=checkout # the pods to watch
+```
+
+Try it on kind. The clean-up Job below needs a runner image, here one loaded with `make helm-image`:
+
+```sh
+make kind-up helm-image toxiproxy-up
+export TREMOR_RUNNER_IMAGE=localhost/tremor-runner:ci
+uv run tremor run examples/kind/toxiproxy/latency.tremor.yaml --context kind-tremor
+```
+
+Tremor adds one toxic, with a name of its own, to the proxy in every pod behind the Service. It deletes that toxic on an abort, at restore or in `tremor recover`. It never calls Toxiproxy's reset, which would clear everybody's. It reaches Toxiproxy's API through the Kubernetes API server, so nothing has to be exposed.
+
+**A Job clears the fault if Tremor dies.** A toxic never expires, so Tremor first starts a small Job in the namespace of the [fault ledger](#fault-ledger-and-recovery) and waits until it has reached every Toxiproxy pod. If it cannot, nothing is injected. The Job is deleted with the fault. If the run dies, the Job deletes the toxic about two and a half minutes after the fault should have ended, even if the Kubernetes API is down. It has no Kubernetes credentials. It runs the runner image: in the cluster that is the one the chart installed, and elsewhere you set `runner.jobImage` in the [tool config](#tool-config) or `TREMOR_RUNNER_IMAGE`.
+
+**The blast radius is watched, not picked.** Toxiproxy does not say who connects through it, so Tremor cannot check that `labelSelector` or `workloadRef` name every pod that does. Everything that uses the proxy is hit. `maxPods`, `percent` (of pods), `excludeLabels` and `podDisruptionBudgets` do not apply.
+
+**Checked first, on dry runs too:**
+
+- **Every pod behind the Service runs Toxiproxy 2.13 or later.** Older versions can hang for good when a toxic is removed. There can be at most 10 pods.
+- **The proxy exists in each of them and has no toxics.** Yours and Tremor's would mix, and the result would be the work of both.
+
+What to know before using it:
+
+- **Only connections through the proxy are hit.** If the application has another way to its dependency, the hypothesis can hold for the wrong reason.
+- **`percent` is decided once per connection.** An application that keeps a few connections open sees all or nothing on each, so use 100 unless it opens many.
+- **`tcp-reset` resets connections opened during the fault.** Those already open are closed, not reset.
+- **Ending a `tcp-timeout` closes the connections it held.** The application has to connect again.
+- **Toxiproxy's API must listen on every address** (`-host=0.0.0.0`). A NetworkPolicy around it has to let in the namespace of the Job on that port.
+- **`TOXIPROXY_AUTH_TOKEN` is not supported**, because the Kubernetes API server does not pass such a token on. Limit who reaches the API with a NetworkPolicy instead.
+- **A Toxiproxy pod that restarts forgets its toxics.** Tremor checks at the end that every pod still had the fault, and that no new pod joined. If not, the run is `inconclusive`, not `held`.
+
+**Tested.** CI runs latency, resets, a hang that trips an abort, `tremor recover` after a SIGKILL, and the Job alone after a SIGKILL, on kind with Kubernetes 1.35 and 1.37 and Toxiproxy 2.13, and measures the connections while each fault is on. It also runs latency from inside the cluster with only the chart's permissions. Bandwidth was measured by hand against a real Toxiproxy, and is covered by unit tests in CI.
+
 ## Node faults
 
 Node faults act on whole nodes rather than pods. They are the riskiest thing Tremor does, so they only run when every guard rail below passes. What CI proves is stated per fault.
@@ -1272,6 +1335,7 @@ The report and the plan name the engine and the setting that chose it.
 | Chaos Mesh | `--engine chaos-mesh` | Creates a `PodChaos`, `StressChaos` or `NetworkChaos` object, waits for the controller to report it injected, and deletes it afterwards | [Chaos Mesh](https://chaos-mesh.org/) 2.8 already installed in the cluster |
 | Envoy Gateway | `--engine envoy-gateway` | Creates a `BackendTrafficPolicy` on a route for the [HTTP faults](#through-envoy-gateway), waits until it is accepted, and deletes it afterwards | [Envoy Gateway](https://gateway.envoyproxy.io/) already serving the route. CI uses 1.10 |
 | Istio | `--engine istio` | Creates a `VirtualService` for the [HTTP faults](#through-istio), or adds the fault to one that is there if the experiment allows it, and undoes it afterwards | [Istio](https://istio.io/) already carrying the calls to the Service. CI uses 1.32 |
+| Toxiproxy | `--engine toxiproxy` | Adds a toxic to a proxy for the [TCP faults](#tcp-faults) and deletes it afterwards. A Job deletes it if Tremor dies | [Toxiproxy](https://github.com/Shopify/toxiproxy) 2.13 or later that the application connects through, and a runner image for the Job |
 
 Chaos Mesh 2.8 lists Kubernetes 1.35 to 1.37 as supported, and CI installs it with helm on kind for each of those versions and runs the pod-kill, container-kill, stress and network experiments through it. Snapshots, dry-run target selection and the restore wait use the Kubernetes API for every engine, so the evidence is judged the same way whatever injected the fault.
 
@@ -1315,7 +1379,7 @@ engines:
 
 It is imported only when something names it, except by `tremor engines`, which imports them all. Its code runs with Tremor's rights, so install only what you trust. An engine can inject only the fault types in Tremor's schema. For runs in the cluster its code must also be in the runner image, which the image workflow does not do for you. See the [fork guide](docs/fork-guide.md#engines-of-your-own).
 
-An engine that ships with Tremor goes in `src/tremor/engines/builtin.py` and, if it injects `pod-delete`, in `ENGINES` in `tests/unit/test_engine_contract.py`. Every engine must meet that contract, with tests of its own where the suite does not fit, as for Envoy Gateway and Istio: snapshot, respecting the blast radius, dry runs that change nothing, a repeatable halt, and a restore that returns a result instead of raising. Engines that need an external service should add an opt-in end-to-end test like `tests/integration/test_chaos_mesh.py`.
+An engine that ships with Tremor goes in `src/tremor/engines/builtin.py` and, if it injects `pod-delete`, in `ENGINES` in `tests/unit/test_engine_contract.py`. Every engine must meet that contract, with tests of its own where the suite does not fit, as for Envoy Gateway, Istio and Toxiproxy: snapshot, respecting the blast radius, dry runs that change nothing, a repeatable halt, and a restore that returns a result instead of raising. Engines that need an external service should add an opt-in end-to-end test like `tests/integration/test_chaos_mesh.py`.
 
 ## Design
 
@@ -1332,12 +1396,13 @@ make kind-up && make e2e        # opt-in end-to-end tests against kind, includin
 make e2e-chaos-mesh             # installs Chaos Mesh with helm, then runs the Chaos Mesh tests
 make e2e-envoy-gateway          # installs Envoy Gateway with helm, then runs the HTTP fault tests
 make e2e-istio                  # installs Istio with istioctl, then runs the HTTP fault tests
+make e2e-toxiproxy              # the TCP fault tests; needs the runner image (make helm-image)
 make kind-nodes-up && make e2e-nodes   # node faults on a separate two-worker kind cluster
 make e2e-control-plane                 # control-plane faults on the "tremor" cluster; needs docker
 make psa-check                         # the example runner pod is admitted under Pod Security restricted
 ```
 
-Unit tests use fake Kubernetes clients and need no cluster. CI runs unit tests on Python 3.10 to 3.13 and the end-to-end tests, for the native engine, Chaos Mesh, Envoy Gateway, Istio, node faults and control-plane faults, on kind with Kubernetes 1.35, 1.36 and 1.37. It also installs the Helm chart on kind with 1.35 and 1.37.
+Unit tests use fake Kubernetes clients and need no cluster. CI runs unit tests on Python 3.10 to 3.13 and the end-to-end tests, for the native engine, Chaos Mesh, Envoy Gateway, Istio, node faults and control-plane faults, on kind with Kubernetes 1.35, 1.36 and 1.37. It also installs the Helm chart on kind with 1.35 and 1.37, and runs the Toxiproxy tests there.
 
 ### Live GitHub tests
 

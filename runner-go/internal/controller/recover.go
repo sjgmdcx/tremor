@@ -24,7 +24,8 @@ func (s *Settings) RecoverJob(serviceAccount string, now time.Time) pyjson.Objec
 		"app.kubernetes.io/component": "recover",
 	}
 	args := list{"recover", "--ledger-namespace", s.Namespace, "--by", "tremor-runner"}
-	template, _ := s.pod(s.jobImage(), serviceAccount, labels, args, s.env("tremor-runner"))
+	image := s.jobImage()
+	template, _ := s.pod(image, serviceAccount, labels, args, s.env(image, "tremor-runner"))
 	return object{
 		"apiVersion": "batch/v1",
 		"kind":       "Job",

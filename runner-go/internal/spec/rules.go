@@ -30,6 +30,7 @@ var (
 	nodeFaults         = set("node-cordon", "node-drain", "node-stop", "host-stress", "runtime-outage")
 	controlPlaneFaults = set("control-plane-stop")
 	httpFaults         = set("http-delay", "http-abort")
+	tcpFaults          = set("tcp-latency", "tcp-bandwidth", "tcp-timeout", "tcp-reset")
 	podFaults          = set("network-latency", "network-loss", "network-partition", "network-bandwidth",
 		"pod-stress", "container-kill", "pod-delete")
 	protectedNamespaces = set("kube-system", "kube-public", "kube-node-lease")
@@ -40,6 +41,8 @@ const (
 	maxRuntimeOutageSeconds = 240
 	maxRangeSamples         = 1000
 	maxLatencyMs            = 30_000
+	maxTimeoutMs            = 300_000
+	maxResetMs              = 5_000
 	minRateBits             = 8_000
 	maxRateBits             = 10_000_000_000
 )
@@ -93,6 +96,7 @@ type fault struct {
 	Jitter        *string   `json:"jitter"`
 	Rate          string    `json:"rate"`
 	Delay         string    `json:"delay"`
+	After         *string   `json:"after"`
 	Service       *string   `json:"service"`
 	Route         *workload `json:"route"`
 	PatchExisting *bool     `json:"patchExisting"`
@@ -307,10 +311,10 @@ func milliseconds(text string) (int, error) {
 	return n, nil
 }
 
-func inLatencyRange(field, text string) (int, error) {
+func inRange(field, text string, most int) (int, error) {
 	ms, err := milliseconds(text)
-	if err == nil && (ms < 1 || ms > maxLatencyMs) {
-		err = fmt.Errorf("%s must be between 1ms and %dms", field, maxLatencyMs)
+	if err == nil && (ms < 1 || ms > most) {
+		err = fmt.Errorf("%s must be between 1ms and %dms", field, most)
 	}
 	return ms, err
 }
@@ -322,8 +326,8 @@ func (f *fault) check() error {
 	switch f.Type {
 	case "host-stress", "pod-stress":
 		return f.checkStress()
-	case "network-latency":
-		latency, err := inLatencyRange("latency", f.Latency)
+	case "network-latency", "tcp-latency":
+		latency, err := inRange("latency", f.Latency, maxLatencyMs)
 		if err != nil {
 			return err
 		}
@@ -336,7 +340,7 @@ func (f *fault) check() error {
 				return fmt.Errorf("jitter must not exceed latency")
 			}
 		}
-	case "network-bandwidth":
+	case "network-bandwidth", "tcp-bandwidth":
 		match := rateForm.FindStringSubmatch(f.Rate)
 		if match == nil {
 			return fmt.Errorf("rate %s must be whole kbit, mbit or gbit per second, such as 1mbit", pyjson.Quote(f.Rate))
@@ -354,7 +358,16 @@ func (f *fault) check() error {
 			return fmt.Errorf("patchExisting applies only to service")
 		}
 		if f.Type == "http-delay" {
-			_, err := inLatencyRange("delay", f.Delay)
+			_, err := inRange("delay", f.Delay, maxLatencyMs)
+			return err
+		}
+	case "tcp-timeout", "tcp-reset":
+		most := maxTimeoutMs
+		if f.Type == "tcp-reset" {
+			most = maxResetMs
+		}
+		if f.After != nil {
+			_, err := inRange("after", *f.After, most)
 			return err
 		}
 	case external:
@@ -478,7 +491,7 @@ func (d *document) checkTargets() error {
 	if br.OptInLabel != nil && !podFaults[kind] {
 		return fmt.Errorf("optInLabel applies only to faults that pick pods, not %s", pyjson.Quote(kind))
 	}
-	if kind == external || nodeFaults[kind] || controlPlaneFaults[kind] || httpFaults[kind] {
+	if kind == external || nodeFaults[kind] || controlPlaneFaults[kind] || httpFaults[kind] || tcpFaults[kind] {
 		field := ""
 		if len(br.ExcludeLabels) > 0 {
 			field = "excludeLabels"
