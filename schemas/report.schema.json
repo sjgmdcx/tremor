@@ -243,7 +243,11 @@
               "pod-stress": "#/$defs/PodStressFault",
               "rollout-restart": "#/$defs/RolloutRestartFault",
               "runtime-outage": "#/$defs/RuntimeOutageFault",
-              "scale-down": "#/$defs/ScaleDownFault"
+              "scale-down": "#/$defs/ScaleDownFault",
+              "tcp-bandwidth": "#/$defs/TcpBandwidthFault",
+              "tcp-latency": "#/$defs/TcpLatencyFault",
+              "tcp-reset": "#/$defs/TcpResetFault",
+              "tcp-timeout": "#/$defs/TcpTimeoutFault"
             },
             "propertyName": "type"
           },
@@ -298,6 +302,18 @@
             },
             {
               "$ref": "#/$defs/HttpAbortFault"
+            },
+            {
+              "$ref": "#/$defs/TcpLatencyFault"
+            },
+            {
+              "$ref": "#/$defs/TcpBandwidthFault"
+            },
+            {
+              "$ref": "#/$defs/TcpTimeoutFault"
+            },
+            {
+              "$ref": "#/$defs/TcpResetFault"
             },
             {
               "$ref": "#/$defs/ExternalFault"
@@ -1004,6 +1020,10 @@
       "additionalProperties": false,
       "description": "Cap throughput.",
       "properties": {
+        "rate": {
+          "title": "Rate",
+          "type": "string"
+        },
         "engine": {
           "anyOf": [
             {
@@ -1032,15 +1052,11 @@
           "const": "network-bandwidth",
           "title": "Type",
           "type": "string"
-        },
-        "rate": {
-          "title": "Rate",
-          "type": "string"
         }
       },
       "required": [
-        "type",
-        "rate"
+        "rate",
+        "type"
       ],
       "title": "NetworkBandwidthFault",
       "type": "object"
@@ -1049,6 +1065,22 @@
       "additionalProperties": false,
       "description": "Delay packets.",
       "properties": {
+        "latency": {
+          "title": "Latency",
+          "type": "string"
+        },
+        "jitter": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Jitter"
+        },
         "engine": {
           "anyOf": [
             {
@@ -1077,27 +1109,11 @@
           "const": "network-latency",
           "title": "Type",
           "type": "string"
-        },
-        "latency": {
-          "title": "Latency",
-          "type": "string"
-        },
-        "jitter": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Jitter"
         }
       },
       "required": [
-        "type",
-        "latency"
+        "latency",
+        "type"
       ],
       "title": "NetworkLatencyFault",
       "type": "object"
@@ -2314,6 +2330,278 @@
         "ready"
       ],
       "title": "TargetSnapshot",
+      "type": "object"
+    },
+    "TcpBandwidthFault": {
+      "additionalProperties": false,
+      "description": "Cap the throughput of each connection.",
+      "properties": {
+        "rate": {
+          "title": "Rate",
+          "type": "string"
+        },
+        "engine": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Engine"
+        },
+        "percent": {
+          "maximum": 100,
+          "minimum": 0.1,
+          "title": "Percent",
+          "type": "number"
+        },
+        "proxy": {
+          "$ref": "#/$defs/TcpProxy"
+        },
+        "direction": {
+          "default": "downstream",
+          "enum": [
+            "downstream",
+            "upstream"
+          ],
+          "title": "Direction",
+          "type": "string"
+        },
+        "type": {
+          "const": "tcp-bandwidth",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rate",
+        "percent",
+        "proxy",
+        "type"
+      ],
+      "title": "TcpBandwidthFault",
+      "type": "object"
+    },
+    "TcpLatencyFault": {
+      "additionalProperties": false,
+      "description": "Delay the data on a connection.",
+      "properties": {
+        "latency": {
+          "title": "Latency",
+          "type": "string"
+        },
+        "jitter": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Jitter"
+        },
+        "engine": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Engine"
+        },
+        "percent": {
+          "maximum": 100,
+          "minimum": 0.1,
+          "title": "Percent",
+          "type": "number"
+        },
+        "proxy": {
+          "$ref": "#/$defs/TcpProxy"
+        },
+        "direction": {
+          "default": "downstream",
+          "enum": [
+            "downstream",
+            "upstream"
+          ],
+          "title": "Direction",
+          "type": "string"
+        },
+        "type": {
+          "const": "tcp-latency",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "latency",
+        "percent",
+        "proxy",
+        "type"
+      ],
+      "title": "TcpLatencyFault",
+      "type": "object"
+    },
+    "TcpProxy": {
+      "additionalProperties": false,
+      "description": "One proxy of a TCP proxy server that the application already connects through.",
+      "properties": {
+        "service": {
+          "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+          "title": "Service",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 100,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "title": "Name",
+          "type": "string"
+        },
+        "apiPort": {
+          "default": 8474,
+          "maximum": 65535,
+          "minimum": 1,
+          "title": "Apiport",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "service",
+        "name"
+      ],
+      "title": "TcpProxy",
+      "type": "object"
+    },
+    "TcpResetFault": {
+      "additionalProperties": false,
+      "description": "Reset a connection as soon as data arrives on it.",
+      "properties": {
+        "engine": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Engine"
+        },
+        "percent": {
+          "maximum": 100,
+          "minimum": 0.1,
+          "title": "Percent",
+          "type": "number"
+        },
+        "proxy": {
+          "$ref": "#/$defs/TcpProxy"
+        },
+        "direction": {
+          "default": "downstream",
+          "enum": [
+            "downstream",
+            "upstream"
+          ],
+          "title": "Direction",
+          "type": "string"
+        },
+        "type": {
+          "const": "tcp-reset",
+          "title": "Type",
+          "type": "string"
+        },
+        "after": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "After"
+        }
+      },
+      "required": [
+        "percent",
+        "proxy",
+        "type"
+      ],
+      "title": "TcpResetFault",
+      "type": "object"
+    },
+    "TcpTimeoutFault": {
+      "additionalProperties": false,
+      "description": "Stop all data on a connection, and leave it open.\n\nEvery connection hit is closed when the fault ends, because its data is lost.",
+      "properties": {
+        "engine": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Engine"
+        },
+        "percent": {
+          "maximum": 100,
+          "minimum": 0.1,
+          "title": "Percent",
+          "type": "number"
+        },
+        "proxy": {
+          "$ref": "#/$defs/TcpProxy"
+        },
+        "direction": {
+          "default": "downstream",
+          "enum": [
+            "downstream",
+            "upstream"
+          ],
+          "title": "Direction",
+          "type": "string"
+        },
+        "type": {
+          "const": "tcp-timeout",
+          "title": "Type",
+          "type": "string"
+        },
+        "after": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "After"
+        }
+      },
+      "required": [
+        "percent",
+        "proxy",
+        "type"
+      ],
+      "title": "TcpTimeoutFault",
       "type": "object"
     },
     "Verdict": {

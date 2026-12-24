@@ -13,7 +13,12 @@ import yaml
 from pydantic import TypeAdapter, ValidationError
 
 from tremor.schedule import random_times_text
-from tremor.schema import HTTP_FAULT_TYPES, MAX_PODS_CEILING, Fault
+from tremor.schema import (
+    HTTP_FAULT_TYPES,
+    MAX_PODS_CEILING,
+    TCP_FAULT_TYPES,
+    Fault,
+)
 
 _FAULT: TypeAdapter[Any] = TypeAdapter(Fault)
 _PLATFORMS = {"incident_io": "incident.io", "pagerduty": "PagerDuty", "komodor": "Komodor"}
@@ -64,9 +69,12 @@ def effect(experiment: dict[str, Any]) -> str | None:
     return str(summary()) if summary is not None else None
 
 
-def _requests(experiment: dict[str, Any]) -> str | None:
-    """Which requests an HTTP fault hits. None for any other fault."""
+def _traffic(experiment: dict[str, Any]) -> str | None:
+    """Which requests or connections a fault in a proxy hits. None for any other fault."""
     fault = experiment["fault"]
+    if fault["type"] in TCP_FAULT_TYPES:
+        proxy = fault["proxy"]
+        return f"{fault['percent']:g}% of connections through {proxy['service']}/{proxy['name']}"
     if fault["type"] not in HTTP_FAULT_TYPES:
         return None
     route = fault.get("route")
@@ -131,9 +139,9 @@ def limit(experiment: dict[str, Any]) -> str:
     nodes = _nodes(experiment)
     if nodes:
         return f"node{'' if len(nodes) == 1 else 's'} {', '.join(nodes)}"
-    requests = _requests(experiment)
-    if requests:
-        return requests
+    traffic = _traffic(experiment)
+    if traffic:
+        return traffic
     radius = experiment["blastRadius"]
     text = f"at most {plural(radius.get('maxPods', 1), 'pod')}"
     if radius.get("percent"):
@@ -194,6 +202,8 @@ def _head(experiment: dict[str, Any]) -> str:
         return f"{kind} on {nodes or pods}"
     if kind in HTTP_FAULT_TYPES:
         return f"{does} {space}"
+    if kind in TCP_FAULT_TYPES:
+        return f"{does[0].upper()}{does[1:]}, {space}"
     return f"{does[0].upper()}{does[1:]}, " + (f"on {nodes}" if nodes else f"for {pods}")
 
 

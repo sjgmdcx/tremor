@@ -62,6 +62,8 @@ RUNNER = f"system:serviceaccount:{NS}:tremor-runner"
 JOB = f"system:serviceaccount:{NS}:tremor-job"
 CONSOLE = f"system:serviceaccount:{NS}:tremor-console"
 MCP = f"system:serviceaccount:{NS}:tremor-mcp"
+#: The shop behind Toxiproxy, from examples/kind/toxiproxy.
+TCP = "tremor-tcp"
 
 
 def kubectl(*args: str, stdin: str | None = None, check: bool = True) -> str:
@@ -79,9 +81,10 @@ def kubectl(*args: str, stdin: str | None = None, check: bool = True) -> str:
 
 def can_i(who: str, verb: str, resource: str, namespace: str | None = None) -> bool:
     ns = ["--namespace", namespace] if namespace else []
-    if resource.endswith("/scale"):  # kubectl reads type/name, so name the subresource apart
-        resource = resource.removesuffix("/scale")
-        ns.append("--subresource=scale")
+    kind, _, rest = resource.partition("/")
+    if rest in ("scale", "proxy"):  # kubectl reads type/name, so name the subresource apart
+        resource = kind
+        ns.append(f"--subresource={rest}")
     out = kubectl("auth", "can-i", verb, resource, f"--as={who}", *ns, check=False)
     return out.strip().splitlines()[0] == "yes"
 
@@ -114,6 +117,14 @@ def test_crds_are_in_the_group_the_values_chose() -> None:
         (JOB, "patch", "deployments.apps", "tremor-demo", True),
         (JOB, "patch", "deployments.apps", "default", False),
         (JOB, "delete", "deployments.apps", "tremor-demo", False),
+        # TCP faults call Toxiproxy's API in its pods, and start a Job here that clears them.
+        (JOB, "create", "pods/proxy", TCP, True),
+        (JOB, "create", "pods/proxy", "tremor-demo", False),
+        (JOB, "create", "pods/proxy", NS, False),
+        (RUNNER, "delete", "pods/proxy", TCP, True),
+        (RUNNER, "create", "pods/proxy", TCP, False),
+        (JOB, "create", "jobs.batch", NS, True),
+        (JOB, "create", "jobs.batch", TCP, False),
         # Kubernetes probes may read where the values list them, and nowhere else.
         (JOB, "get", "poddisruptionbudgets.policy", "tremor-demo", True),
         (JOB, "get", "poddisruptionbudgets.policy", "default", False),
@@ -766,6 +777,92 @@ def test_tremor_may_delete_its_own_virtual_service_and_no_other(
         kubectl("-n", UNLABELLED, "delete", VS, "ours")
 
 
+@pytest.fixture
+def tcp_unlabelled() -> Iterator[None]:
+    kubectl("label", "namespace", TCP, chaos_label("-"))
+    yield
+    kubectl("label", "namespace", TCP, chaos_label("-"))
+
+
+def _toxiproxy(method: str, path: str, *, who: str = JOB, port: int = 8474) -> str:
+    """Call Toxiproxy's API as one of Tremor's accounts. The label must not be cached."""
+    pods = ["get", "pods", "-l", "app=toxiproxy", "-o", "jsonpath={.items[0].metadata.name}"]
+    raw = f"/api/v1/namespaces/{TCP}/pods/{kubectl('-n', TCP, *pods)}:{port}/proxy{path}"
+    body = ["-f", "-"] if method == "create" else []
+    return kubectl(method, "--raw", raw, *body, f"--as={who}", stdin="{}", check=False)
+
+
+def test_tremor_uses_only_its_part_of_toxiproxys_api(tcp_unlabelled: None) -> None:
+    unlabelled = f"is not labelled {chaos_label()}"
+    assert unlabelled in _toxiproxy("get", "/version")
+    assert unlabelled in _toxiproxy("create", "/proxies/shop/toxics")
+    # The undo never needs the label. There is no such toxic, so it gets as far as a 404.
+    own = "/proxies/shop/toxics/tremor-guard-check"
+    for who in (JOB, RUNNER):
+        assert "NotFound" in _toxiproxy("delete", own, who=who)
+
+    kubectl("label", "namespace", TCP, chaos_label())
+    version = _retry(lambda: _allowed(_toxiproxy("get", "/version")))
+    assert "2.13" in version
+    assert _toxiproxy("get", "/proxies/shop/toxics").strip() == "[]"
+    refused = "only to list and add toxics and to delete its own"
+    for method, path in (
+        ("create", "/reset"),
+        ("get", "/proxies"),
+        ("create", "/proxies/shop"),
+        ("delete", "/proxies/shop"),
+        ("delete", "/proxies/shop/toxics/theirs"),
+        ("get", ""),
+        ("get", "/metrics"),
+    ):
+        assert refused in _toxiproxy(method, path), (method, path)
+
+
+def _allowed(out: str) -> str:
+    assert "denied request" not in out, out
+    return out
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"automountServiceAccountToken": True}, "mounts no token"),
+        ({"serviceAccountName": "tremor-runner"}, "uses the Job service account"),
+        ({"volumes": [{"name": "s", "secret": {"secretName": "s"}}]}, "no values, Secrets"),
+        ({"containers": {"args": ["run-resource", "x"]}}, "runs tremor toxic-timer"),
+        ({"initContainers": {"args": ["run-resource", "x"]}}, "runs tremor toxic-timer"),
+        ({"containers": {"command": ["python"]}}, "runs tremor toxic-timer"),
+        ({"containers": {"image": "example.test/other:1"}}, "uses the image"),
+        ({"containers": {"envFrom": [{"secretRef": {"name": "s"}}]}}, "no values, Secrets"),
+    ],
+)
+def test_a_run_can_start_its_timer_and_no_other_job(change: dict[str, Any], message: str) -> None:
+    from tremor.toxic_timer import timer_job
+
+    now = datetime.now(timezone.utc)
+    body = timer_job(
+        name="tremor-guard-check",
+        namespace=NS,
+        image="localhost/tremor-runner:ci",
+        service_account="tremor-job",
+        labels={},
+        seconds=60,
+        until=now + timedelta(seconds=60),
+        proxy="shop",
+        toxic="tremor-guard-check",
+        apis=["http://10.0.0.1:8474"],
+    )
+    assert "created" in _create_job(body, who=JOB)
+    assert "denied request" in _create_job(body, who=RUNNER)
+    pod = body["spec"]["template"]["spec"]
+    for key, value in change.items():
+        if key in ("containers", "initContainers"):
+            pod[key][0].update(value)
+        else:
+            pod[key] = value
+    assert message in _create_job(body, who=JOB)
+
+
 def test_other_users_are_not_affected(widened: str) -> None:
     out = kubectl("-n", UNLABELLED, "delete", "pod", widened, "--dry-run=server")
     assert "deleted" in out
@@ -802,12 +899,12 @@ def _run_job(**pod: Any) -> dict[str, Any]:
     return body
 
 
-def _create_job(body: dict[str, Any]) -> str:
+def _create_job(body: dict[str, Any], *, who: str = RUNNER) -> str:
     return kubectl(
         "create",
         "-f",
         "-",
-        f"--as={RUNNER}",
+        f"--as={who}",
         "--dry-run=server",
         stdin=json.dumps(body),
         check=False,
@@ -1100,9 +1197,11 @@ def _poll_verdict(query: str = "", *, token: bool = True, by: str = "fragile") -
     return int(code[1]), verdict[1] if verdict else ""
 
 
-def _run_events(run_id: str) -> dict[str, dict[str, Any]]:
-    """The Events a run wrote in the demo namespace, by reason."""
-    out = kubectl("-n", DEMO, "get", "events", "--field-selector", "source=tremor", "-o", "json")
+def _run_events(run_id: str, namespace: str = DEMO) -> dict[str, dict[str, Any]]:
+    """The Events a run wrote in its target's namespace, by reason."""
+    out = kubectl(
+        "-n", namespace, "get", "events", "--field-selector", "source=tremor", "-o", "json"
+    )
     return {e["reason"]: e for e in json.loads(out)["items"] if run_id in e["message"]}
 
 
@@ -1247,6 +1346,38 @@ def test_workload_faults_run_with_only_the_charts_permissions(
     involved = events["ChaosInjected"]["involvedObject"]
     assert (involved["kind"], involved["name"]) == ("Deployment", "demo")
     assert involved["uid"] == demo["metadata"]["uid"]
+
+
+def test_a_tcp_fault_runs_with_only_the_charts_permissions(
+    tmp_path: Path, tcp_unlabelled: None
+) -> None:
+    """The run Job starts its timer, which gets past the network policy to both Toxiproxies."""
+    kubectl("label", "namespace", TCP, chaos_label())
+    host = f"toxiproxy.{TCP}.svc.cluster.local"
+    probe = {"name": "demo-responds", "type": "http", "url": f"http://{host}/"}
+    name = _start(
+        tmp_path,
+        steadyState={"allowedHosts": [host], "intervalSeconds": 2, "probes": [probe]},
+        fault={
+            "type": "tcp-latency",
+            "engine": "toxiproxy",
+            "latency": "200ms",
+            "percent": 100,
+            "proxy": {"service": "toxiproxy", "name": "shop"},
+        },
+        blastRadius={"namespace": TCP, "labelSelector": "app=shop"},
+    )
+    status = _wait_for(name, FINISHED)
+    detail = f"{status}\n{_logs(status.get('job'))}"
+    assert status.get("phase") == "Completed", detail
+    assert status.get("verdict") == "held", detail
+    assert status.get("restoreOk") is True, detail
+    events = _run_events(status["runId"], TCP)
+    assert set(events) == {"ChaosInjected", "ChaosRestored"}, detail
+    involved = events["ChaosInjected"]["involvedObject"]
+    assert (involved["kind"], involved["name"]) == ("Service", "toxiproxy")
+    label = "app.kubernetes.io/component=toxic-timer"
+    assert kubectl("-n", NS, "get", "jobs", "-l", label, "-o", "name").split() == []
 
 
 def test_a_refutation_is_served_before_the_run_is_over(tmp_path: Path, demo_labelled: None) -> None:

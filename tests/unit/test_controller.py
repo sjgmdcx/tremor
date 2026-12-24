@@ -245,6 +245,8 @@ def test_job_shape(cluster: FakeCluster, manifest: dict[str, Any]) -> None:
     assert env["TREMOR_CONFIG"] == "/etc/tremor/config.yaml"
     # The Job uses the runner's group, whatever its own environment would resolve.
     assert env["TREMOR_API_GROUP"] == api_group()
+    # A TCP fault starts its clean-up Job from the image the run itself uses.
+    assert env["TREMOR_RUNNER_IMAGE"] == container["image"]
     assert container["envFrom"] == [{"secretRef": {"name": "tremor-credentials", "optional": True}}]
     mounts = {m["mountPath"]: m for m in container["volumeMounts"]}
     assert mounts["/etc/tremor"]["readOnly"] is True

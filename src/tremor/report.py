@@ -10,9 +10,9 @@ from tremor.schema import (
     ContainerKillFault,
     Experiment,
     ExternalFault,
-    HttpFault,
     InPodFault,
-    is_http_fault,
+    TrafficFault,
+    is_traffic_fault,
 )
 
 #: Above this many probe results the Markdown timeline lists failures only.
@@ -89,6 +89,13 @@ _VERBS = {
     "network-partition": ("Cut off", "Would cut off"),
     "http-delay": ("Delayed requests to", "Would delay requests to"),
     "http-abort": ("Aborted requests to", "Would abort requests to"),
+    "tcp-latency": ("Slowed connections through", "Would slow connections through"),
+    "tcp-bandwidth": (
+        "Limited the bandwidth of connections through",
+        "Would limit the bandwidth of connections through",
+    ),
+    "tcp-timeout": ("Stalled connections through", "Would stall connections through"),
+    "tcp-reset": ("Reset connections through", "Would reset connections through"),
     "network-bandwidth": ("Limited the bandwidth of", "Would limit the bandwidth of"),
 }
 
@@ -144,7 +151,7 @@ def _blast_radius(exp: Experiment, enforced: bool) -> str:
         parts.append(f"not labelled {_code_list(br.exclude_labels)}")
     if not enforced:
         return ", ".join([*parts, "not enforced"])
-    if is_http_fault(exp):
+    if is_traffic_fault(exp):
         return ", ".join([*parts, "watched, no pod is picked"])
     if br.percent is not None:
         parts.append(f"{br.percent}% of the pods")
@@ -198,7 +205,7 @@ def render_markdown(result: RunResult) -> str:
         f"| Fault | {exp.fault.type} |",
         *(
             [f"| Effect | {_cell(exp.fault.summary())} |"]
-            if isinstance(exp.fault, InPodFault | HttpFault | ExternalFault)
+            if isinstance(exp.fault, InPodFault | TrafficFault | ExternalFault)
             else []
         ),
         *(
