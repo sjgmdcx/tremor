@@ -114,6 +114,7 @@ from tremor.readback import (
 )
 from tremor.report import run_directory, write_report
 from tremor.resources import LEGACY_API_VERSION, api_version
+from tremor.run_request import RequestWatch
 from tremor.runner import (
     EXTERNAL_ENGINE,
     ProbeResult,
@@ -962,6 +963,7 @@ def execute_run(
     lifecycle_before: LifecycleState,
     on_outcome: Callable[[dict[str, object]], None] | None = None,
     verdict_feed: VerdictFeed | None = None,
+    request: RequestWatch | None = None,
 ) -> tuple[int, dict[str, object] | None]:
     """Run an experiment already loaded and approved; return the exit code and summary.
 
@@ -976,6 +978,8 @@ def execute_run(
     so a caller can record it first.
 
     ``verdict_feed`` is started once nothing more can refuse the run, and closed after it.
+
+    ``request`` is the run request behind this run. The run stops when it is over.
     """
     refusal = None if args.dry_run else refuse_now(tool_config.change_windows, exp)
     if refusal is not None:
@@ -1094,6 +1098,7 @@ def execute_run(
             checkpoint=checkpoint if control_plane else None,
             ledger=ledger,
             kill_switch=kill_switch,
+            request=request,
             run_id=run_id,
             observers=observers,
             on_result=on_result,

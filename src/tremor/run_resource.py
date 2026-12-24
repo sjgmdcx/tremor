@@ -8,6 +8,11 @@ approvers list (see :mod:`tremor.signed_approval`), a change window must allow i
 kill switch must be off, its blast radius must be free, every configured sink must have its
 credential, and every configured report store must accept a write. Only then does it inject.
 
+A run that another tool asked for (``--request``) needs an approval for on-demand runs with
+one left, and a request that is still wanted. The Job waits for a sign of life from whoever
+asked before it injects, and stops and restores when they cancel or go silent (see
+:mod:`tremor.run_request`).
+
 With ``verdictEndpoint`` in the tool config it publishes its verdict as it runs, for the
 runner to serve (see :mod:`tremor.verdict`).
 
@@ -29,7 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from tremor.changewindow import refuse_now
-from tremor.controller import JOB_DEADLINE_MARGIN_SECONDS, ClusterApi
+from tremor.controller import JOB_DEADLINE_MARGIN_SECONDS, ClusterApi, runs_used
 from tremor.engines.registry import EngineChoiceError
 from tremor.handoff import (
     VOLUME_DIR,
@@ -42,7 +47,8 @@ from tremor.handoff import (
 from tremor.killswitch import ConfigMapSwitch, HaltFlag, KillSwitchError
 from tremor.kube import IN_CLUSTER
 from tremor.lease import LeaseApi, blast_radius_key, lease_name, release, try_acquire
-from tremor.resources import ExperimentApproval, ResourceError, spec_hash
+from tremor.resources import ExperimentApproval, ResourceError, RunRequest, spec_hash
+from tremor.run_request import REQUEST_TIMEOUT, RequestEnded, RequestWatch
 from tremor.runner import RunStatus
 from tremor.schema import Experiment, ExperimentLoadError, experiment_from_document
 from tremor.signed_approval import ApprovalRefusedError, Proof, authenticate, names
@@ -120,10 +126,10 @@ class KubeClusterApi:
         )
         return [dict(item) for item in out.get("items", [])]
 
-    def _get(self, plural: str, namespace: str, name: str) -> dict[str, Any] | None:
+    def _get(self, plural: str, namespace: str, name: str, **options: Any) -> dict[str, Any] | None:
         try:
             obj = self._custom.get_namespaced_custom_object(
-                self._group, self._version, namespace, plural, name
+                self._group, self._version, namespace, plural, name, **options
             )
         except Exception as exc:
             if self._status(exc) == 404:
@@ -153,6 +159,32 @@ class KubeClusterApi:
 
     def list_approvals(self, namespace: str) -> list[dict[str, Any]]:
         return self._list("experimentapprovals", namespace)
+
+    def list_run_requests(self, namespace: str) -> list[dict[str, Any]]:
+        try:
+            return self._list("experimentrunrequests", namespace)
+        except Exception as exc:
+            if self._status(exc) == 404:
+                # CRDs from before run requests: nobody can have made one.
+                return []
+            raise
+
+    def get_run_request(self, namespace: str, name: str) -> dict[str, Any] | None:
+        return self._get("experimentrunrequests", namespace, name, _request_timeout=REQUEST_TIMEOUT)
+
+    def patch_run_request_status(self, namespace: str, name: str, status: dict[str, Any]) -> None:
+        self._patch_status("experimentrunrequests", namespace, name, status)
+
+    def delete_run_request(self, namespace: str, name: str, uid: str) -> None:
+        self._custom.delete_namespaced_custom_object(
+            self._group,
+            self._version,
+            namespace,
+            "experimentrunrequests",
+            name,
+            # Not one made since under the same name.
+            body={"preconditions": {"uid": uid}},
+        )
 
     def list_jobs(self, namespace: str) -> list[dict[str, Any]]:
         from tremor.controller import MANAGED_BY
@@ -194,10 +226,48 @@ def _write_termination(path: Path, summary: dict[str, Any]) -> None:
     path.write_text(text + "\n", encoding="utf-8")
 
 
+def _checked_request(
+    cluster: ClusterApi,
+    args: argparse.Namespace,
+    approval: ExperimentApproval,
+) -> RunRequest | None:
+    """The run request this Job answers, if the approval is for those. Raises Refused."""
+    limits = approval.spec.on_demand
+    if limits is None:
+        if args.request is not None:
+            raise Refused(f"approval {args.approval!r} is not for on-demand runs")
+        return None
+    if args.request is None:
+        raise Refused(f"approval {args.approval!r} is only for run requests, and this is none")
+    obj = cluster.get_run_request(args.namespace, args.request)
+    if obj is None:
+        raise Refused(f"no ExperimentRunRequest named {args.request!r} in {args.namespace}")
+    try:
+        request = RunRequest.from_resource(obj)
+    except ResourceError as exc:
+        raise Refused(f"run request {args.request!r} is invalid: {exc}") from exc
+    if request.spec.experiment != args.experiment:
+        raise Refused(
+            f"run request {args.request!r} asks for {request.spec.experiment!r}, "
+            f"not {args.experiment!r}"
+        )
+    # Only the runner can write a status, so this is its word that the request was counted.
+    recorded = approval.status.get("request") or {}
+    if (recorded.get("name"), recorded.get("uid")) != (args.request, request.metadata.uid):
+        raise Refused(f"Job {args.job_name} was not started for run request {args.request!r}")
+    if not 1 <= runs_used(approval.status) <= limits.max_runs:
+        raise Refused(
+            f"approval {args.approval!r} has started more than the {limits.max_runs} runs it "
+            "allows, or lost count"
+        )
+    return request
+
+
 def _load_checked(
     cluster: ClusterApi, args: argparse.Namespace, config: ToolConfig
-) -> tuple[Experiment, ExperimentApproval, list[Proof], str]:
-    """Every check before injection, then what was checked and the Experiment's UID.
+) -> tuple[Experiment, ExperimentApproval, list[Proof], str, RunRequest | None]:
+    """Every check before injection, then what was checked, the Experiment's UID and the
+    run request, if this run answers one.
 
     Raises Refused with the first check that fails.
     """
@@ -246,7 +316,20 @@ def _load_checked(
     window = refuse_now(config.change_windows, exp)
     if window is not None:
         raise Refused(window.message, window.to_status())
-    return exp, approval, proofs, str(exp_obj["metadata"].get("uid") or "")
+    request = _checked_request(cluster, args, approval)
+    return exp, approval, proofs, str(exp_obj["metadata"].get("uid") or ""), request
+
+
+def _watch_request(cluster: ClusterApi, namespace: str, request: RunRequest) -> RequestWatch:
+    from tremor import cli
+
+    return RequestWatch(
+        lambda: cluster.get_run_request(namespace, request.metadata.name),
+        uid=request.metadata.uid or "",
+        window_seconds=request.spec.heartbeat_seconds,
+        clock=cli._clock,
+        sleep=cli._sleep,
+    )
 
 
 def _lease_seconds(exp: Experiment) -> int:
@@ -266,7 +349,7 @@ def run(args: argparse.Namespace) -> int:
 
     cluster, leases = build_cluster_api()
     try:
-        exp, approval, proofs, uid = _load_checked(cluster, args, config)
+        exp, approval, proofs, uid, request = _load_checked(cluster, args, config)
     except Refused as exc:
         _write_termination(termination, exc.outcome())
         return EXIT_REFUSED
@@ -278,7 +361,11 @@ def run(args: argparse.Namespace) -> int:
     run_args.file = args.experiment
     run_args.context = IN_CLUSTER
     run_args.ledger_namespace = args.namespace
-    run_args.started_by = f"tremor-runner (approval {args.approval})"
+    asked = ""
+    if request is not None:
+        by = f" by {request.spec.requested_by}" if request.spec.requested_by else ""
+        asked = f", run request {request.metadata.name}{by}"
+    run_args.started_by = f"tremor-runner (approval {args.approval}{asked})"
     problem = cli.sink_problem(run_args, config)
     if problem is not None:
         _write_termination(termination, {"refused": f"{problem}; nothing was run"})
@@ -298,6 +385,15 @@ def run(args: argparse.Namespace) -> int:
             termination, {"refused": f"the report could not be stored ({exc}); nothing was run"}
         )
         return EXIT_REFUSED
+
+    watch: RequestWatch | None = None
+    if request is not None:
+        watch = _watch_request(cluster, args.namespace, request)
+        try:
+            watch.await_heartbeat()
+        except RequestEnded as exc:
+            _write_termination(termination, {"refused": f"{exc}; nothing was run"})
+            return EXIT_REFUSED
 
     key = blast_radius_key(exp)
     lease = lease_name(key)
@@ -336,6 +432,7 @@ def run(args: argparse.Namespace) -> int:
             # is killed during them.
             on_outcome=lambda outcome: _write_termination(termination, outcome),
             verdict_feed=feed,
+            request=watch,
         )
     finally:
         release(leases, args.namespace, lease, holder=args.job_name)
@@ -365,6 +462,9 @@ def add_parser(sub: Any) -> None:
     p.add_argument("experiment", help="name of the Experiment resource")
     p.add_argument("--approval", required=True, help="name of the ExperimentApproval")
     p.add_argument("--job-name", required=True, help="name of this Job, as the runner recorded it")
+    p.add_argument(
+        "--request", help="name of the ExperimentRunRequest this run answers, if there is one"
+    )
     p.add_argument("--namespace", required=True, help="namespace of the resources")
     p.add_argument(
         "--termination-log",
