@@ -2574,6 +2574,7 @@
           "enum": [
             "probe",
             "kill-switch",
+            "cancelled",
             "interrupted"
           ],
           "type": "string"
