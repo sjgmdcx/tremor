@@ -73,6 +73,7 @@ def _refuted(record: dict[str, Any]) -> str:
 
 _STOPPED_BY = {
     "kill-switch": "The kill switch stopped the run",
+    "cancelled": "Whoever requested the run cancelled it or went silent",
     "interrupted": "The run was interrupted",
 }
 

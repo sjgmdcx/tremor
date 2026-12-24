@@ -2,6 +2,19 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## Run requests from other tools
+
+**New**
+
+- Another tool can ask the runner for a run with `tremor request` or an `ExperimentRunRequest`, and gets the verdict back. It needs an approval signed for runs on demand (`tremor approve --as-resource --on-demand-runs N --until DATE`). See [Run requests](run-requests.md). Approvals signed before stay valid and mean what they did.
+- There is a new CRD, `ExperimentRunRequest`, and `ExperimentApproval` accepts `spec.onDemand`. Apply the CRDs again if you do not install them with the chart. Without the new one the runner works as before and answers no requests.
+- The chart takes `runRequests.requesters`, empty by default. The runner may now read and delete run requests and patch their status, and run Jobs may read them. If you manage RBAC yourself, add those rules.
+
+**Changed behaviour**
+
+- `abortCause` in the run record and `cause` in `tremor_aborts_total` can be `cancelled`. Update anything that lists the known values.
+- An approval can be in the phase `Ready`.
+
 ## HTTP faults through Istio
 
 **New**

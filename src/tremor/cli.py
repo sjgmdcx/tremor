@@ -28,6 +28,7 @@ from tremor import (
     mcp_http,
     mcp_server,
     remediation_cli,
+    request_cli,
     resources_cli,
     run_resource,
     runner_loop,
@@ -114,6 +115,7 @@ from tremor.readback import (
 )
 from tremor.report import run_directory, write_report
 from tremor.resources import LEGACY_API_VERSION, api_version
+from tremor.run_request import RequestWatch
 from tremor.runner import (
     EXTERNAL_ENGINE,
     ProbeResult,
@@ -966,6 +968,7 @@ def execute_run(
     lifecycle_before: LifecycleState,
     on_outcome: Callable[[dict[str, object]], None] | None = None,
     verdict_feed: VerdictFeed | None = None,
+    request: RequestWatch | None = None,
 ) -> tuple[int, dict[str, object] | None]:
     """Run an experiment already loaded and approved; return the exit code and summary.
 
@@ -980,6 +983,8 @@ def execute_run(
     so a caller can record it first.
 
     ``verdict_feed`` is started once nothing more can refuse the run, and closed after it.
+
+    ``request`` is the run request behind this run. The run stops when it is over.
     """
     refusal = None if args.dry_run else refuse_now(tool_config.change_windows, exp)
     if refusal is not None:
@@ -1098,6 +1103,7 @@ def execute_run(
             checkpoint=checkpoint if control_plane else None,
             ledger=ledger,
             kill_switch=kill_switch,
+            request=request,
             run_id=run_id,
             observers=observers,
             on_result=on_result,
@@ -1452,6 +1458,9 @@ def _cmd_approve(args: argparse.Namespace) -> int:
         return EXIT_USAGE
     if args.as_resource:
         return resources_cli.approve_as_resource(args, tool_config.approvals)
+    if args.on_demand_runs is not None or args.until:
+        print("--on-demand-runs and --until need --as-resource", file=sys.stderr)
+        return EXIT_USAGE
     if args.sign_with or args.countersign:
         print("--sign-with and --countersign need --as-resource", file=sys.stderr)
         return EXIT_USAGE
@@ -2190,6 +2199,18 @@ def _parser() -> argparse.ArgumentParser:
         metavar="APPROVAL",
         help="add your signature to this ExperimentApproval file, for the four-eyes rule",
     )
+    approve.add_argument(
+        "--on-demand-runs",
+        type=int,
+        metavar="N",
+        help="approve up to N runs that other tools ask for, instead of one that starts now; "
+        "needs --until",
+    )
+    approve.add_argument(
+        "--until",
+        metavar="DATE",
+        help="last day an on-demand run may start, in UTC, or an exact time with its offset",
+    )
     approve.set_defaults(func=_cmd_approve)
 
     starters.add_parser(sub)
@@ -2197,6 +2218,7 @@ def _parser() -> argparse.ArgumentParser:
     resources_cli.add_parsers(sub)
     run_resource.add_parser(sub)
     runner_loop.add_parser(sub)
+    request_cli.add_parser(sub)
     console_server.add_parser(sub, DEFAULT_REPORT_DIR)
 
     findings = sub.add_parser("findings", help="derive findings from past run reports")

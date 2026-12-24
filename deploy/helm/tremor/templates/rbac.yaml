@@ -14,8 +14,12 @@ rules:
     resources: ["experiments", "experimentapprovals"]
     verbs: ["get", "list", "watch"]
   - apiGroups: [{{ $group | quote }}]
-    resources: ["experiments/status", "experimentapprovals/status"]
+    resources: ["experiments/status", "experimentapprovals/status", "experimentrunrequests/status"]
     verbs: ["patch"]
+  # Run requests are read, and removed some time after they were answered.
+  - apiGroups: [{{ $group | quote }}]
+    resources: ["experimentrunrequests"]
+    verbs: ["get", "list", "watch", "delete"]
   - apiGroups: ["batch"]
     resources: ["jobs"]
     verbs: ["get", "list", "watch", "create"]
@@ -59,7 +63,7 @@ metadata:
     {{- include "tremor.labels" . | nindent 4 }}
 rules:
   - apiGroups: [{{ $group | quote }}]
-    resources: ["experiments", "experimentapprovals"]
+    resources: ["experiments", "experimentapprovals", "experimentrunrequests"]
     verbs: ["get"]
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
@@ -83,6 +87,45 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "tremor.jobName" . }}
     namespace: {{ $ns }}
+---
+# For other tools that may ask for a run. Rendered even if nobody is bound, so that a
+# cluster owner can read or bind it. A request starts only what a signed approval for
+# on-demand runs allows. It cannot approve, and nothing in it changes an Experiment.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "tremor.fullname" . }}-requester
+  namespace: {{ $ns }}
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [{{ $group | quote }}]
+    resources: ["experimentrunrequests"]
+    verbs: ["create", "get", "list", "watch", "patch"]
+{{- with .Values.runRequests.requesters }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "tremor.fullname" $ }}-requester
+  namespace: {{ $ns }}
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "tremor.fullname" $ }}-requester
+subjects:
+  {{- range . }}
+  - kind: {{ .kind }}
+    name: {{ .name | quote }}
+    {{- if eq .kind "ServiceAccount" }}
+    namespace: {{ .namespace | quote }}
+    {{- else }}
+    apiGroup: rbac.authorization.k8s.io
+    {{- end }}
+  {{- end }}
+{{- end }}
 ---
 # Every run records which cluster it ran on: the UID of the kube-system namespace, which
 # allowedContexts can also name. This reads that one Namespace object and nothing in it.

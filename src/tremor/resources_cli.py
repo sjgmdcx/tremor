@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -32,6 +33,7 @@ from tremor.signed_approval import (
     ApprovalRefusedError,
     add_signature,
     authenticate,
+    timestamp,
 )
 from tremor.sshsig import sign_with_ssh_keygen
 from tremor.toolconfig import ApprovalSettings
@@ -205,6 +207,34 @@ def _countersign(
     return doc
 
 
+def _on_demand(args: argparse.Namespace, now: datetime) -> dict[str, Any] | None:
+    """``spec.onDemand`` from the options, or None. Raises ValueError if they cannot work."""
+    if args.on_demand_runs is None and args.until is None:
+        return None
+    if args.countersign:
+        raise ValueError(
+            "--countersign signs the limits the approval already has; leave out "
+            "--on-demand-runs and --until"
+        )
+    if args.on_demand_runs is None:
+        raise ValueError("--until needs --on-demand-runs")
+    if args.until is None:
+        raise ValueError("--on-demand-runs needs --until, the last day a run may start")
+    text = args.until.strip()
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+            until = datetime.fromisoformat(f"{text}T23:59:59+00:00")
+        else:
+            until = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(f"--until {text!r} is not a date such as 2027-01-31") from exc
+    if until.tzinfo is None:
+        raise ValueError(f"--until {text!r} needs an offset, such as {text}Z")
+    if until <= now:
+        raise ValueError(f"--until {text!r} is in the past")
+    return {"maxRuns": args.on_demand_runs, "until": timestamp(until)}
+
+
 def approve_as_resource(args: argparse.Namespace, settings: ApprovalSettings) -> int:
     """Print an ExperimentApproval for the file, to commit where reviewers merge it.
 
@@ -222,6 +252,7 @@ def approve_as_resource(args: argparse.Namespace, settings: ApprovalSettings) ->
     target = Path(args.countersign) if args.countersign else None
     try:
         if target is not None:
+            _on_demand(args, now)
             doc = _countersign(target, args, data)
         else:
             approval_name = args.approval_name or default_approval_name(
@@ -234,6 +265,12 @@ def approve_as_resource(args: argparse.Namespace, settings: ApprovalSettings) ->
                 note=args.note,
                 namespace=args.namespace or data["metadata"].get("namespace"),
                 approved_at=now,
+                on_demand=_on_demand(args, now),
+            )
+        limits = ExperimentApproval.from_resource(doc).spec.on_demand
+        if limits is not None and schedule is not None:
+            raise ValueError(
+                f"{name} has a schedule, so it cannot be approved for on-demand runs as well"
             )
         if args.sign_with:
             doc = add_signature(
@@ -257,6 +294,13 @@ def approve_as_resource(args: argparse.Namespace, settings: ApprovalSettings) ->
         print(
             f"note: this approves every run on the schedule {schedule.describe()}. Delete the "
             "approval to stop it",
+            file=sys.stderr,
+        )
+    if limits is not None:
+        print(
+            f"note: this allows {limits.describe()}, whenever a tool that may create "
+            "ExperimentRunRequests asks. It starts nothing itself. Delete the approval to "
+            "stop them",
             file=sys.stderr,
         )
     if target is not None:

@@ -222,6 +222,9 @@ class Approvals:
                 continue
             if approval.spec.experiment != name or approval.spec.spec_hash != digest:
                 continue
+            if approval.spec.on_demand is not None:
+                # It waits for another tool to ask, and starts nothing for whoever is here.
+                continue
             complete = True
             try:
                 authenticate(approval, self._settings, now=self._now(), standing=standing)

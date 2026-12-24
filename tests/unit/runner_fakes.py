@@ -69,6 +69,7 @@ class FakeCluster:
     def __init__(self) -> None:
         self.experiments: dict[str, dict[str, Any]] = {}
         self.approvals: dict[str, dict[str, Any]] = {}
+        self.run_requests: dict[str, dict[str, Any]] = {}
         self.jobs: dict[str, dict[str, Any]] = {}
         self.messages: dict[str, str] = {}
         self.leases = FakeLeases()
@@ -151,3 +152,29 @@ class FakeCluster:
         self.status_writes.append(("approval", name))
         obj = self.approvals[name]
         obj["status"] = merge_patch(obj.get("status"), status)
+
+    # --- run requests ---------------------------------------------------------------
+
+    def add_run_request(
+        self, manifest: dict[str, Any], created: str = "2026-12-21T12:00:00Z"
+    ) -> None:
+        obj = copy.deepcopy(manifest)
+        obj["metadata"].setdefault("uid", f"uid-req-{next(self._uid)}")
+        obj["metadata"].setdefault("creationTimestamp", created)
+        self.run_requests[obj["metadata"]["name"]] = obj
+
+    def list_run_requests(self, namespace: str) -> list[dict[str, Any]]:
+        return [copy.deepcopy(o) for o in self.run_requests.values()]
+
+    def get_run_request(self, namespace: str, name: str) -> dict[str, Any] | None:
+        obj = self.run_requests.get(name)
+        return copy.deepcopy(obj) if obj else None
+
+    def patch_run_request_status(self, namespace: str, name: str, status: dict[str, Any]) -> None:
+        self.status_writes.append(("request", name))
+        obj = self.run_requests[name]
+        obj["status"] = merge_patch(obj.get("status"), status)
+
+    def delete_run_request(self, namespace: str, name: str, uid: str) -> None:
+        if self.run_requests.get(name, {}).get("metadata", {}).get("uid") == uid:
+            del self.run_requests[name]

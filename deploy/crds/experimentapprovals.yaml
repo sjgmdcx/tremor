@@ -58,7 +58,8 @@ spec:
                 && self.approvedBy == oldSelf.approvedBy && has(self.approvedAt) ==
                 has(oldSelf.approvedAt) && (!has(self.approvedAt) || self.approvedAt
                 == oldSelf.approvedAt) && has(self.note) == has(oldSelf.note) && (!has(self.note)
-                || self.note == oldSelf.note)
+                || self.note == oldSelf.note) && has(self.onDemand) == has(oldSelf.onDemand)
+                && (!has(self.onDemand) || self.onDemand == oldSelf.onDemand)
               message: approvals cannot be changed, only signed; create a new one
             - rule: '!has(oldSelf.signatures) || (has(self.signatures) && oldSelf.signatures.all(o,
                 self.signatures.exists(n, n.approver == o.approver)))'
@@ -83,6 +84,22 @@ spec:
               note:
                 type: string
                 maxLength: 2000
+              onDemand:
+                type: object
+                description: Let other tools ask for runs with an ExperimentRunRequest.
+                  The approval starts nothing itself.
+                required:
+                - maxRuns
+                - until
+                properties:
+                  maxRuns:
+                    type: integer
+                    minimum: 1
+                    maximum: 1000
+                  until:
+                    type: string
+                    format: date-time
+                    description: No run starts at or after this time.
               signatures:
                 type: array
                 description: Proof of who approved. The runner refuses an approval

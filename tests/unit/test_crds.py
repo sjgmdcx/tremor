@@ -108,7 +108,11 @@ def test_checked_in_crds_are_current() -> None:
 def test_cli_prints_the_crds(capsys: Any) -> None:
     assert main(["crds"]) == 0
     docs = list(yaml.safe_load_all(capsys.readouterr().out))
-    assert [d["spec"]["names"]["kind"] for d in docs] == ["Experiment", "ExperimentApproval"]
+    assert [d["spec"]["names"]["kind"] for d in docs] == [
+        "Experiment",
+        "ExperimentApproval",
+        "ExperimentRunRequest",
+    ]
 
 
 def test_cli_writes_the_crds(tmp_path: Path) -> None:
