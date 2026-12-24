@@ -41,8 +41,8 @@ def test_each_http_fault_parses(valid_yaml: str, fault: dict[str, Any], model: t
     exp = _parse(valid_yaml, fault)
     assert exp.fault.type in HTTP_FAULT_TYPES
     assert is_http_fault(exp)
-    assert isinstance(exp.fault, model)
     assert not takes_pods_down(exp.fault)
+    assert isinstance(exp.fault, model)
 
 
 def test_http_faults_are_not_packet_faults() -> None:

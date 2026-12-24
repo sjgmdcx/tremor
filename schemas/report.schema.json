@@ -218,6 +218,8 @@
               "control-plane-stop": "#/$defs/ControlPlaneStopFault",
               "external": "#/$defs/ExternalFault",
               "host-stress": "#/$defs/HostStressFault",
+              "http-abort": "#/$defs/HttpAbortFault",
+              "http-delay": "#/$defs/HttpDelayFault",
               "network-bandwidth": "#/$defs/NetworkBandwidthFault",
               "network-latency": "#/$defs/NetworkLatencyFault",
               "network-loss": "#/$defs/NetworkLossFault",
@@ -278,6 +280,12 @@
             },
             {
               "$ref": "#/$defs/ContainerKillFault"
+            },
+            {
+              "$ref": "#/$defs/HttpDelayFault"
+            },
+            {
+              "$ref": "#/$defs/HttpAbortFault"
             },
             {
               "$ref": "#/$defs/ExternalFault"
@@ -497,6 +505,138 @@
       "title": "HostStressFault",
       "type": "object"
     },
+    "HttpAbortFault": {
+      "additionalProperties": false,
+      "description": "Answer requests with an error instead of passing them on.",
+      "properties": {
+        "engine": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Engine"
+        },
+        "percent": {
+          "maximum": 100,
+          "minimum": 0.1,
+          "title": "Percent",
+          "type": "number"
+        },
+        "service": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Service"
+        },
+        "route": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HttpRoute"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "type": {
+          "const": "http-abort",
+          "title": "Type",
+          "type": "string"
+        },
+        "status": {
+          "maximum": 599,
+          "minimum": 400,
+          "title": "Status",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "percent",
+        "type",
+        "status"
+      ],
+      "title": "HttpAbortFault",
+      "type": "object"
+    },
+    "HttpDelayFault": {
+      "additionalProperties": false,
+      "description": "Hold requests back before they are passed on.",
+      "properties": {
+        "engine": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Engine"
+        },
+        "percent": {
+          "maximum": 100,
+          "minimum": 0.1,
+          "title": "Percent",
+          "type": "number"
+        },
+        "service": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Service"
+        },
+        "route": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HttpRoute"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "type": {
+          "const": "http-delay",
+          "title": "Type",
+          "type": "string"
+        },
+        "delay": {
+          "title": "Delay",
+          "type": "string"
+        }
+      },
+      "required": [
+        "percent",
+        "type",
+        "delay"
+      ],
+      "title": "HttpDelayFault",
+      "type": "object"
+    },
     "HttpProbe": {
       "additionalProperties": false,
       "properties": {
@@ -553,6 +693,32 @@
         "url"
       ],
       "title": "HttpProbe",
+      "type": "object"
+    },
+    "HttpRoute": {
+      "additionalProperties": false,
+      "description": "A Gateway API route, by name, in the blast radius's namespace.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "HTTPRoute",
+            "GRPCRoute"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 253,
+          "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name"
+      ],
+      "title": "HttpRoute",
       "type": "object"
     },
     "Injection": {

@@ -130,6 +130,7 @@ from tremor.schema import (
     Experiment,
     ExperimentLoadError,
     ExternalFault,
+    HttpFault,
     InPodFault,
     KubernetesProbe,
     PodStressFault,
@@ -458,6 +459,11 @@ def _target_text(exp: Experiment) -> str:
         return (
             f"{exp.fault.type} of {exp.fault.workload.ref}{to}, {br.text()} "
             f"in namespace {br.namespace!r}"
+        )
+    if isinstance(exp.fault, HttpFault):
+        return (
+            f"{exp.fault.type} ({exp.fault.summary()}), watching pods "
+            f"{br.pods_text()} in namespace {br.namespace!r}"
         )
     if exp.nodes is not None:
         return (
@@ -1176,7 +1182,9 @@ def lifecycle_of(file: str, exp: Experiment, approvals_dir: str, report_dir: str
     )
 
 
-def _plan_key(fault: InPodFault) -> str:
+def _plan_key(fault: InPodFault | HttpFault) -> str:
+    if isinstance(fault, HttpFault):
+        return "http"
     if isinstance(fault, PodStressFault):
         return "podStress"
     return "containerKill" if isinstance(fault, ContainerKillFault) else "network"
@@ -1253,7 +1261,7 @@ def build_plan(
                     ),
                 }
             }
-            if isinstance(exp.fault, InPodFault)
+            if isinstance(exp.fault, InPodFault | HttpFault)
             else {}
         ),
         **(

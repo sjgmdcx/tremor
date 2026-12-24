@@ -19,6 +19,7 @@ from tremor.background import Background
 from tremor.resources import label_prefix
 from tremor.schema import (
     Experiment,
+    HttpFault,
     RolloutRestartFault,
     ScaleDownFault,
     is_control_plane_fault,
@@ -44,6 +45,16 @@ def _reason(exc: Exception) -> str:
     return f"{type(exc).__name__}: {exc}"
 
 
+def _http_target(fault: HttpFault) -> dict[str, Any]:
+    if fault.route is not None:
+        return {
+            "apiVersion": "gateway.networking.k8s.io/v1",
+            "kind": fault.route.kind,
+            "name": fault.route.name,
+        }
+    return {"apiVersion": "v1", "kind": "Service", "name": fault.service}
+
+
 class TargetEvents:
     """Observes one run and writes its Events, with a ``CoreV1Api`` and an ``AppsV1Api``."""
 
@@ -58,6 +69,8 @@ class TargetEvents:
         self._workload = (
             fault.workload if isinstance(fault, (ScaleDownFault, RolloutRestartFault)) else None
         )
+        #: What an HTTP fault's requests go to, its only target.
+        self._http = _http_target(fault) if isinstance(fault, HttpFault) else None
         self._namespace = (
             CLUSTER_SCOPED_NAMESPACE if self._nodes else experiment.blast_radius.namespace
         )
@@ -123,6 +136,16 @@ class TargetEvents:
                         self._apps, self._workload, self._namespace, REQUEST_TIMEOUT_SECONDS
                     )
                 ]
+            elif self._http is not None:
+                if self._http["kind"] != "Service":
+                    return
+                found = [
+                    self._api.read_namespaced_service(
+                        self._http["name"],
+                        self._namespace,
+                        _request_timeout=REQUEST_TIMEOUT_SECONDS,
+                    )
+                ]
             else:
                 selection = resolve(
                     self._experiment.blast_radius, self._apps, REQUEST_TIMEOUT_SECONDS
@@ -158,6 +181,8 @@ class TargetEvents:
         if self._workload is not None:
             target = self._workload.name  # the engine reports it as kind/name
             involved = {"apiVersion": "apps/v1", "kind": self._workload.kind, "name": target}
+        if self._http is not None:
+            involved, target = dict(self._http), self._http["name"]
         if not self._nodes:
             involved["namespace"] = self._namespace
         if uid := self._uids.get(target):

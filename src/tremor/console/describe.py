@@ -12,7 +12,7 @@ from typing import Any
 import yaml
 from pydantic import TypeAdapter, ValidationError
 
-from tremor.schema import MAX_PODS_CEILING, Fault
+from tremor.schema import HTTP_FAULT_TYPES, MAX_PODS_CEILING, Fault
 
 _FAULT: TypeAdapter[Any] = TypeAdapter(Fault)
 _PLATFORMS = {"incident_io": "incident.io", "pagerduty": "PagerDuty", "komodor": "Komodor"}
@@ -61,6 +61,18 @@ def effect(experiment: dict[str, Any]) -> str | None:
         return None
     summary = getattr(known, "summary", None)
     return str(summary()) if summary is not None else None
+
+
+def _requests(experiment: dict[str, Any]) -> str | None:
+    """Which requests an HTTP fault hits. None for any other fault."""
+    fault = experiment["fault"]
+    if fault["type"] not in HTTP_FAULT_TYPES:
+        return None
+    route = fault.get("route")
+    ref = (
+        f"{str(route['kind']).lower()}/{route['name']}" if route else f"service/{fault['service']}"
+    )
+    return f"{fault['percent']:g}% of requests to {ref}"
 
 
 def _peers(experiment: dict[str, Any]) -> str | None:
@@ -113,6 +125,9 @@ def limit(experiment: dict[str, Any]) -> str:
     nodes = _nodes(experiment)
     if nodes:
         return f"node{'' if len(nodes) == 1 else 's'} {', '.join(nodes)}"
+    requests = _requests(experiment)
+    if requests:
+        return requests
     radius = experiment["blastRadius"]
     text = f"at most {plural(radius.get('maxPods', 1), 'pod')}"
     if radius.get("percent"):
@@ -161,6 +176,8 @@ def _head(experiment: dict[str, Any]) -> str:
     does = effect(experiment)
     if does is None:
         return f"{kind} on {nodes or pods}"
+    if kind in HTTP_FAULT_TYPES:
+        return f"{does} {space}"
     return f"{does[0].upper()}{does[1:]}, " + (f"on {nodes}" if nodes else f"for {pods}")
 
 
