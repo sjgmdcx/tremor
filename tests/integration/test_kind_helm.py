@@ -113,14 +113,6 @@ def test_crds_are_in_the_group_the_values_chose() -> None:
         (JOB, "patch", "deployments.apps", "tremor-demo", True),
         (JOB, "patch", "deployments.apps", "default", False),
         (JOB, "delete", "deployments.apps", "tremor-demo", False),
-        # Istio faults too. Changing routing that is already there was not asked for.
-        (JOB, "create", "virtualservices.networking.istio.io", "tremor-demo", True),
-        (JOB, "create", "virtualservices.networking.istio.io", "default", False),
-        (JOB, "update", "virtualservices.networking.istio.io", "tremor-demo", False),
-        (JOB, "list", "virtualservices.networking.istio.io", "default", True),
-        (JOB, "get", "virtualservices.networking.istio.io", "default", False),
-        (RUNNER, "delete", "virtualservices.networking.istio.io", "tremor-demo", True),
-        (RUNNER, "create", "virtualservices.networking.istio.io", "tremor-demo", False),
         # Kubernetes probes may read where the values list them, and nowhere else.
         (JOB, "get", "poddisruptionbudgets.policy", "tremor-demo", True),
         (JOB, "get", "poddisruptionbudgets.policy", "default", False),
@@ -155,6 +147,38 @@ def test_accounts_have_only_what_the_chart_grants(
     who: str, verb: str, resource: str, namespace: str | None, allowed: bool
 ) -> None:
     assert can_i(who, verb, resource, namespace) is allowed
+
+
+@pytest.mark.parametrize(
+    ("who", "verb", "namespace", "allowed"),
+    [
+        (JOB, "create", "tremor-demo", True),
+        (JOB, "create", "default", False),
+        # Changing routing that is already there is a separate value, which is not set.
+        (JOB, "update", "tremor-demo", False),
+        # One in any namespace can route the same host.
+        (JOB, "list", "default", True),
+        (JOB, "get", "default", False),
+        (RUNNER, "delete", "tremor-demo", True),
+        (RUNNER, "create", "tremor-demo", False),
+    ],
+)
+def test_istio_rights_are_only_what_the_chart_grants(
+    who: str, verb: str, namespace: str, allowed: bool
+) -> None:
+    """Asked of the API server itself: kubectl auth can-i needs the resource to exist, and
+    Istio is not installed here."""
+    asked = {"group": "networking.istio.io", "resource": "virtualservices"}
+    review = {
+        "apiVersion": "authorization.k8s.io/v1",
+        "kind": "SubjectAccessReview",
+        "spec": {
+            "user": who,
+            "resourceAttributes": {**asked, "verb": verb, "namespace": namespace},
+        },
+    }
+    out = kubectl("create", "-f", "-", "-o", "json", stdin=json.dumps(review))
+    assert json.loads(out)["status"]["allowed"] is allowed
 
 
 def test_tremor_accounts_cannot_change_the_tool_config() -> None:
