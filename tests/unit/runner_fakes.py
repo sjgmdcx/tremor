@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-import itertools
 from typing import Any
 
 from tremor.killswitch import HaltFlag, KillSwitchError
@@ -26,8 +25,12 @@ def merge_patch(target: Any, patch: Any) -> Any:
 class FakeLeases:
     def __init__(self, *, conflict_next: bool = False) -> None:
         self.objects: dict[str, dict[str, Any]] = {}
-        self._rv = itertools.count(1)
+        self._rv = 0
         self.conflict_next = conflict_next
+
+    def _next_version(self) -> str:
+        self._rv += 1
+        return str(self._rv)
 
     def read(self, namespace: str, name: str) -> dict[str, Any] | None:
         obj = self.objects.get(f"{namespace}/{name}")
@@ -39,7 +42,7 @@ class FakeLeases:
             self.conflict_next = False
             raise LeaseConflictError("exists")
         stored = copy.deepcopy(body)
-        stored["metadata"]["resourceVersion"] = str(next(self._rv))
+        stored["metadata"]["resourceVersion"] = self._next_version()
         self.objects[key] = stored
 
     def replace(self, namespace: str, name: str, body: dict[str, Any]) -> None:
@@ -50,7 +53,7 @@ class FakeLeases:
         ):
             raise LeaseConflictError("stale")
         stored = copy.deepcopy(body)
-        stored["metadata"]["resourceVersion"] = str(next(self._rv))
+        stored["metadata"]["resourceVersion"] = self._next_version()
         self.objects[key] = stored
 
     def delete(self, namespace: str, name: str, resource_version: str) -> None:
@@ -77,22 +80,26 @@ class FakeCluster:
         self.fail_create_job = False
         self.halt: HaltFlag | None = None
         self.fail_read_halt = False
-        self._uid = itertools.count(1)
+        self._made = 0
 
     # --- set-up helpers ---------------------------------------------------------
+
+    def _new_uid(self, kind: str) -> str:
+        self._made += 1
+        return f"uid-{kind}-{self._made}"
 
     def add_experiment(
         self, manifest: dict[str, Any], created: str = "2026-12-21T10:00:00Z"
     ) -> None:
         obj = copy.deepcopy(manifest)
         obj.setdefault("metadata", {})
-        obj["metadata"].setdefault("uid", f"uid-exp-{next(self._uid)}")
+        obj["metadata"].setdefault("uid", self._new_uid("exp"))
         obj["metadata"].setdefault("creationTimestamp", created)
         self.experiments[obj["metadata"]["name"]] = obj
 
     def add_approval(self, manifest: dict[str, Any], created: str = "2026-12-21T11:00:00Z") -> None:
         obj = copy.deepcopy(manifest)
-        obj["metadata"].setdefault("uid", f"uid-apr-{next(self._uid)}")
+        obj["metadata"].setdefault("uid", self._new_uid("apr"))
         obj["metadata"].setdefault("creationTimestamp", created)
         self.approvals[obj["metadata"]["name"]] = obj
 
@@ -159,7 +166,7 @@ class FakeCluster:
         self, manifest: dict[str, Any], created: str = "2026-12-21T12:00:00Z"
     ) -> None:
         obj = copy.deepcopy(manifest)
-        obj["metadata"].setdefault("uid", f"uid-req-{next(self._uid)}")
+        obj["metadata"].setdefault("uid", self._new_uid("req"))
         obj["metadata"].setdefault("creationTimestamp", created)
         self.run_requests[obj["metadata"]["name"]] = obj
 
