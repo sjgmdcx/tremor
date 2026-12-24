@@ -55,6 +55,11 @@ the experiment. It lives at ``$TREMOR_CONFIG`` or ``~/.config/tremor/config.yaml
       jobServiceAccount: tremor-job
       configMap: tremor-config
       credentialsSecret: tremor-credentials
+    engines:                           # what injects each fault; see tremor.engines.registry
+      load: {acme-proxy: "acme_chaos.proxy:ENGINE"}   # engines from outside Tremor
+      prefer: {network-latency: chaos-mesh}           # by fault type
+      default: kubernetes              # for the rest; the default
+      allowed: [kubernetes, chaos-mesh, acme-proxy]   # default: every engine
     reports:                           # where run Jobs hand the full report; one or both
       volume: {claim: tremor-reports, retentionDays: 90}   # unset retention keeps all
       bucket: {name: acme-chaos, region: eu-west-1, prefix: tremor-reports}
@@ -110,14 +115,17 @@ from tremor import sshsig
 from tremor.apigroup import validate_api_group
 from tremor.changewindow import ChangeWindowSettings
 from tremor.cluster import ClusterIdentityError, read_cluster_uid
+from tremor.engines.base import BUILTIN_ENGINES
 from tremor.github_runs import GitHubRunConfig, ProjectConfig
 from tremor.otlp import OtlpError, validate_endpoint
 from tremor.platforms import validate_platform_url
 from tremor.project import validate_owner
 from tremor.schema import (
+    FAULT_MODELS,
     MAX_CONTROL_PLANE_DURATION_SECONDS,
     MAX_NODES_CEILING,
     PROTECTED_NAMESPACES,
+    EngineName,
     Experiment,
 )
 from tremor.sink import SinkError, validate_sink_url
@@ -416,8 +424,8 @@ class RunnerSettings(_Model):
     config_map: str = "tremor-config"
     #: Secret whose keys become the Job's environment (sink and tracker credentials).
     credentials_secret: str | None = None
-    #: Engine for pod faults in run Jobs.
-    engine: Literal["kubernetes", "chaos-mesh"] = "kubernetes"
+    #: What ``engines.default`` is for run Jobs, if it is not the same.
+    engine: EngineName | None = None
     #: How often the runner looks for new approvals and finished Jobs.
     poll_seconds: int = Field(default=10, ge=2, le=300)
     #: How often the runner runs tremor recover on stale ledger entries; 0 is start-up only.
@@ -438,6 +446,60 @@ class RunnerSettings(_Model):
         if value is not None and (not value.strip() or any(c.isspace() for c in value)):
             raise ValueError("jobImage must be an image reference without spaces")
         return value
+
+
+def _import_path(target: str) -> str:
+    if not re.fullmatch(r"[A-Za-z_][\w.]*:[A-Za-z_]\w*", target):
+        raise ValueError(f"{target!r} must be module:attribute, such as acme_chaos.engine:ENGINE")
+    return target
+
+
+class EngineSettings(_Model):
+    """Which engine injects which fault; see :mod:`tremor.engines.registry` for the order."""
+
+    #: Engines from outside Tremor that are not installed as a package with an entry point.
+    load: dict[EngineName, Annotated[str, AfterValidator(_import_path)]] = Field(
+        default_factory=dict
+    )
+    #: Engine by fault type, such as ``network-latency: chaos-mesh``.
+    prefer: dict[str, EngineName] = Field(default_factory=dict)
+    #: For faults ``prefer`` does not name. Faults it lacks go to Tremor's own engine.
+    default: EngineName | None = None
+    #: The only engines that may inject. Unset: all of them.
+    allowed: list[EngineName] | None = Field(default=None, min_length=1)
+
+    @field_validator("load")
+    @classmethod
+    def _new_names(cls, load: dict[str, str]) -> dict[str, str]:
+        for name in load:
+            if name in BUILTIN_ENGINES:
+                raise ValueError(f"{name!r} is built in; give the engine another name")
+        return load
+
+    @field_validator("prefer")
+    @classmethod
+    def _fault_types(cls, prefer: dict[str, str]) -> dict[str, str]:
+        for fault_type in prefer:
+            if fault_type not in FAULT_MODELS or fault_type == "external":
+                raise ValueError(f"{fault_type!r} is not a fault type Tremor injects")
+        return prefer
+
+    @model_validator(mode="after")
+    def _named_are_allowed(self) -> EngineSettings:
+        for key, name in self.named().items():
+            self.check_allowed(f"engines.{key}", name)
+        return self
+
+    def named(self) -> dict[str, str]:
+        """Each engine these settings choose, by key."""
+        chosen = {f"prefer.{fault_type}": name for fault_type, name in self.prefer.items()}
+        if self.default is not None:
+            chosen["default"] = self.default
+        return chosen
+
+    def check_allowed(self, key: str, name: str) -> None:
+        if self.allowed is not None and name not in self.allowed:
+            raise ValueError(f"{key} is {name!r}, which is not in engines.allowed")
 
 
 class VolumeReportSettings(_Model):
@@ -663,6 +725,7 @@ class ToolConfig(_Model):
     change_windows: ChangeWindowSettings = Field(default_factory=ChangeWindowSettings)
     ledger: LedgerSettings = Field(default_factory=LedgerSettings)
     runner: RunnerSettings = Field(default_factory=RunnerSettings)
+    engines: EngineSettings = Field(default_factory=EngineSettings)
     reports: ReportSettings = Field(default_factory=ReportSettings)
     telemetry: TelemetrySettings = Field(default_factory=TelemetrySettings)
     console: ConsoleSettings = Field(default_factory=ConsoleSettings)
@@ -683,6 +746,12 @@ class ToolConfig(_Model):
         metrics, verdicts = self.telemetry.metrics, self.verdict_endpoint
         if metrics is not None and verdicts is not None and metrics.port == verdicts.port:
             raise ValueError("verdictEndpoint.port and telemetry.metrics.port must differ")
+        return self
+
+    @model_validator(mode="after")
+    def _runner_engine(self) -> ToolConfig:
+        if self.runner.engine is not None:
+            self.engines.check_allowed("runner.engine", self.runner.engine)
         return self
 
     def all_protected_namespaces(self) -> frozenset[str]:

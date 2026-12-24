@@ -167,7 +167,7 @@ faults:
   podDelete:
     namespaces: []
   # Delete pods, or kill one container, through a Chaos Mesh PodChaos
-  # (runner.engine: chaos-mesh in the tool config). The runner may delete a PodChaos a dead Job left behind.
+  # (engines.default: chaos-mesh in the tool config). The runner may delete a PodChaos a dead Job left behind.
   podDeleteChaosMesh:
     namespaces: []
   # Lower the replica count of a Deployment or StatefulSet, and put it back. Writes only
@@ -179,7 +179,7 @@ faults:
   rolloutRestart:
     namespaces: []
   # Network latency, loss, partition and bandwidth through a Chaos Mesh NetworkChaos.
-  # Needs runner.engine: chaos-mesh in the tool config.
+  # Needs engines.default: chaos-mesh in the tool config.
   network:
     namespaces: []
     # Also allow faults between those pods and the API server (peer: {apiServer: true}).
@@ -187,7 +187,7 @@ faults:
     # namespace, and read Services in the namespaces above.
     apiServer: false
   # CPU and memory stress inside pods through a Chaos Mesh StressChaos. Needs
-  # runner.engine: chaos-mesh in the tool config.
+  # engines.default: chaos-mesh in the tool config.
   podStress:
     namespaces: []
   # Node faults are cluster-scoped and off by default. They also need

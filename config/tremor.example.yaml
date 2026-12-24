@@ -135,6 +135,17 @@ telemetry:
 # verdictEndpoint:
 #   port: 9465
 
+# What injects each fault. An experiment can pin its own with fault.engine, and --engine
+# comes next. Faults the default engine does not have go to Tremor's own, kubernetes.
+# List every engine and what it can do with: tremor engines
+engines: {}
+#   default: chaos-mesh
+#   prefer:
+#     pod-delete: kubernetes
+#   allowed: [kubernetes, chaos-mesh]   # unset means every engine
+#   load:                               # engines of your own; see docs/fork-guide.md
+#     acme: acme_chaos.engine:ENGINE
+
 # Where the in-cluster runner's Jobs hand the full report, which otherwise goes with
 # the Job's pod. Set either or both. The report is not redacted, so keep both private.
 # A run is refused before its fault starts if a store cannot take a report.

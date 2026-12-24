@@ -27,8 +27,7 @@ def engine(monkeypatch: pytest.MonkeyPatch) -> FakeEngine:
     monkeypatch.setattr(cli, "_sleep", clock.sleep)
     monkeypatch.setattr(cli, "_clock", clock)
     monkeypatch.setattr(cli, "build_prober", lambda *_: FakeProber())
-    monkeypatch.setattr(cli, "build_engine", lambda context, name="kubernetes": fake)
-    monkeypatch.setattr(cli, "build_node_engine", lambda context, exp, config: fake)
+    monkeypatch.setattr(cli, "build_engine", lambda *_: fake)
     return fake
 
 

@@ -14,7 +14,7 @@ from __future__ import annotations
 import ipaddress
 import re
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 from urllib.parse import urlsplit
 
 import yaml
@@ -290,20 +290,31 @@ class SteadyState(_Model):
         return probes
 
 
-class PodDeleteFault(_Model):
+#: An engine's name; see :mod:`tremor.engines.registry`.
+EngineName = DnsLabel
+
+
+class _Fault(_Model):
+    """A fault that Tremor injects."""
+
+    #: Run it with this engine and no other. Unset: chosen by flag, config or default.
+    engine: EngineName | None = None
+
+
+class PodDeleteFault(_Fault):
     """Delete pods and let their controller replace them."""
 
     type: Literal["pod-delete"]
     grace_period_seconds: int | None = Field(default=None, ge=0, le=300)
 
 
-class NodeCordonFault(_Model):
+class NodeCordonFault(_Fault):
     """Mark nodes unschedulable. Running pods stay where they are."""
 
     type: Literal["node-cordon"]
 
 
-class NodeDrainFault(_Model):
+class NodeDrainFault(_Fault):
     """Cordon nodes, then evict their pods through the Eviction API.
 
     Evictions respect PodDisruptionBudgets. DaemonSet pods, mirror pods and pods in
@@ -318,7 +329,7 @@ class NodeDrainFault(_Model):
     delete_empty_dir_data: bool = False
 
 
-class NodeStopFault(_Model):
+class NodeStopFault(_Fault):
     """Stop the cloud VMs behind nodes through a provider adapter, and start them again."""
 
     type: Literal["node-stop"]
@@ -328,7 +339,7 @@ class NodeStopFault(_Model):
 _SIZE_RE = re.compile(r"^[0-9]+(B|KB|MB|GB|KiB|MiB|GiB)?$")
 
 
-class HostStressFault(_Model):
+class HostStressFault(_Fault):
     """CPU or memory stress on the node's host, through chaosd's HTTPS API."""
 
     type: Literal["host-stress"]
@@ -354,7 +365,7 @@ class HostStressFault(_Model):
         return self
 
 
-class RuntimeOutageFault(_Model):
+class RuntimeOutageFault(_Fault):
     """Stop or freeze the container runtime on the node's host, through chaosd.
 
     Containers that are already running keep running. The kubelet cannot start,
@@ -368,7 +379,7 @@ class RuntimeOutageFault(_Model):
     mode: Literal["stop", "freeze"] = "stop"
 
 
-class ScaleDownFault(_Model):
+class ScaleDownFault(_Fault):
     """Lower a workload's replica count, and put it back afterwards.
 
     ``blastRadius.maxPods`` caps how many pods it may lose.
@@ -380,7 +391,7 @@ class ScaleDownFault(_Model):
     replicas: int = Field(ge=0)
 
 
-class RolloutRestartFault(_Model):
+class RolloutRestartFault(_Fault):
     """Replace every pod of a workload at the pace its update strategy sets.
 
     The same change as ``kubectl rollout restart``. ``blastRadius.maxPods`` must cover
@@ -400,7 +411,7 @@ REFUSED_COMPONENTS = {
 }
 
 
-class ControlPlaneStopFault(_Model):
+class ControlPlaneStopFault(_Fault):
     """Stop one control-plane component on a kind cluster, then start it again.
 
     Only the scheduler and controller manager can be stopped. The API server and etcd
@@ -494,7 +505,7 @@ class NetworkPeer(_Model):
         return f"pods matching {self.label_selector!r}"
 
 
-class _NetworkFault(_Model):
+class _NetworkFault(_Fault):
     peer: NetworkPeer | None = None
 
     def _shaped_traffic(self) -> str:
@@ -606,7 +617,7 @@ _BYTE_UNITS = {
 }
 
 
-class PodStressFault(_Model):
+class PodStressFault(_Fault):
     """CPU or memory stress inside one container of each target pod.
 
     The stress runs in the container's own cgroup, so it counts against the container's
@@ -656,7 +667,7 @@ class PodStressFault(_Model):
         return f"{self.load}% load on {self.workers} CPU {workers} in {where}"
 
 
-class ContainerKillFault(_Model):
+class ContainerKillFault(_Fault):
     """Kill one container in each target pod. The pod stays, and the kubelet restarts it."""
 
     type: Literal["container-kill"]
@@ -706,6 +717,11 @@ Fault = Annotated[
     Field(discriminator="type"),
 ]
 
+#: The model of every fault type, by the name in ``fault.type``.
+FAULT_MODELS: dict[str, type[_Model]] = {
+    get_args(model.model_fields["type"].annotation)[0]: model
+    for model in get_args(get_args(Fault)[0])
+}
 NODE_FAULT_TYPES = frozenset(
     {"node-cordon", "node-drain", "node-stop", "host-stress", "runtime-outage"}
 )

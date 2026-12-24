@@ -10,6 +10,7 @@ import pytest
 import yaml
 
 from tremor import cli
+from tremor.engines.registry import EngineRequest, EngineSpec
 from tremor.report import render_markdown
 from tremor.runner import run_experiment
 from tremor.schema import parse_experiment
@@ -42,9 +43,9 @@ def built(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(cli, "build_prober", lambda *_: FakeProber())
     names: list[str] = []
 
-    def build(context: str | None, name: str = "kubernetes") -> FakeEngine:
-        names.append(name)
-        return FakeEngine(name=name)
+    def build(request: EngineRequest, spec: EngineSpec) -> FakeEngine:
+        names.append(spec.name)
+        return FakeEngine(name=spec.name)
 
     monkeypatch.setattr(cli, "build_engine", build)
     return names

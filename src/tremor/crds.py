@@ -15,7 +15,7 @@ approval cannot be edited once created, except to add a signature.
 
 from __future__ import annotations
 
-from typing import Any, get_args
+from typing import Any
 
 from tremor.resources import (
     APPROVAL_KIND,
@@ -56,10 +56,9 @@ _SIGNATURES_KEPT = (
 
 
 def _fault_types() -> list[str]:
-    from tremor.schema import Fault
+    from tremor.schema import FAULT_MODELS
 
-    union = get_args(Fault)[0]
-    return [get_args(model.model_fields["type"].annotation)[0] for model in get_args(union)]
+    return list(FAULT_MODELS)
 
 
 def _crd(

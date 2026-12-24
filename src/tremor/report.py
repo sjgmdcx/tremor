@@ -179,7 +179,8 @@ def render_markdown(result: RunResult) -> str:
     lines += [
         "| Field | Value |",
         "| --- | --- |",
-        f"| Engine | {result.engine} |",
+        f"| Engine | {result.engine}"
+        + (f" (chosen by {result.engine_chosen_by}) |" if result.engine_chosen_by else " |"),
         f"| Cluster UID | {f'`{result.cluster_uid}`' if result.cluster_uid else 'not recorded'} |",
         f"| Fault | {exp.fault.type} |",
         *(

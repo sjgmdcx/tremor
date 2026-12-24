@@ -153,6 +153,12 @@ Add a second step so the generated manifests never drift from the group:
 
 `tremor config check` reports every problem with its key, such as `sinks.webhook.url: sink URL must use https`, and exits 1 if any is an error. Missing credential variables and certificate files are warnings offline, because CI has no Secrets.
 
+### Engines of your own
+
+An engine written in your organisation is loaded with `engines.load` in `config/tremor.yaml`, or from an installed package. See [Adding an engine](../README.md#adding-an-engine). Keep its code in a package of its own, not in `src/`.
+
+The runner image holds Tremor and its locked dependencies only, and has no pip. To use your engine in the cluster, build an image on top of it that copies the package into Python's `site-packages`, and give the chart that image's digest. Tremor has no tooling for this yet. Run `tremor config check --strict` in the pod: it fails if an engine named in the config is not there.
+
 ### Building the runner image
 
 `.github/workflows/image.yml` builds the runner image from your fork once GitHub Actions is enabled, and publishes it to `ghcr.io/<your-owner>/tremor-runner` from your default branch, signed keyless with your fork's workflow identity. Nothing needs configuring and no secret is used. Use the image by digest in the pod spec below. See [Runner image](../README.md#runner-image) for what is in it and how to verify the signature.

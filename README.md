@@ -776,7 +776,7 @@ uv run tremor run examples/kind/network/latency.tremor.yaml --engine chaos-mesh 
 - **Pods on the host network are refused**, because the fault would hit everything on their node.
 - **Pods that undo the fault are refused**: Chaos Mesh's, Tremor's own, and the konnectivity agents.
 
-**Only Chaos Mesh can inject them.** The native engine has no way to do this through the Kubernetes API, so it refuses the file before anything happens rather than approximating it. In the cluster, set `runner.engine: chaos-mesh` in the tool config. Chaos Mesh works inside each pod's own network namespace with `tc`, `ipset` and `iptables`, so the fault does not depend on the CNI. It does need Chaos Mesh's privileged daemon on the nodes, and the kernel modules for those tools (`sch_netem`, `sch_tbf`, `ip_set`, `xt_set`). If a module is missing, injection fails and the error carries Chaos Mesh's reason.
+**Only Chaos Mesh can inject them.** The native engine has no way to do this through the Kubernetes API, so it refuses the file before anything happens rather than approximating it. In the cluster, set `engines.default: chaos-mesh` in the tool config. Chaos Mesh works inside each pod's own network namespace with `tc`, `ipset` and `iptables`, so the fault does not depend on the CNI. It does need Chaos Mesh's privileged daemon on the nodes, and the kernel modules for those tools (`sch_netem`, `sch_tbf`, `ip_set`, `xt_set`). If a module is missing, injection fails and the error carries Chaos Mesh's reason.
 
 **What ends the fault.** Restore deletes the `NetworkChaos` object and fails if Chaos Mesh does not confirm it is gone. Chaos Mesh keeps the object until it has cleaned up every pod. If Tremor is killed, `tremor recover` deletes it, and failing that Chaos Mesh ends the fault itself at a time set when it was created.
 
@@ -1133,7 +1133,25 @@ What the image cannot do, by design: control-plane faults (they call `docker` on
 
 ## Engines
 
-An engine is whatever injects the fault. For `pod-delete`, pick one per run with `--engine`; the experiment file stays the same. Network faults, `pod-stress` and `container-kill` run on Chaos Mesh only. Workload, node and control-plane faults always use Tremor's own engines and are refused with `--engine chaos-mesh`. The in-cluster runner takes its engine from `runner.engine` in the tool config.
+An engine is whatever injects the fault. It is chosen for each experiment, first match wins:
+
+1. `fault.engine` in the experiment file. The file is what gets approved, so `--engine` cannot overrule it
+2. `--engine NAME` on the command line
+3. `engines.prefer` in the tool config, by fault type
+4. `engines.default` in the tool config. Faults that engine does not have go to Tremor's own engine. `runner.engine` replaces it for runs in the cluster only
+5. Tremor's own engine, `kubernetes`
+
+```yaml
+# Tool config
+engines:
+  default: chaos-mesh
+  prefer: {pod-delete: kubernetes}
+  allowed: [kubernetes, chaos-mesh]   # default: every engine
+```
+
+Each engine declares the faults it can inject, the fields it honours, whether an abort ends the fault early, and how the fault is undone. `tremor engines` lists all of it. `tremor validate`, `tremor plan` and `tremor run` refuse an experiment whose engine lacks the fault, or would ignore one of its fields, before they contact the cluster. Tremor never swaps in another tool for one that cannot do the job. If no engine was named and Tremor's own cannot run the fault, `validate` and `plan` say which can and still pass, because the file is sound. `run` refuses.
+
+The report and the plan name the engine and the setting that chose it.
 
 | Engine | Flag | What it does | Needs |
 | --- | --- | --- | --- |
@@ -1151,7 +1169,38 @@ Limits of the Chaos Mesh engine today:
 
 ### Adding an engine
 
-Implement the `Engine` protocol in `src/tremor/engines/base.py`, register it in `build_engine` in `src/tremor/cli.py`, and add it to `ENGINES` in `tests/unit/test_engine_contract.py`. Every engine must pass that contract suite: snapshot, respecting the blast radius, dry runs that change nothing, a repeatable halt, and a restore that returns a result instead of raising. Engines that need an external service should add an opt-in end-to-end test like `tests/integration/test_chaos_mesh.py`.
+Write an `EngineSpec` (`src/tremor/engines/registry.py`) that declares what the engine can do and builds an object with the `Engine` protocol (`src/tremor/engines/base.py`).
+
+```python
+ENGINE = EngineSpec(
+    name="acme",
+    needs="the acme agent",
+    faults={
+        "network-latency": FaultSupport(
+            fields=frozenset({"fault.latency", "blastRadius.labelSelector", "blastRadius.maxPods"}),
+            halt=True,
+            undo="reverts",
+        ),
+    },
+    build=lambda request: AcmeEngine(request.context),
+    undoers={"remove-rule": acme_undoer},
+)
+```
+
+- `fields` are the schema paths the engine honours. An experiment that relies on any other is refused, and defaults such as `maxPods: 1` count.
+- `undo` is `reverts`, `heals` (Kubernetes replaces what was lost) or `none`. An engine that reverts must record each step before the change, as kind `<engine name>/<step>`, and give `undoers` for them so that `tremor recover` works after a crash.
+- `check` can refuse a value the engine cannot express. It must not contact anything.
+
+Tremor finds the engine through the `tremor.engines` entry point group of an installed package, or through the tool config:
+
+```yaml
+engines:
+  load: {acme: "acme_chaos.engine:ENGINE"}
+```
+
+It is imported only when something names it, except by `tremor engines`, which imports them all. Its code runs with Tremor's rights, so install only what you trust. An engine can inject only the fault types in Tremor's schema. For runs in the cluster its code must also be in the runner image, which the image workflow does not do for you. See the [fork guide](docs/fork-guide.md#engines-of-your-own).
+
+An engine that ships with Tremor goes in `src/tremor/engines/builtin.py` and in `ENGINES` in `tests/unit/test_engine_contract.py`. Every engine must pass that contract suite: snapshot, respecting the blast radius, dry runs that change nothing, a repeatable halt, and a restore that returns a result instead of raising. Engines that need an external service should add an opt-in end-to-end test like `tests/integration/test_chaos_mesh.py`.
 
 ## Design
 

@@ -12,6 +12,7 @@ import yaml
 
 from tremor import cli
 from tremor.engines.base import Injection, RestoreResult, TargetSnapshot
+from tremor.engines.registry import EngineRequest, EngineSpec
 from tremor.findings import derive_findings, load_records
 from tremor.report import render_markdown
 from tremor.runner import RunStatus, Verdict, run_experiment
@@ -86,11 +87,11 @@ class Built:
 def _patch(monkeypatch: pytest.MonkeyPatch, engine: Any) -> Built:
     built = Built()
 
-    def fake_build(context: str | None, exp: Experiment, config: Any) -> Any:
+    def fake_build(request: EngineRequest, spec: EngineSpec) -> Any:
         built.calls += 1
         return engine
 
-    monkeypatch.setattr(cli, "build_control_plane_engine", fake_build)
+    monkeypatch.setattr(cli, "build_engine", fake_build)
     monkeypatch.setattr(cli, "build_prober", lambda *_: FakeProber())
     return built
 
@@ -232,7 +233,7 @@ def test_chaos_mesh_engine_refuses_control_plane_faults(
     built = _patch(monkeypatch, PlanningEngine())
     code = cli.main(["run", str(cp_file), "--context", CONTEXT, "--yes", "--engine", "chaos-mesh"])
     assert code == 2
-    assert "kubernetes engine only" in capsys.readouterr().err
+    assert "cannot run control-plane-stop" in capsys.readouterr().err
     assert built.calls == 0
 
 

@@ -14,6 +14,7 @@ import uuid
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
@@ -45,7 +46,16 @@ from tremor.cluster import ClusterIdentity, ClusterIdentityError, read_cluster_u
 from tremor.console import server as console_server
 from tremor.console.sources import SourceError
 from tremor.drafting import CommandDrafter, DraftError
-from tremor.engines.base import Engine, EngineError
+from tremor.engines.base import Engine, EngineError, UndoAction
+from tremor.engines.registry import (
+    EngineChoice,
+    EngineChoiceError,
+    EngineLoadError,
+    EngineRegistry,
+    EngineRequest,
+    EngineSpec,
+    choose_engine,
+)
 from tremor.findings import (
     FINDINGS_FILE,
     Finding,
@@ -127,9 +137,7 @@ from tremor.schema import (
     ScaleDownFault,
     is_control_plane_fault,
     is_external_fault,
-    is_in_pod_fault,
     is_node_fault,
-    is_workload_fault,
     load_experiment,
     uses_kubernetes_probes,
 )
@@ -172,45 +180,9 @@ _sleep = time.sleep
 _clock = time.monotonic
 
 
-ENGINES = ("kubernetes", "chaos-mesh")
-
-
-def build_engine(context: str | None, name: str = "kubernetes") -> Engine:
-    if name == "kubernetes":
-        from tremor.engines.kubernetes import KubernetesEngine
-
-        return KubernetesEngine.from_kubeconfig(context=context)
-    if name == "chaos-mesh":
-        from tremor.engines.chaos_mesh import ChaosMeshEngine
-
-        return ChaosMeshEngine.from_kubeconfig(context=context)
-    raise ValueError(f"unknown engine {name!r}")
-
-
-def build_node_engine(context: str | None, exp: Experiment, config: ToolConfig) -> Engine:
-    """The native engine for node faults, with the adapters this fault needs."""
-    from tremor.engines.chaosd import HttpsChaosdClient
-    from tremor.engines.cloud import build_vm_adapter
-    from tremor.engines.nodes import NodeEngine
-    from tremor.schema import NodeStopFault
-
-    vm = build_vm_adapter(exp.fault.provider) if isinstance(exp.fault, NodeStopFault) else None
-    chaosd = HttpsChaosdClient(config.chaosd) if config.chaosd is not None else None
-    return NodeEngine.from_kubeconfig(context, tool_config=config, vm_adapter=vm, chaosd=chaosd)
-
-
-def build_workload_engine(context: str | None) -> Engine:
-    """The native engine for faults on one Deployment or StatefulSet."""
-    from tremor.engines.workloads import WorkloadEngine
-
-    return WorkloadEngine.from_kubeconfig(context=context)
-
-
-def build_control_plane_engine(context: str | None, exp: Experiment, config: ToolConfig) -> Engine:
-    """The engine for control-plane faults on kind, restoring through docker exec."""
-    from tremor.engines.control_plane import ControlPlaneEngine
-
-    return ControlPlaneEngine.from_kubeconfig(context, tool_config=config)
+def build_engine(request: EngineRequest, spec: EngineSpec) -> Engine:
+    """The engine for one run. Raises :class:`EngineError` if it cannot be built."""
+    return spec.start(request)
 
 
 _heartbeat_seconds = DEFAULT_HEARTBEAT_SECONDS
@@ -260,6 +232,25 @@ def build_event_apis(context: str | None) -> tuple[object, object]:
     return client.CoreV1Api(api_client), client.AppsV1Api(api_client)
 
 
+class _Undoers(dict[str, Undoer]):
+    """The built-in undo steps, and those of other engines once a step asks for one."""
+
+    def __init__(self, builtin: dict[str, Undoer], context: str | None) -> None:
+        super().__init__(builtin)
+        self._context = context
+
+    def __missing__(self, kind: str) -> Undoer:
+        engine, slash, step = kind.partition("/")
+        if not slash:
+            raise KeyError(kind)
+        try:
+            # Whatever engines.allowed says now: the fault is already there.
+            factory = EngineRegistry(load_tool_config()).load(engine).undoers[step]
+        except (EngineLoadError, ToolConfigError) as exc:
+            raise KeyError(kind) from exc
+        return lambda action: factory(self._context)(action)
+
+
 def build_undoers(context: str | None) -> dict[str, Undoer]:
     """How ``tremor recover`` carries out each kind of undo step.
 
@@ -267,7 +258,6 @@ def build_undoers(context: str | None) -> dict[str, Undoer]:
     """
     from kubernetes import client
 
-    from tremor.engines.base import UndoAction
     from tremor.engines.chaos_mesh import chaos_object_undoer
     from tremor.engines.chaosd import HttpsChaosdClient
     from tremor.engines.cloud import build_vm_adapter
@@ -290,7 +280,7 @@ def build_undoers(context: str | None) -> dict[str, Undoer]:
             )
         return chaosd_undoer(HttpsChaosdClient(config.chaosd))(action)
 
-    return {
+    builtin: dict[str, Undoer] = {
         "delete-chaos-object": lambda a: chaos_object_undoer(client.CustomObjectsApi(api_client()))(
             a
         ),
@@ -301,6 +291,7 @@ def build_undoers(context: str | None) -> dict[str, Undoer]:
         "restore-replicas": lambda a: replicas_undoer(client.AppsV1Api(api_client()))(a),
         "undo-restart": lambda a: restart_undoer(client.AppsV1Api(api_client()))(a),
     }
+    return _Undoers(builtin, context)
 
 
 def current_context() -> str | None:
@@ -340,13 +331,6 @@ def _node_preflight(
     Control-plane faults must also be switched on in the tool config and fit its
     duration cap. Print why and return None on refusal.
     """
-    kind = "control-plane faults" if exp is not None else "node faults"
-    if args.engine != "kubernetes":
-        print(
-            f"{kind} run on the kubernetes engine only, not {args.engine!r}; nothing was run",
-            file=sys.stderr,
-        )
-        return None
     try:
         config = load_tool_config()
     except ToolConfigError as exc:
@@ -367,26 +351,6 @@ def _node_preflight(
     if context is None:  # check_context_allowed refuses None
         return None
     return config, context
-
-
-def _in_pod_preflight(exp: Experiment, engine: str) -> bool:
-    """Whether ``engine`` can run a fault inside pods exactly as written. Prints why not."""
-    from tremor.engines.chaos_mesh import ChaosMeshEngine, check_supported
-
-    if engine != ChaosMeshEngine.name:
-        print(
-            f"refused: {exp.fault.type} needs Chaos Mesh (--engine {ChaosMeshEngine.name}, or "
-            f"runner.engine in the tool config), and the {engine!r} engine does not imitate "
-            "it; nothing was run",
-            file=sys.stderr,
-        )
-        return False
-    try:
-        check_supported(exp)
-    except EngineError as exc:
-        print(f"refused: {exc}; nothing was run", file=sys.stderr)
-        return False
-    return True
 
 
 def build_prober(exp: Experiment, context: str | None) -> ProbeEvaluator:
@@ -434,10 +398,32 @@ def _load(path: str) -> Experiment | None:
         return None
 
 
+def pick_engine(
+    exp: Experiment, config: ToolConfig, flag: str | None = None, *, in_cluster: bool = False
+) -> EngineChoice | None:
+    """The engine for a run, or None if another tool injects the fault.
+
+    Raises :class:`EngineChoiceError` if the run must not start.
+    """
+    if is_external_fault(exp):
+        return None
+    return choose_engine(exp, config, flag=flag, in_cluster=in_cluster)
+
+
 def _cmd_validate(args: argparse.Namespace) -> int:
     exp = _load(args.file)
     if exp is None:
         return EXIT_USAGE
+    config = _tool_config_or_none()
+    if config is None:
+        return EXIT_USAGE
+    try:
+        pick_engine(exp, config, args.engine)
+    except EngineChoiceError as exc:
+        if exc.named:
+            print(f"{args.file}: {exc}", file=sys.stderr)
+            return EXIT_USAGE
+        print(f"{args.file}: note: {exc}", file=sys.stderr)
     print(f"{args.file}: ok ({exp.metadata.name}, fault {exp.fault.type})")
     if exp.api_version == LEGACY_API_VERSION and not _is_resource_file(args.file):
         print(resources_cli.legacy_hint(args.file), file=sys.stderr)
@@ -878,10 +864,16 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return EXIT_USAGE
+    try:
+        choice = pick_engine(exp, tool_config, args.engine)
+    except EngineChoiceError as exc:
+        print(f"refused: {exc}; nothing was run", file=sys.stderr)
+        return EXIT_USAGE
     lifecycle_before = lifecycle_of(args.file, exp, args.approvals_dir, args.report_dir)
     code, _ = execute_run(
         args,
         exp,
+        choice,
         tool_config=tool_config,
         file_hash_value=file_hash(args.file),
         approved_by=approved_by,
@@ -898,6 +890,7 @@ def _record_refusal(
     args: argparse.Namespace,
     exp: Experiment,
     refusal: Refusal,
+    choice: EngineChoice | None,
     *,
     file_hash_value: str,
     approved_by: str | None,
@@ -911,7 +904,7 @@ def _record_refusal(
     result = refused_run(
         exp,
         refusal.message,
-        engine=EXTERNAL_ENGINE if is_external_fault(exp) else args.engine,
+        engine=choice.name if choice is not None else EXTERNAL_ENGINE,
         context=args.context,
         expect=args.expect,
         started_by=_started_by(args),
@@ -920,6 +913,7 @@ def _record_refusal(
         approval_signatures=approval_signatures,
     )
     result.lifecycle_state = lifecycle
+    result.engine_chosen_by = choice.chosen_by if choice is not None else None
     json_path, md_path = write_report(result, args.report_dir)
     summary: dict[str, object] = {
         "experiment": exp.metadata.name,
@@ -945,6 +939,7 @@ def _record_refusal(
 def execute_run(
     args: argparse.Namespace,
     exp: Experiment,
+    choice: EngineChoice | None,
     *,
     tool_config: ToolConfig,
     file_hash_value: str,
@@ -956,8 +951,9 @@ def execute_run(
 ) -> tuple[int, dict[str, object] | None]:
     """Run an experiment already loaded and approved; return the exit code and summary.
 
-    An external fault is only watched: no engine and no fault ledger, but the same change
-    windows, cluster pin and kill switch as any other run.
+    ``choice`` comes from :func:`pick_engine`. An external fault has none and is only watched:
+    no engine and no fault ledger, but the same change windows, cluster pin
+    and kill switch as any other run.
 
     The summary is None when the run was refused before it started, except by a change
     window: that refusal is written to a report, and its summary has status ``refused``.
@@ -973,6 +969,7 @@ def execute_run(
             args,
             exp,
             refusal,
+            choice,
             file_hash_value=file_hash_value,
             approved_by=approved_by,
             approval_signatures=approval_signatures,
@@ -988,7 +985,7 @@ def execute_run(
     context: str | None = args.context
     node_config: ToolConfig | None = None
     control_plane = is_control_plane_fault(exp)
-    watches = is_external_fault(exp)
+    watches = choice is None
     cluster = ClusterIdentity(context, read_cluster_uid)
     if not _pin_preflight(args, tool_config, cluster):
         return EXIT_USAGE, None
@@ -997,15 +994,6 @@ def execute_run(
         if preflight is None:
             return EXIT_USAGE, None
         node_config, context = preflight
-    elif is_in_pod_fault(exp) and not _in_pod_preflight(exp, args.engine):
-        return EXIT_USAGE, None
-    if is_workload_fault(exp) and args.engine != "kubernetes":
-        print(
-            f"workload faults run on the kubernetes engine only, not {args.engine!r}; "
-            "nothing was run",
-            file=sys.stderr,
-        )
-        return EXIT_USAGE, None
     ledger: Ledger | None = None
     kill_switch: KillSwitch | None = None
     if not args.dry_run:
@@ -1021,26 +1009,24 @@ def execute_run(
         if not sys.stdin.isatty():
             print("refusing to run without a terminal; pass --yes to confirm", file=sys.stderr)
             return EXIT_USAGE, None
-        if not _confirm(exp, context, args.engine, cluster_uid):
+        if not _confirm(
+            exp, context, choice.name if choice is not None else EXTERNAL_ENGINE, cluster_uid
+        ):
             print("cancelled", file=sys.stderr)
             return EXIT_USAGE, None
     engine: Engine | None = None
     try:
-        if watches:
-            pass
-        elif node_config is not None and control_plane:
-            engine = build_control_plane_engine(context, exp, node_config)
-        elif node_config is not None:
-            engine = build_node_engine(context, exp, node_config)
-        elif is_workload_fault(exp):
-            engine = build_workload_engine(args.context)
-        else:
-            engine = build_engine(args.context, args.engine)
+        if choice is not None:
+            engine = build_engine(
+                EngineRequest(context, exp, node_config or tool_config), choice.spec
+            )
     except EngineError as exc:
         print(f"engine error: {exc}", file=sys.stderr)
         return EXIT_RUN_FAILED, None
 
     report_out: list[Path] = []
+
+    chosen_by = choice.chosen_by if choice is not None else None
 
     def lifecycle_after(result: RunResult) -> LifecycleState:
         return state_after_run(
@@ -1054,6 +1040,7 @@ def execute_run(
         # Control-plane faults: the record and its manual undo are on disk before the
         # fault starts, so a run killed outright still leaves evidence and steps.
         provisional.lifecycle_state = lifecycle_after(provisional)
+        provisional.engine_chosen_by = chosen_by
         json_path, _ = write_report(provisional, args.report_dir)
         report_out.append(json_path.parent)
 
@@ -1102,6 +1089,7 @@ def execute_run(
     if verdict_feed is not None:
         verdict_feed.finish(result.verdict.value)
     result.lifecycle_state = lifecycle_after(result)
+    result.engine_chosen_by = chosen_by
     json_path, md_path = write_report(
         result, args.report_dir, out_dir=report_out[0] if report_out else None
     )
@@ -1194,9 +1182,51 @@ def _plan_key(fault: InPodFault) -> str:
     return "containerKill" if isinstance(fault, ContainerKillFault) else "network"
 
 
+def _plan_engine(exp: Experiment, config: ToolConfig, flag: str | None) -> dict[str, object]:
+    """The engine part of a plan. Raises :class:`EngineChoiceError` for a pair that cannot run."""
+    try:
+        choice = pick_engine(exp, config, flag)
+    except EngineChoiceError as exc:
+        if exc.named:
+            raise
+        return {"engine": {"name": None, "problem": str(exc)}}
+    if choice is None:
+        return {}
+    return {
+        "engine": {
+            "name": choice.name,
+            "chosenBy": choice.chosen_by,
+            "needs": choice.spec.needs,
+            "halt": choice.support.halt,
+            "undo": choice.support.undo,
+        }
+    }
+
+
+_UNDO_TEXT = {
+    "reverts": "undoes the fault itself",
+    "heals": "Kubernetes replaces what is lost",
+    "none": "CANNOT undo the fault; a person has to",
+}
+
+
+def _engine_text(engine: dict[str, Any]) -> str:
+    if engine["name"] is None:
+        return f"none yet: {engine['problem']}"
+    halt = "stops early on an abort" if engine["halt"] else "over at once, so nothing to stop"
+    return f"{engine['name']}, chosen by {engine['chosenBy']}; {_UNDO_TEXT[engine['undo']]}; {halt}"
+
+
 def build_plan(
-    file: str, exp: Experiment, approvals_dir: str, report_dir: str = DEFAULT_REPORT_DIR
+    file: str,
+    exp: Experiment,
+    approvals_dir: str,
+    report_dir: str = DEFAULT_REPORT_DIR,
+    *,
+    config: ToolConfig,
+    engine: str | None = None,
 ) -> dict[str, object]:
+    """What a run would do. Raises :class:`EngineChoiceError` if its engine cannot do it."""
     br = exp.blast_radius
     hosts = sorted(exp.steady_state.allowed_hosts)
     plan: dict[str, object] = {
@@ -1206,6 +1236,7 @@ def build_plan(
         "fileHash": file_hash(file),
         "hypothesis": exp.hypothesis,
         "fault": exp.fault.type,
+        **_plan_engine(exp, config, engine),
         "blastRadius": br.model_dump(by_alias=True),
         "nodes": list(exp.nodes.names) if exp.nodes is not None else [],
         **(
@@ -1217,7 +1248,9 @@ def build_plan(
             {
                 _plan_key(exp.fault): {
                     "summary": exp.fault.summary(),
-                    **exp.fault.model_dump(by_alias=True, exclude={"type"}, exclude_none=True),
+                    **exp.fault.model_dump(
+                        by_alias=True, exclude={"type", "engine"}, exclude_none=True
+                    ),
                 }
             }
             if isinstance(exp.fault, InPodFault)
@@ -1271,7 +1304,21 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     exp = _load(args.file)
     if exp is None:
         return EXIT_USAGE
-    plan = build_plan(args.file, exp, args.approvals_dir, args.report_dir)
+    config = _tool_config_or_none()
+    if config is None:
+        return EXIT_USAGE
+    try:
+        plan = build_plan(
+            args.file,
+            exp,
+            args.approvals_dir,
+            args.report_dir,
+            config=config,
+            engine=args.engine,
+        )
+    except EngineChoiceError as exc:
+        print(f"{args.file}: {exc}", file=sys.stderr)
+        return EXIT_USAGE
     if args.json:
         print(json.dumps(plan))
         return EXIT_OK
@@ -1281,8 +1328,10 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         for p in exp.steady_state.probes
         if isinstance(p, KubernetesProbe)
     )
+    engine = plan.get("engine")
+    injects = f"  engine:      {_engine_text(engine)}\n" if isinstance(engine, dict) else ""
     print(
-        f"{exp.metadata.name}: {_target_text(exp)} for {exp.duration_seconds}s\n"
+        f"{exp.metadata.name}: {_target_text(exp)} for {exp.duration_seconds}s\n{injects}"
         f"  probe hosts: {', '.join(sorted(exp.steady_state.allowed_hosts)) or 'none'}\n{reads}"
         f"  file hash:   {plan['fileHash']}\n  status:      {state}\n"
         f"  lifecycle:   {plan['lifecycleState']}"
@@ -1295,6 +1344,53 @@ def _cmd_plan(args: argparse.Namespace) -> int:
             f"  next runs:   {times or 'none, the schedule has ended'}"
         )
     return EXIT_OK
+
+
+def _describe_engine(registry: EngineRegistry, name: str) -> dict[str, Any]:
+    entry: dict[str, Any] = {"name": name, "source": registry.source(name)}
+    try:
+        spec = registry.load(name)
+    except EngineLoadError as exc:
+        return {**entry, "problem": str(exc)}
+    return {
+        **entry,
+        "needs": spec.needs,
+        "faults": {
+            fault_type: {
+                "halt": support.halt,
+                "undo": support.undo,
+                "fields": sorted(support.fields),
+            }
+            for fault_type, support in sorted(spec.faults.items())
+        },
+    }
+
+
+def _cmd_engines(args: argparse.Namespace) -> int:
+    config = _tool_config_or_none()
+    if config is None:
+        return EXIT_USAGE
+    registry = EngineRegistry(config)
+    allowed = config.engines.allowed
+    engines = [
+        {**_describe_engine(registry, name), "allowed": allowed is None or name in allowed}
+        for name in registry.names()
+    ]
+    broken = [e for e in engines if "problem" in e]
+    if args.json:
+        print(json.dumps({"engines": engines, "ignored": registry.ignored()}))
+        return EXIT_RUN_FAILED if broken else EXIT_OK
+    for engine in engines:
+        if "problem" in engine:
+            continue
+        note = "" if engine["allowed"] else ", not in engines.allowed"
+        print(f"{engine['name']} ({engine['source']}{note}): needs {engine['needs']}")
+        for fault_type, support in engine["faults"].items():
+            stops = "stops early" if support["halt"] else "over at once"
+            print(f"  {fault_type:<20} {support['undo']:<8} {stops}")
+    for line in [*registry.ignored(), *(e["problem"] for e in broken)]:
+        print(line, file=sys.stderr)
+    return EXIT_RUN_FAILED if broken else EXIT_OK
 
 
 def _cmd_schema(_: argparse.Namespace) -> int:
@@ -1980,6 +2076,15 @@ def _cmd_config_check(args: argparse.Namespace) -> int:
     return EXIT_OK if report.passes(strict=args.strict) else EXIT_RUN_FAILED
 
 
+def _add_engine_flag(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--engine",
+        metavar="NAME",
+        help="what injects the fault; tremor engines lists them. Default: fault.engine in the "
+        "experiment, else the tool config's engines section, else kubernetes",
+    )
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="tremor", description=__doc__)
     parser.add_argument("--version", action="version", version=f"tremor {__version__}")
@@ -1987,6 +2092,7 @@ def _parser() -> argparse.ArgumentParser:
 
     validate = sub.add_parser("validate", help="check an experiment file")
     validate.add_argument("file")
+    _add_engine_flag(validate)
     validate.set_defaults(func=_cmd_validate)
 
     plan = sub.add_parser("plan", help="describe what a run would do, without a cluster")
@@ -1998,7 +2104,12 @@ def _parser() -> argparse.ArgumentParser:
         default=DEFAULT_REPORT_DIR,
         help="where past run records are read to find the lifecycle state (default: %(default)s)",
     )
+    _add_engine_flag(plan)
     plan.set_defaults(func=_cmd_plan)
+
+    engines = sub.add_parser("engines", help="list the engines and what each one can do")
+    engines.add_argument("--json", action="store_true", help="print them as JSON")
+    engines.set_defaults(func=_cmd_engines)
 
     config = sub.add_parser("config", help="work with Tremor's tool config")
     config_sub = config.add_subparsers(dest="config_command", required=True)
@@ -2319,13 +2430,7 @@ def _parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="run an experiment and write a report")
     run.add_argument("file")
     run.add_argument("--context", help="kubeconfig context (default: current context)")
-    run.add_argument(
-        "--engine",
-        choices=ENGINES,
-        default="kubernetes",
-        help="what injects the fault (default: %(default)s). chaos-mesh needs Chaos Mesh "
-        "already installed in the cluster",
-    )
+    _add_engine_flag(run)
     run.add_argument("--report-dir", default=DEFAULT_REPORT_DIR, help="default: %(default)s")
     run.add_argument("--dry-run", action="store_true", help="select targets, change nothing")
     run.add_argument("--yes", action="store_true", help="skip the confirmation prompt")

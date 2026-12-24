@@ -115,6 +115,8 @@ def _write(path: Path, **changes: Any) -> Path:
 @pytest.fixture(autouse=True)
 def _clean() -> Iterator[None]:
     lh.assert_clean(CONTEXT)
+    # An earlier test may have left a pod that is still being replaced.
+    kubectl("rollout", "status", "deploy/demo", "--timeout=50s")
     lh.wait(lambda: seconds(DEMO) < 0.2, 60, "the demo app to be quick")
     yield
     assert chaos_objects("NetworkChaos") == []

@@ -104,6 +104,19 @@
       "additionalProperties": false,
       "description": "Kill one container in each target pod. The pod stays, and the kubelet restarts it.",
       "properties": {
+        "engine": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Engine"
+        },
         "type": {
           "const": "container-kill",
           "title": "Type",
@@ -126,6 +139,19 @@
       "additionalProperties": false,
       "description": "Stop one control-plane component on a kind cluster, then start it again.\n\nOnly the scheduler and controller manager can be stopped. The API server and etcd\nare refused because the runner needs them to watch the run and confirm restore.",
       "properties": {
+        "engine": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Engine"
+        },
         "type": {
           "const": "control-plane-stop",
           "title": "Type",
@@ -404,6 +430,19 @@
       "additionalProperties": false,
       "description": "CPU or memory stress on the node's host, through chaosd's HTTPS API.",
       "properties": {
+        "engine": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Engine"
+        },
         "type": {
           "const": "host-stress",
           "title": "Type",
@@ -763,6 +802,19 @@
       "additionalProperties": false,
       "description": "Cap throughput.",
       "properties": {
+        "engine": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Engine"
+        },
         "peer": {
           "anyOf": [
             {
@@ -795,6 +847,19 @@
       "additionalProperties": false,
       "description": "Delay packets.",
       "properties": {
+        "engine": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Engine"
+        },
         "peer": {
           "anyOf": [
             {
@@ -839,6 +904,19 @@
       "additionalProperties": false,
       "description": "Drop a share of packets at random.",
       "properties": {
+        "engine": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Engine"
+        },
         "peer": {
           "anyOf": [
             {
@@ -873,6 +951,19 @@
       "additionalProperties": false,
       "description": "Drop every packet, in both directions.",
       "properties": {
+        "engine": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Engine"
+        },
         "peer": {
           "anyOf": [
             {
@@ -965,6 +1056,19 @@
       "additionalProperties": false,
       "description": "Mark nodes unschedulable. Running pods stay where they are.",
       "properties": {
+        "engine": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Engine"
+        },
         "type": {
           "const": "node-cordon",
           "title": "Type",
@@ -981,6 +1085,19 @@
       "additionalProperties": false,
       "description": "Cordon nodes, then evict their pods through the Eviction API.\n\nEvictions respect PodDisruptionBudgets. DaemonSet pods, mirror pods and pods in\nprotected namespaces are left alone. A pod with no controller, or with emptyDir\ndata unless ``deleteEmptyDirData`` is set, stops the drain before anything changes.",
       "properties": {
+        "engine": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Engine"
+        },
         "type": {
           "const": "node-drain",
           "title": "Type",
@@ -1030,6 +1147,19 @@
       "additionalProperties": false,
       "description": "Stop the cloud VMs behind nodes through a provider adapter, and start them again.",
       "properties": {
+        "engine": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Engine"
+        },
         "type": {
           "const": "node-stop",
           "title": "Type",
@@ -1196,6 +1326,19 @@
       "additionalProperties": false,
       "description": "Delete pods and let their controller replace them.",
       "properties": {
+        "engine": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Engine"
+        },
         "type": {
           "const": "pod-delete",
           "title": "Type",
@@ -1226,6 +1369,19 @@
       "additionalProperties": false,
       "description": "CPU or memory stress inside one container of each target pod.\n\nThe stress runs in the container's own cgroup, so it counts against the container's\nlimits and competes with the application for them.",
       "properties": {
+        "engine": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Engine"
+        },
         "type": {
           "const": "pod-stress",
           "title": "Type",
@@ -1551,6 +1707,19 @@
       "additionalProperties": false,
       "description": "Replace every pod of a workload at the pace its update strategy sets.\n\nThe same change as ``kubectl rollout restart``. ``blastRadius.maxPods`` must cover\nevery replica.",
       "properties": {
+        "engine": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Engine"
+        },
         "type": {
           "const": "rollout-restart",
           "title": "Type",
@@ -1583,6 +1752,19 @@
       "additionalProperties": false,
       "description": "Stop or freeze the container runtime on the node's host, through chaosd.\n\nContainers that are already running keep running. The kubelet cannot start,\nstop or check any, so the node goes NotReady. The node brings the runtime back\nby itself even if Tremor cannot reach it.",
       "properties": {
+        "engine": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Engine"
+        },
         "type": {
           "const": "runtime-outage",
           "title": "Type",
@@ -1617,6 +1799,19 @@
       "additionalProperties": false,
       "description": "Lower a workload's replica count, and put it back afterwards.\n\n``blastRadius.maxPods`` caps how many pods it may lose.",
       "properties": {
+        "engine": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Engine"
+        },
         "type": {
           "const": "scale-down",
           "title": "Type",
@@ -1920,6 +2115,19 @@
     "engine": {
       "title": "Engine",
       "type": "string",
+      "x-tremor-sensitivity": "public"
+    },
+    "engineChosenBy": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Enginechosenby",
       "x-tremor-sensitivity": "public"
     },
     "context": {

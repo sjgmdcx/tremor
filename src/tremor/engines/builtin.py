@@ -1,0 +1,134 @@
+"""The engines that ship with Tremor, and what each can do.
+
+``kubernetes`` is Tremor's own: the Kubernetes API, with EC2, chaosd or docker for the
+faults that need them. ``chaos-mesh`` drives an installed Chaos Mesh.
+
+Each fault lists its fields by hand. A field added to the schema is then refused until
+somebody has made an engine honour it, and says so here.
+"""
+
+from __future__ import annotations
+
+from tremor.engines.base import CHAOS_MESH_ENGINE, NATIVE_ENGINE, Engine
+from tremor.engines.registry import EngineRequest, EngineSpec, FaultSupport, UndoMethod
+from tremor.schema import (
+    CONTROL_PLANE_FAULT_TYPES,
+    NODE_FAULT_TYPES,
+    WORKLOAD_FAULT_TYPES,
+    Experiment,
+    NodeStopFault,
+)
+
+_WATCHED = ("blastRadius.labelSelector", "blastRadius.workloadRef")
+_LIMITED = (*_WATCHED, "blastRadius.maxPods", "blastRadius.excludeLabels")
+_PICKED = (*_LIMITED, "blastRadius.percent")
+_BUDGETS = "blastRadius.podDisruptionBudgets"
+_PEER = (
+    "fault.peer.labelSelector",
+    "fault.peer.maxPods",
+    "fault.peer.cidrs",
+    "fault.peer.apiServer",
+)
+
+
+def _support(*fields: str, halt: bool = True, undo: UndoMethod = "reverts") -> FaultSupport:
+    return FaultSupport(frozenset(fields), halt=halt, undo=undo)
+
+
+def _native(request: EngineRequest) -> Engine:
+    fault_type = request.experiment.fault.type
+    if fault_type in CONTROL_PLANE_FAULT_TYPES:
+        from tremor.engines.control_plane import ControlPlaneEngine
+
+        return ControlPlaneEngine.from_kubeconfig(request.context, tool_config=request.config)
+    if fault_type in NODE_FAULT_TYPES:
+        return _nodes(request)
+    if fault_type in WORKLOAD_FAULT_TYPES:
+        from tremor.engines.workloads import WorkloadEngine
+
+        return WorkloadEngine.from_kubeconfig(context=request.context)
+    from tremor.engines.kubernetes import KubernetesEngine
+
+    return KubernetesEngine.from_kubeconfig(context=request.context)
+
+
+def _nodes(request: EngineRequest) -> Engine:
+    """Node faults, with only the adapters this one needs."""
+    from tremor.engines.chaosd import HttpsChaosdClient
+    from tremor.engines.cloud import build_vm_adapter
+    from tremor.engines.nodes import NodeEngine
+
+    fault, config = request.experiment.fault, request.config
+    vm = build_vm_adapter(fault.provider) if isinstance(fault, NodeStopFault) else None
+    chaosd = HttpsChaosdClient(config.chaosd) if config.chaosd is not None else None
+    return NodeEngine.from_kubeconfig(
+        request.context, tool_config=config, vm_adapter=vm, chaosd=chaosd
+    )
+
+
+def _chaos_mesh(request: EngineRequest) -> Engine:
+    from tremor.engines.chaos_mesh import ChaosMeshEngine
+
+    return ChaosMeshEngine.from_kubeconfig(context=request.context)
+
+
+def _chaos_mesh_check(experiment: Experiment) -> None:
+    from tremor.engines.chaos_mesh import check_supported
+
+    check_supported(experiment)
+
+
+KUBERNETES = EngineSpec(
+    name=NATIVE_ENGINE,
+    needs="nothing in the cluster; AWS credentials, chaosd or docker for some node and "
+    "control-plane faults",
+    faults={
+        "pod-delete": _support(
+            *_PICKED, _BUDGETS, "fault.gracePeriodSeconds", halt=False, undo="heals"
+        ),
+        "scale-down": _support(*_LIMITED, _BUDGETS, "fault.workload", "fault.replicas"),
+        "rollout-restart": _support(*_LIMITED, _BUDGETS, "fault.workload"),
+        "node-cordon": _support(*_WATCHED),
+        "node-drain": _support(
+            *_WATCHED,
+            "fault.gracePeriodSeconds",
+            "fault.evictionTimeoutSeconds",
+            "fault.maxEvictions",
+            "fault.deleteEmptyDirData",
+        ),
+        "node-stop": _support(*_WATCHED, "fault.provider"),
+        "host-stress": _support(
+            *_WATCHED, "fault.stressor", "fault.workers", "fault.load", "fault.size"
+        ),
+        "runtime-outage": _support(*_WATCHED, "fault.runtime", "fault.mode"),
+        "control-plane-stop": _support(*_WATCHED, "fault.component", "fault.node"),
+    },
+    build=_native,
+)
+
+CHAOS_MESH = EngineSpec(
+    name=CHAOS_MESH_ENGINE,
+    needs="Chaos Mesh installed in the cluster",
+    faults={
+        "pod-delete": _support(
+            *_PICKED, _BUDGETS, "fault.gracePeriodSeconds", halt=False, undo="heals"
+        ),
+        "container-kill": _support(*_PICKED, _BUDGETS, "fault.container", halt=False, undo="heals"),
+        "pod-stress": _support(
+            *_PICKED,
+            "fault.stressor",
+            "fault.workers",
+            "fault.load",
+            "fault.size",
+            "fault.container",
+        ),
+        "network-latency": _support(*_PICKED, *_PEER, "fault.latency", "fault.jitter"),
+        "network-loss": _support(*_PICKED, _BUDGETS, *_PEER, "fault.percent"),
+        "network-partition": _support(*_PICKED, _BUDGETS, *_PEER),
+        "network-bandwidth": _support(*_PICKED, *_PEER, "fault.rate"),
+    },
+    build=_chaos_mesh,
+    check=_chaos_mesh_check,
+)
+
+SPECS = {spec.name: spec for spec in (KUBERNETES, CHAOS_MESH)}

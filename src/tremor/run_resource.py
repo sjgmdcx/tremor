@@ -30,6 +30,7 @@ from typing import Any
 
 from tremor.changewindow import refuse_now
 from tremor.controller import JOB_DEADLINE_MARGIN_SECONDS, ClusterApi
+from tremor.engines.registry import EngineChoiceError
 from tremor.handoff import (
     VOLUME_DIR,
     HandoffError,
@@ -276,12 +277,17 @@ def run(args: argparse.Namespace) -> int:
     )
     run_args.file = args.experiment
     run_args.context = IN_CLUSTER
-    run_args.engine = config.runner.engine
     run_args.ledger_namespace = args.namespace
     run_args.started_by = f"tremor-runner (approval {args.approval})"
     problem = cli.sink_problem(run_args, config)
     if problem is not None:
         _write_termination(termination, {"refused": f"{problem}; nothing was run"})
+        return EXIT_REFUSED
+
+    try:
+        choice = cli.pick_engine(exp, config, in_cluster=True)
+    except EngineChoiceError as exc:
+        _write_termination(termination, {"refused": f"{exc}; nothing was run"})
         return EXIT_REFUSED
 
     stores = build_stores(config, volume_dir=VOLUME_DIR)
@@ -320,6 +326,7 @@ def run(args: argparse.Namespace) -> int:
         code, summary = cli.execute_run(
             run_args,
             exp,
+            choice,
             tool_config=config,
             file_hash_value=approval.spec.spec_hash,
             approved_by=names(proofs),

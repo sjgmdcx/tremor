@@ -19,7 +19,7 @@ That writes `loses-a-pod.yaml`, `loses-half-its-pods.yaml` and `restarts.yaml` t
 | `worker` | A Deployment that takes work from a queue | `loses-a-pod`, `loses-half-its-pods`, `restarts` | `loses-a-pod`, `loses-half-its-pods`, `has-a-pod-cut-off`, `has-a-busy-cpu` |
 | `stateful` | A StatefulSet | `loses-a-pod`, `restarts` | `loses-a-pod`, `has-a-pod-cut-off`, `has-a-busy-cpu` |
 
-The engine is `runner.engine` in the [tool config](../README.md#tool-config) unless you pass `--engine`. The runner uses one engine, and a rollout restart does not run on Chaos Mesh, so the sets differ. To use both sets, write the second to another `--dir` and run it with `tremor run --engine`.
+The engine is the in-cluster runner's default, `engines.default` in the [tool config](../README.md#tool-config), unless you pass `--engine`. A rollout restart does not run on Chaos Mesh and stress does not run on Tremor's own engine, so the sets differ. To use both sets, write the second to another `--dir` and set `engines.default: chaos-mesh`: faults Chaos Mesh does not have go to Tremor's own engine.
 
 DaemonSets have no starters, because `workloadRef` does not cover them.
 

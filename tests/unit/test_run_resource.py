@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from tremor import cli, run_resource
+from tremor.engines.registry import EngineRequest, EngineSpec
 from tremor.killswitch import HaltFlag
 from tremor.kube import IN_CLUSTER
 from tremor.lease import lease_name, try_acquire
@@ -52,9 +53,9 @@ def cluster(manifest: dict[str, Any]) -> FakeCluster:
 def engine(cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
     seen: dict[str, Any] = {"engine": FakeEngine(), "contexts": []}
 
-    def build_engine(context: str | None, name: str = "kubernetes") -> object:
-        seen["contexts"].append(context)
-        seen["engine_name"] = name
+    def build_engine(request: EngineRequest, spec: EngineSpec) -> object:
+        seen["contexts"].append(request.context)
+        seen["engine_name"] = spec.name
         return seen["engine"]
 
     clock = FakeClock()

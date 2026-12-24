@@ -62,9 +62,9 @@ faults:
     namespaces: []
   rolloutRestart:
     namespaces: []
-  network:                        # needs Chaos Mesh, and runner.engine: chaos-mesh
+  network:                        # needs Chaos Mesh, and engines.default: chaos-mesh
     namespaces: []
-  podStress:                      # needs Chaos Mesh, and runner.engine: chaos-mesh
+  podStress:                      # needs Chaos Mesh, and engines.default: chaos-mesh
     namespaces: []
   nodeCordon:
     enabled: false
