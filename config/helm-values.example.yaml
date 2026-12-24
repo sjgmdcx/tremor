@@ -71,6 +71,8 @@ faults:
   istio:                          # HTTP delay and abort, needs Istio
     namespaces: []
     patchExisting: false          # true lets fault.patchExisting change existing routing
+  toxiproxy:                      # TCP faults, needs Toxiproxy 2.13 or later
+    namespaces: []
   nodeCordon:
     enabled: false
   nodeDrain:
