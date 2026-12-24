@@ -212,7 +212,7 @@ def teams_routing() -> Iterator[dict[str, Any]]:
     }
     kubectl("apply", "-f", "-", stdin=yaml.safe_dump(body))
     try:
-        lh.wait(lambda: get("api/x")[0] == 200, 30, "the team's routing to apply")
+        lh.wait(lambda: get("api")[0] == 200, 30, "the team's routing to apply")
         yield routing()[0]
     finally:
         kubectl("delete", VS, "checkout")
@@ -232,7 +232,7 @@ def test_a_fault_in_existing_routing_leaves_it_as_it_was(
     teams_routing: dict[str, Any], tmp_path: Path
 ) -> None:
     def measure() -> Any:
-        return _slow_requests(), get("api/x")
+        return _slow_requests(), get("api")
 
     experiment = _variant(tmp_path, "delay.tremor.yaml", fault={"patchExisting": True})
     code, report, (taken, api) = _run(experiment, tmp_path / "reports", measure=measure)
@@ -308,8 +308,9 @@ def ambient() -> Iterator[None]:
 
 
 def _ambient_call() -> tuple[int, float]:
-    curl = ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code} %{time_total}"]
-    out = kubectl("exec", "deploy/storefront", "--", *curl, "http://checkout/", namespace=AMBIENT)
+    """Status, or 0 for no answer, and seconds taken, as the storefront sees checkout."""
+    call = "curl -s -o /dev/null -w '%{http_code} %{time_total}' http://checkout/ || true"
+    out = kubectl("exec", "deploy/storefront", "--", "sh", "-c", call, namespace=AMBIENT)
     status, taken = out.split()
     return int(status), float(taken)
 
