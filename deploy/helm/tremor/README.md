@@ -1,3 +1,5 @@
+<h1><img src="../../../docs/brand/tremor-banner.svg" alt="Tremor: Chaos-as-Code for Kubernetes" width="100%"></h1>
+
 # Tremor Helm chart
 
 Installs Tremor's in-cluster runner into one namespace, with:
