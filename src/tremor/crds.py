@@ -22,6 +22,7 @@ from tremor.resources import (
     APPROVAL_PLURAL,
     EXPERIMENT_KIND,
     EXPERIMENT_PLURAL,
+    MAX_ON_DEMAND_RUNS,
     MAX_SIGNATURE_LENGTH,
     MAX_SIGNATURES,
     VERSION,
@@ -46,7 +47,7 @@ _UNCHANGED = " && ".join(
     [f"self.{f} == oldSelf.{f}" for f in ("experiment", "specHash", "approvedBy")]
     + [
         f"has(self.{f}) == has(oldSelf.{f}) && (!has(self.{f}) || self.{f} == oldSelf.{f})"
-        for f in ("approvedAt", "note")
+        for f in ("approvedAt", "note", "onDemand")
     ]
 )
 _SIGNATURES_KEPT = (
@@ -180,6 +181,20 @@ def approval_crd(group: str | None = None) -> dict[str, Any]:
             "approvedBy": {"type": "string", "minLength": 1, "maxLength": 253},
             "approvedAt": {"type": "string", "format": "date-time"},
             "note": {"type": "string", "maxLength": 2000},
+            "onDemand": {
+                "type": "object",
+                "description": "Let other tools ask for runs with an ExperimentRunRequest. The "
+                "approval starts nothing itself.",
+                "required": ["maxRuns", "until"],
+                "properties": {
+                    "maxRuns": {"type": "integer", "minimum": 1, "maximum": MAX_ON_DEMAND_RUNS},
+                    "until": {
+                        "type": "string",
+                        "format": "date-time",
+                        "description": "No run starts at or after this time.",
+                    },
+                },
+            },
             "signatures": {
                 "type": "array",
                 "description": "Proof of who approved. The runner refuses an approval without "

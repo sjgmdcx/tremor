@@ -12,8 +12,8 @@ itself, just before injecting. The runner makes it too, only to say sooner what 
 
 The signed text is JSON with sorted keys, no spaces and UTF-8 characters as they are:
 ``type``, ``approval`` (its name), ``experiment``, ``specHash``, ``approvedBy``,
-``approvedAt``, ``note`` (left out when there is none), ``approver``, ``method`` and
-``signedAt``. Times are UTC to the second, ending in ``Z``. The approval's name is in it,
+``approvedAt``, ``note`` and ``onDemand`` (each left out when there is none), ``approver``,
+``method`` and ``signedAt``. Times are UTC to the second, ending in ``Z``. The approval's name is in it,
 so a signature cannot be copied to another approval to run the experiment again.
 """
 
@@ -82,6 +82,9 @@ def message(
         "approvedBy": spec.approved_by,
         "approvedAt": None if spec.approved_at is None else timestamp(spec.approved_at),
         "note": spec.note or None,
+        "onDemand": None
+        if spec.on_demand is None
+        else {"maxRuns": spec.on_demand.max_runs, "until": timestamp(spec.on_demand.until)},
         "approver": approver,
         "method": method,
         "signedAt": timestamp(signed_at),
@@ -184,8 +187,15 @@ def authenticate(
     """Who approved, in the order they signed.
 
     Every signature must be good: one that is not refuses the approval, whatever the
-    others say. ``standing`` is an approval of a schedule, which does not grow too old.
+    others say. ``standing`` is an approval of a schedule, which does not grow too old. One
+    for on-demand runs lasts until the date signed in it instead.
     """
+    limits = approval.spec.on_demand
+    if limits is not None and standing:
+        raise ApprovalRefusedError(
+            f"{approval.spec.experiment!r} has a schedule, so it cannot be approved for "
+            "on-demand runs as well; make a second experiment without the schedule"
+        )
     if not approval.spec.signatures:
         raise ApprovalRefusedError(
             f"approval {approval.metadata.name!r} is not signed, so {approval.spec.approved_by!r} "
@@ -198,11 +208,16 @@ def authenticate(
                 f"{proof.approver}'s signature is dated in the future ({proof.signed_at})"
             )
         age = now - proof.signed_at
-        if not standing and age > timedelta(hours=settings.valid_hours):
+        if not standing and limits is None and age > timedelta(hours=settings.valid_hours):
             raise ApprovalRefusedError(
                 f"{proof.approver} signed on {timestamp(proof.signed_at)}, longer ago than "
                 f"approvals.validHours ({settings.valid_hours}) allows; approve it again"
             )
+    if limits is not None and now >= limits.until:
+        raise ApprovalRefusedError(
+            f"approval {approval.metadata.name!r} for on-demand runs ended on "
+            f"{timestamp(limits.until)}"
+        )
     people = {p.approver for p in proofs}
     named = settings.find(approval.spec.approved_by)
     if named is None or named.name not in people:

@@ -1448,6 +1448,9 @@ def _cmd_approve(args: argparse.Namespace) -> int:
         return EXIT_USAGE
     if args.as_resource:
         return resources_cli.approve_as_resource(args, tool_config.approvals)
+    if args.on_demand_runs is not None or args.until:
+        print("--on-demand-runs and --until need --as-resource", file=sys.stderr)
+        return EXIT_USAGE
     if args.sign_with or args.countersign:
         print("--sign-with and --countersign need --as-resource", file=sys.stderr)
         return EXIT_USAGE
@@ -2185,6 +2188,18 @@ def _parser() -> argparse.ArgumentParser:
         "--countersign",
         metavar="APPROVAL",
         help="add your signature to this ExperimentApproval file, for the four-eyes rule",
+    )
+    approve.add_argument(
+        "--on-demand-runs",
+        type=int,
+        metavar="N",
+        help="approve up to N runs that other tools ask for, instead of one that starts now; "
+        "needs --until",
+    )
+    approve.add_argument(
+        "--until",
+        metavar="DATE",
+        help="last day an on-demand run may start, in UTC, or an exact time with its offset",
     )
     approve.set_defaults(func=_cmd_approve)
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -10,14 +9,14 @@ from typing import Any
 import pytest
 import yaml
 
-from tremor import cli
+from tremor import cli, resources_cli, sshsig
 from tremor.crds import approval_crd
 from tremor.resources import ExperimentApproval, ResourceError, approval_manifest, to_manifest
 from tremor.signed_approval import ApprovalRefusedError, Proof, authenticate, message
 from tremor.toolconfig import ApprovalSettings
 
 from .freezes import use_config
-from .signers import APPROVALS, sign, signed_approval
+from .signers import APPROVALS, BOB, sign, signed_approval
 
 NOW = datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc)
 LIMITS = {"maxRuns": 5, "until": "2027-01-31T17:00:00Z"}
@@ -185,9 +184,7 @@ def test_limits_are_for_resources_only(file: Path, capsys: pytest.CaptureFixture
 def test_a_countersigner_cannot_change_the_limits(
     file: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    code = _approve(
-        file, "--countersign", "x.yaml", "--sign-with", "key", "--on-demand-runs", "9"
-    )
+    code = _approve(file, "--countersign", "x.yaml", "--sign-with", "key", "--on-demand-runs", "9")
     assert code == 2
     assert "--countersign" in capsys.readouterr().err
 
@@ -199,10 +196,8 @@ def test_a_countersigner_hears_what_they_commit_to(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    key = tmp_path / "id_bob"
-    subprocess.run(  # noqa: S603
-        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)],  # noqa: S607
-        check=True,
+    monkeypatch.setattr(
+        resources_cli, "sign_with_ssh_keygen", lambda key, text, ns: sshsig.sign(BOB, text, ns)
     )
     use_config(tmp_path, monkeypatch, yaml.safe_dump({"approvals": APPROVALS}))
     until = _in(30).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -214,8 +209,6 @@ def test_a_countersigner_hears_what_they_commit_to(
     )
     target = tmp_path / "approval.yaml"
     target.write_text(yaml.safe_dump(sign(doc, "alice")), encoding="utf-8")
-    cli.main(
-        ["approve", str(file), "--by", "bob", "--as-resource"]
-        + ["--countersign", str(target), "--sign-with", str(key)]
-    )
+    command = ["approve", str(file), "--by", "bob", "--as-resource"]
+    assert cli.main([*command, "--countersign", str(target), "--sign-with", "bob"]) == 0
     assert "up to 7 runs" in capsys.readouterr().err
