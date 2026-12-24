@@ -131,6 +131,25 @@ def test_a_schedule_in_words() -> None:
     assert schedule(_experiment()) is None
     block = {"cron": "0 10 * * tue", "timeZone": "Europe/Dublin", "until": "2027-03-31"}
     assert schedule(_experiment(schedule=block)) == "0 10 * * tue, Europe/Dublin, until 2027-03-31"
+    block = {
+        "cron": None,
+        "random": {"days": ["mon"], "start": "10:00", "end": "16:00", "oneDayIn": 1},
+        "timeZone": "UTC",
+    }
+    radius = {"namespace": "shop", "labelSelector": "app=web", "optInLabel": "chaos"}
+    assert (
+        schedule(_experiment(schedule=block, blastRadius=radius))
+        == "once a day at a random time from 10:00 to 16:00 on mon, UTC"
+    )
+
+
+def test_pods_that_have_to_opt_in_are_named() -> None:
+    radius = {"namespace": "shop", "labelSelector": "app=web", "optInLabel": "chaos=allowed"}
+    found = _experiment(blastRadius=radius)
+    assert selector(found) == "app=web, if labelled chaos=allowed"
+    assert plan(found)["head"] == (
+        "Deletes up to 1 pod matching app=web and labelled chaos=allowed in namespace shop."
+    )
 
 
 def test_where_the_result_was_sent_and_whether_it_got_there() -> None:

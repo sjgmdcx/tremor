@@ -356,3 +356,50 @@ def test_the_end_of_a_schedule_is_not_a_run(manifest: dict[str, Any]) -> None:
     )
     assert _tick(late, TUESDAY + WEEK).finished == []
     assert _apr(late, "late")["phase"] == "Completed"
+
+
+# --- random times ---------------------------------------------------------------------
+
+
+@pytest.fixture
+def random_manifest(valid_yaml: str) -> dict[str, Any]:
+    data = yaml.safe_load(valid_yaml)
+    data["blastRadius"]["optInLabel"] = "example.com/chaos=allowed"
+    data["schedule"] = {"random": {"start": "10:00", "end": "16:00"}}
+    return to_manifest(data, namespace=NS)
+
+
+def _next(cluster: FakeCluster, name: str = "standing") -> datetime:
+    at: str = _apr(cluster, name)["schedule"]["nextRunAt"]
+    return datetime.fromisoformat(at.replace("Z", "+00:00"))
+
+
+def test_a_random_schedule_runs_once_in_each_days_window(random_manifest: dict[str, Any]) -> None:
+    c = FakeCluster()
+    c.add_experiment(random_manifest)
+    _approve(c, random_manifest)
+    _tick(c, TUESDAY - timedelta(hours=10))
+    for day in range(3):
+        due = _next(c)
+        assert due.date() == (TUESDAY + timedelta(days=day)).date()
+        assert 10 <= due.hour < 16
+        _tick(c, due - timedelta(seconds=1))
+        assert len(c.jobs) == day
+        assert _tick(c, due).jobs_created
+        _finish(c, _apr(c)["job"])
+        _tick(c, due + timedelta(minutes=4))
+        assert _apr(c)["phase"] == "Scheduled"
+
+
+def test_approving_again_does_not_move_the_time_or_add_a_run(
+    random_manifest: dict[str, Any],
+) -> None:
+    c = FakeCluster()
+    c.add_experiment(random_manifest)
+    _approve(c, random_manifest)
+    _tick(c, TUESDAY - timedelta(hours=10))
+    due = _next(c)
+    del c.approvals["standing"]
+    _approve(c, random_manifest, "again")
+    _tick(c, TUESDAY - timedelta(hours=9))
+    assert _next(c, "again") == due
