@@ -73,6 +73,7 @@ markers = [
     "chaos_mesh: needs kind with Chaos Mesh installed (set TREMOR_CHAOS_MESH=1 to enable)",
     "envoy_gateway: needs kind with Envoy Gateway installed (set TREMOR_ENVOY_GATEWAY=1 to enable)",
     "istio: needs kind with Istio installed by make istio-up (set TREMOR_ISTIO=1 to enable)",
+    "litmus: needs kind with LitmusChaos installed by make litmus-up (set TREMOR_LITMUS=1 to enable)",
     "toxiproxy: needs kind with Toxiproxy and the runner image (set TREMOR_TOXIPROXY=1 to enable)",
     "kind_nodes: needs the two-worker kind cluster (set TREMOR_KIND_NODES=1 to enable)",
     "kind_runtime: stops containerd on a kind worker (set TREMOR_KIND_RUNTIME=1 to enable)",

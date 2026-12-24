@@ -2,7 +2,7 @@
 
 An engine turns an engine-neutral :class:`~tremor.schema.Experiment` into a
 real fault and knows how to stop it. The runner only talks to this protocol,
-so the native Kubernetes, Chaos Mesh and chaosd engines are interchangeable.
+so the native Kubernetes, Chaos Mesh, LitmusChaos and chaosd engines are interchangeable.
 """
 
 from __future__ import annotations
@@ -22,11 +22,13 @@ NATIVE_ENGINE = "kubernetes"
 CHAOS_MESH_ENGINE = "chaos-mesh"
 ENVOY_GATEWAY_ENGINE = "envoy-gateway"
 ISTIO_ENGINE = "istio"
+LITMUS_ENGINE = "litmus"
 TOXIPROXY_ENGINE = "toxiproxy"
 #: Names no other engine can take. See :mod:`tremor.engines.builtin`.
 BUILTIN_ENGINES = (
     NATIVE_ENGINE,
     CHAOS_MESH_ENGINE,
+    LITMUS_ENGINE,
     ENVOY_GATEWAY_ENGINE,
     ISTIO_ENGINE,
     TOXIPROXY_ENGINE,

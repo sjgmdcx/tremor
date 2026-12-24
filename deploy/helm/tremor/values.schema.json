@@ -438,6 +438,26 @@
             }
           }
         },
+        "litmus": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "apiServer": {
+              "type": "boolean"
+            },
+            "createServiceAccount": {
+              "type": "boolean"
+            },
+            "namespaces": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"
+              }
+            }
+          }
+        },
         "toxiproxy": {
           "type": "object",
           "additionalProperties": false,

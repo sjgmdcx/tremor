@@ -22,16 +22,8 @@ from tremor import cli
 from tremor.resources import to_flat
 
 from . import ledger_helpers as lh
-from .chaos_mesh_helpers import (
-    CONTEXT,
-    DEMO,
-    NS,
-    chaos_objects,
-    injected,
-    kubectl,
-    run_and_measure,
-    seconds,
-)
+from .chaos_mesh_helpers import chaos_objects, injected, run_and_measure
+from .fault_measures import CONTEXT, DEMO, NS, kubectl, seconds
 
 pytestmark = [
     pytest.mark.chaos_mesh,

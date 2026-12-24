@@ -270,6 +270,7 @@ def build_undoers(context: str | None) -> dict[str, Undoer]:
     from tremor.engines.cloud import build_vm_adapter
     from tremor.engines.control_plane import DockerNodeShell, manifest_undoer
     from tremor.engines.istio import created_undoer, patched_undoer
+    from tremor.engines.litmus import chaos_engine_undoer
     from tremor.engines.nodes import chaosd_undoer, uncordon_undoer, vm_undoer
     from tremor.engines.toxiproxy import UNDO_KIND, PodApi, toxics_undoer
     from tremor.engines.workloads import replicas_undoer, restart_undoer
@@ -293,6 +294,9 @@ def build_undoers(context: str | None) -> dict[str, Undoer]:
         "delete-chaos-object": lambda a: chaos_object_undoer(client.CustomObjectsApi(api_client()))(
             a
         ),
+        "delete-chaos-engine": lambda a: chaos_engine_undoer(
+            client.CoreV1Api(api_client()), client.CustomObjectsApi(api_client())
+        )(a),
         "uncordon": lambda a: uncordon_undoer(client.CoreV1Api(api_client()))(a),
         "start-vm": vm_undoer(build_vm_adapter),
         "recover-chaosd": chaosd,

@@ -32,14 +32,16 @@ _TICKS_PER_SECOND = 100
 _QUEUE_MILLISECONDS = 400
 
 
-def _bandwidth(fault: NetworkBandwidthFault) -> dict[str, Any]:
+def token_bucket(fault: NetworkBandwidthFault) -> tuple[int, int]:
+    """The burst and the limit of the kernel's token bucket for this rate, in bytes."""
     per_second = fault.rate_bits // 8
-    buffer = max(_MIN_BUFFER_BYTES, per_second // _TICKS_PER_SECOND)
-    return {
-        "rate": fault.rate,
-        "buffer": buffer,
-        "limit": buffer + per_second * _QUEUE_MILLISECONDS // 1000,
-    }
+    burst = max(_MIN_BUFFER_BYTES, per_second // _TICKS_PER_SECOND)
+    return burst, burst + per_second * _QUEUE_MILLISECONDS // 1000
+
+
+def _bandwidth(fault: NetworkBandwidthFault) -> dict[str, Any]:
+    buffer, limit = token_bucket(fault)
+    return {"rate": fault.rate, "buffer": buffer, "limit": limit}
 
 
 def network_spec(fault: NetworkFault) -> dict[str, Any]:

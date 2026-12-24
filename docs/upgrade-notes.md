@@ -2,6 +2,19 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## Network faults, pod stress and container kill through LitmusChaos
+
+**New**
+
+- A new engine, `litmus`, injects `network-latency`, `network-loss`, `network-bandwidth`, `pod-stress` and `container-kill`, from the same files as Chaos Mesh. See [Faults through LitmusChaos](litmus.md). Name it with `--engine`, in `fault.engine` or in `engines.default`. If you set `engines.allowed`, add it there.
+- The tool config takes a `litmus` section: the namespace Litmus is in, and the account its pods run as.
+- The chart takes `faults.litmus.namespaces`, empty by default, and has two new admission policies that limit what Tremor's accounts can do with Litmus's resources.
+
+**Changed behaviour**
+
+- `litmus` is now a built-in engine name. An engine of your own with that name is ignored if it comes from a package, and refused in `engines.load`.
+- Every network fault now also refuses pods labelled as LitmusChaos.
+
 ## TCP faults through Toxiproxy
 
 **New**

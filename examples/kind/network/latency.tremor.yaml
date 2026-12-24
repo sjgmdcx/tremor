@@ -4,7 +4,8 @@ metadata:
   name: fragile-survives-latency
 spec:
   description: >-
-    Add 300ms to every packet the single-replica app sends. Needs Chaos Mesh.
+    Add 300ms to every packet the single-replica app sends. Needs Chaos Mesh or
+    LitmusChaos.
   hypothesis: >-
     With 300ms of extra latency the fragile app still answers within 3 seconds.
   steadyState:

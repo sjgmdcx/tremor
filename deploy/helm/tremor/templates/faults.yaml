@@ -24,6 +24,19 @@ kind node, which no pod can do, so the chart has no way to enable them.
 {{- include "tremor.checkNamespaces" (list . "podStress" $f.podStress.namespaces) }}
 {{- include "tremor.checkNamespaces" (list . "envoyGateway" $f.envoyGateway.namespaces) }}
 {{- include "tremor.checkNamespaces" (list . "istio" $f.istio.namespaces) }}
+{{- $litmus := include "tremor.litmus" . | fromYaml }}
+{{- if $f.litmus.namespaces }}
+{{- include "tremor.checkNamespaces" (list . "litmus" $f.litmus.namespaces) }}
+{{- if has $litmus.namespace $f.litmus.namespaces }}
+{{- fail (printf "faults.litmus.namespaces: %s is where Litmus runs; a fault there could not be undone" $litmus.namespace) }}
+{{- end }}
+{{- if not .Values.guardRails.enabled }}
+{{- fail "faults.litmus needs guardRails.enabled: a ChaosEngine can run any image as root on a node, and only the guard limits what Tremor's may say" }}
+{{- end }}
+{{- end }}
+{{- if and $f.litmus.apiServer (not $f.litmus.namespaces) }}
+{{- fail "faults.litmus.apiServer needs at least one namespace in faults.litmus.namespaces" }}
+{{- end }}
 {{- include "tremor.checkNamespaces" (list . "toxiproxy" $f.toxiproxy.namespaces) }}
 {{- if and $f.istio.patchExisting (not $f.istio.namespaces) }}
 {{- fail "faults.istio.patchExisting needs at least one namespace in faults.istio.namespaces" }}
@@ -520,6 +533,55 @@ rules:
     resources: ["virtualservices"]
     verbs: ["list"]
 ---
+# Network faults, pod stress and container-kill through LitmusChaos. In the target
+# namespace pods are only read. The ChaosEngine is made in Litmus's own namespace, with the
+# Role further down.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-fault-litmus
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: litmus
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  # To find the pods of a workload named in blastRadius.workloadRef.
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get"]
+  # A run that would break one is refused.
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["list"]
+  {{- if $f.litmus.apiServer }}
+  # To tell whether a target pod answers for an admission webhook.
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get"]
+  {{- end }}
+  {{- if $events }}
+  # To say on each target what was done to it.
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create"]
+  {{- end }}
+---
+# Recovery by the runner (tremor recover): see whether a pod that Litmus did not clean up
+# is still there.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $full }}-recover-litmus
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    {{ include "tremor.apiGroup" $ }}/fault: litmus
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get"]
+---
 # The TCP faults through Toxiproxy: call its API in each of its pods, through the API server.
 # RBAC cannot grant less than every port and path of a pod, so the Toxiproxy guard limits it
 # to that API.
@@ -651,7 +713,7 @@ subjects:
     name: {{ $runner }}
     namespace: {{ $ns }}
 {{- end }}
-{{- if $f.network.apiServer }}
+{{- if or $f.network.apiServer $f.litmus.apiServer }}
 ---
 # For faults between pods and the API server: where it is, and which webhooks could block
 # undoing the fault.
@@ -782,7 +844,7 @@ subjects:
     namespace: {{ $ns }}
 {{- end }}
 {{- /* Here the Job injects, and the runner may only undo. */ -}}
-{{- range $fault := list "scale-down" "rollout-restart" "envoy-gateway" "istio" "toxiproxy" }}
+{{- range $fault := list "scale-down" "rollout-restart" "envoy-gateway" "istio" "litmus" "toxiproxy" }}
 {{- range $target := (index $f ($fault | camelcase | untitle)).namespaces }}
 {{- range $role, $account := dict "fault" $job "recover" $runner }}
 ---
@@ -843,6 +905,148 @@ subjects:
   - kind: ServiceAccount
     name: {{ $runner }}
     namespace: {{ $ns }}
+{{- end }}
+{{- end }}
+{{- if $f.litmus.namespaces }}
+---
+# Where Litmus is installed: make a ChaosEngine, follow it, delete it. RBAC cannot see what
+# a ChaosEngine says, so the litmus guard limits it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $full }}-inject-litmus
+  namespace: {{ $litmus.namespace }}
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: ["litmuschaos.io"]
+    resources: ["chaosexperiments"]
+    verbs: ["get"]
+  - apiGroups: ["litmuschaos.io"]
+    resources: ["chaosengines"]
+    verbs: ["get", "create", "delete"]
+  - apiGroups: ["litmuschaos.io"]
+    resources: ["chaosresults"]
+    verbs: ["get", "delete"]
+---
+# The runner only undoes what a dead Job left.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $full }}-undo-litmus
+  namespace: {{ $litmus.namespace }}
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: ["litmuschaos.io"]
+    resources: ["chaosengines", "chaosresults"]
+    verbs: ["get", "delete"]
+{{- range $role, $account := dict "inject" $job "undo" $runner }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $full }}-{{ $role }}-litmus
+  namespace: {{ $litmus.namespace }}
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $full }}-{{ $role }}-litmus
+subjects:
+  - kind: ServiceAccount
+    name: {{ $account }}
+    namespace: {{ $ns }}
+{{- end }}
+{{- if $f.litmus.createServiceAccount }}
+---
+# What Litmus's own pods run as when Tremor starts them. It can read pods only in the
+# namespaces listed, so Litmus cannot find a pod to hit anywhere else.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $litmus.serviceAccount }}
+  namespace: {{ $litmus.namespace }}
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $full }}-litmus-experiments
+  namespace: {{ $litmus.namespace }}
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+rules:
+  # The experiment pod starts a helper pod on each target's node, and removes it.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "create", "delete", "deletecollection"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["get", "create", "update", "patch"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "create", "delete"]
+  - apiGroups: ["litmuschaos.io"]
+    resources: ["chaosexperiments"]
+    verbs: ["get", "list"]
+  - apiGroups: ["litmuschaos.io"]
+    resources: ["chaosengines"]
+    verbs: ["get", "list", "update", "patch"]
+  - apiGroups: ["litmuschaos.io"]
+    resources: ["chaosresults"]
+    verbs: ["get", "list", "create", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $full }}-litmus-experiments
+  namespace: {{ $litmus.namespace }}
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $full }}-litmus-experiments
+subjects:
+  - kind: ServiceAccount
+    name: {{ $litmus.serviceAccount }}
+    namespace: {{ $litmus.namespace }}
+{{- range $f.litmus.namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $full }}-litmus-target
+  namespace: {{ . }}
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $full }}-litmus-target
+  namespace: {{ . }}
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $full }}-litmus-target
+subjects:
+  - kind: ServiceAccount
+    name: {{ $litmus.serviceAccount }}
+    namespace: {{ $litmus.namespace }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- range $fault := list "node-cordon" "node-drain" "node-stop" "host-stress" "runtime-outage" }}

@@ -17,7 +17,7 @@ import pytest
 from tremor import cli
 
 from . import ledger_helpers as lh
-from .chaos_mesh_helpers import CONTEXT, DEMO, NS, kubectl
+from .fault_measures import CONTEXT, DEMO, NS, kubectl
 
 MANIFEST = Path(__file__).parent / "stateful-app.yaml"
 

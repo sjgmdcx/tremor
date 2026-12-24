@@ -4,7 +4,8 @@ metadata:
   name: fragile-survives-a-busy-cpu
 spec:
   description: >-
-    Keep one core 80% busy inside the single-replica app's container. Needs Chaos Mesh.
+    Keep one core 80% busy inside the single-replica app's container. Needs Chaos Mesh or
+    LitmusChaos.
   hypothesis: >-
     With its container short of CPU the fragile app still answers within 2 seconds.
   steadyState:

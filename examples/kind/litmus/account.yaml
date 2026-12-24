@@ -1,0 +1,75 @@
+# What LitmusChaos's own pods run as when Tremor starts them (litmus.serviceAccount in the
+# tool config), for a laptop. They work in the litmus namespace and may only look up pods in
+# tremor-demo. The Helm chart makes the same from faults.litmus.namespaces.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tremor-litmus
+  namespace: litmus
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: tremor-litmus-experiments
+  namespace: litmus
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "create", "delete", "deletecollection"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["get", "create", "update", "patch"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "create", "delete"]
+  - apiGroups: ["litmuschaos.io"]
+    resources: ["chaosexperiments"]
+    verbs: ["get", "list"]
+  - apiGroups: ["litmuschaos.io"]
+    resources: ["chaosengines"]
+    verbs: ["get", "list", "update", "patch"]
+  - apiGroups: ["litmuschaos.io"]
+    resources: ["chaosresults"]
+    verbs: ["get", "list", "create", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tremor-litmus-experiments
+  namespace: litmus
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: tremor-litmus-experiments
+subjects:
+  - kind: ServiceAccount
+    name: tremor-litmus
+    namespace: litmus
+---
+# One of these pairs for each namespace that faults may hit.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: tremor-litmus-target
+  namespace: tremor-demo
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tremor-litmus-target
+  namespace: tremor-demo
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: tremor-litmus-target
+subjects:
+  - kind: ServiceAccount
+    name: tremor-litmus
+    namespace: litmus

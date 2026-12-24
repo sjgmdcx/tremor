@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,7 @@ from .helm_chart import (
     ROOT,
     RUNNER,
     Rbac,
+    Subject,
     base_values,
     helm,
     named,
@@ -47,6 +49,7 @@ FAULT_ROLES = {
     "envoy-gateway",
     "istio",
     "istio-patch",
+    "litmus",
     "toxiproxy",
 }
 
@@ -228,6 +231,7 @@ def test_no_wildcards_and_no_secrets_anywhere(tmp_path: Path) -> None:
             "podStress": {"namespaces": ["f"]},
             "envoyGateway": {"namespaces": ["h"]},
             "istio": {"namespaces": ["i"], "patchExisting": True},
+            "litmus": {"namespaces": ["j"], "apiServer": True},
             "toxiproxy": {"namespaces": ["j"]},
             "nodeCordon": {"enabled": True},
             "nodeDrain": {"enabled": True},
@@ -389,6 +393,99 @@ def test_istio_patching_without_a_namespace_is_a_mistake(tmp_path: Path) -> None
 def test_istio_faults_are_refused_in_a_protected_namespace(tmp_path: Path) -> None:
     values = {**base_values(), "faults": {"istio": {"namespaces": ["kube-system"]}}}
     assert "protected" in render_raw(values, tmp_path).stderr
+
+
+LITMUS_SA = Subject("litmus", "tremor-litmus")
+
+
+def test_litmus_faults_are_made_in_litmus_namespace_and_only_read_the_targets(
+    tmp_path: Path,
+) -> None:
+    rbac = Rbac(render(tmp_path, {"faults": {"litmus": {"namespaces": ["shop"]}}}))
+    group = "litmuschaos.io"
+    for verb in ("get", "create", "delete"):
+        assert rbac.can(JOB, verb, "chaosengines", group=group, namespace="litmus")
+        assert not rbac.can(JOB, verb, "chaosengines", group=group, namespace="shop")
+    assert rbac.can(JOB, "get", "chaosexperiments", group=group, namespace="litmus")
+    assert not rbac.can(JOB, "create", "chaosexperiments", group=group, namespace="litmus")
+    assert rbac.can(JOB, "list", "pods", namespace="shop")
+    for ns in ("shop", "litmus"):
+        for verb in ("create", "delete"):
+            assert not rbac.can(JOB, verb, "pods", namespace=ns)
+    # tremor recover runs in the runner. It undoes, and never injects.
+    for resource in ("chaosengines", "chaosresults"):
+        for verb in ("get", "delete"):
+            assert rbac.can(RUNNER, verb, resource, group=group, namespace="litmus")
+    assert rbac.can(RUNNER, "get", "pods", namespace="shop")
+    assert not rbac.can(RUNNER, "create", "chaosengines", group=group, namespace="litmus")
+
+
+def test_litmus_own_pods_can_only_find_pods_where_faults_are_allowed(tmp_path: Path) -> None:
+    rbac = Rbac(render(tmp_path, {"faults": {"litmus": {"namespaces": ["shop"]}}}))
+    assert rbac.can(LITMUS_SA, "create", "pods", namespace="litmus")
+    assert rbac.can(LITMUS_SA, "get", "pods", namespace="shop")
+    assert not rbac.can(LITMUS_SA, "get", "pods", namespace="default")
+    for verb in ("create", "delete", "patch"):
+        assert not rbac.can(LITMUS_SA, verb, "pods", namespace="shop")
+    assert not rbac.can(LITMUS_SA, "list", "pods", namespace=None)
+
+
+def test_the_laptop_manifest_grants_litmus_what_the_chart_does(tmp_path: Path) -> None:
+    """The kind tests run Litmus with the manifest, so this carries their proof to the chart."""
+    values = {"faults": {"litmus": {"namespaces": ["tremor-demo"]}}}
+    chart = Rbac(render(tmp_path, values))
+    text = (ROOT / "examples" / "kind" / "litmus" / "account.yaml").read_text("utf-8")
+    laptop = Rbac(list(yaml.safe_load_all(text)))
+    for namespace in ("litmus", "tremor-demo", "default"):
+        granted = chart.rules_for(LITMUS_SA, namespace)
+        assert granted == laptop.rules_for(LITMUS_SA, namespace)
+
+
+def test_the_chart_follows_the_tool_config_to_litmus(tmp_path: Path) -> None:
+    text = "litmus: {namespace: chaos, serviceAccount: ours}\n"
+    faults = {"litmus": {"namespaces": ["shop"], "createServiceAccount": False}}
+    docs = render(tmp_path, {"config": {"toolConfig": text}, "faults": faults})
+    assert Rbac(docs).can(JOB, "create", "chaosengines", group="litmuschaos.io", namespace="chaos")
+    guard = _expressions(_policy(docs, "litmus-guard"))
+    assert "'chaos'" in guard
+    assert "'ours'" in guard
+    assert "ours" not in {d["metadata"]["name"] for d in of_kind(docs, "ServiceAccount")}
+
+
+def test_the_chart_and_the_tool_config_agree_where_litmus_is_by_default(tmp_path: Path) -> None:
+    litmus = ToolConfig().litmus
+    docs = render(tmp_path, {"faults": {"litmus": {"namespaces": ["shop"]}}})
+    account = named(docs, "ServiceAccount", litmus.service_account)
+    assert account["metadata"]["namespace"] == litmus.namespace
+
+
+@pytest.mark.parametrize(
+    ("values", "message"),
+    [
+        ({"faults": {"litmus": {"namespaces": ["kube-system"]}}}, "protected"),
+        ({"faults": {"litmus": {"namespaces": ["litmus"]}}}, "could not be undone"),
+        ({"faults": {"litmus": {"apiServer": True}}}, "faults.litmus.namespaces"),
+        (
+            {
+                "faults": {"litmus": {"namespaces": ["shop"]}},
+                "guardRails": {"enabled": False},
+            },
+            "guardRails.enabled",
+        ),
+    ],
+)
+def test_litmus_values_that_would_be_unsafe_are_refused(
+    tmp_path: Path, values: dict[str, Any], message: str
+) -> None:
+    result = render_raw({**base_values(), **values}, tmp_path)
+    assert result.returncode != 0
+    assert message in result.stderr
+
+
+def test_nothing_about_litmus_is_bound_by_default(tmp_path: Path) -> None:
+    rbac = Rbac(render(tmp_path))
+    for who in (JOB, RUNNER):
+        assert not rbac.can(who, "get", "chaosengines", group="litmuschaos.io", namespace="litmus")
 
 
 TOXIPROXY = {"faults": {"toxiproxy": {"namespaces": ["shop"]}}}
@@ -700,7 +797,7 @@ def _expressions(policy: dict[str, Any]) -> str:
 def test_every_policy_matches_only_tremors_own_accounts(tmp_path: Path) -> None:
     """A guard rail for Tremor must never block anyone else's deletes."""
     policies = of_kind(render(tmp_path), "ValidatingAdmissionPolicy")
-    assert len(policies) == 10
+    assert len(policies) == 12
     for policy in policies:
         (condition,) = policy["spec"]["matchConditions"]
         assert "request.userInfo.username in" in condition["expression"]
@@ -751,6 +848,36 @@ def test_the_istio_guard_covers_every_write_to_a_virtual_service(tmp_path: Path)
     assert f"{api_group()}/chaos" in _expressions(policy)
     for ns in ("kube-system", "kube-public", "kube-node-lease", NAMESPACE):
         assert ns in _expressions(policy)
+
+
+def test_the_litmus_guard_lets_through_every_setting_the_engine_uses(
+    tmp_path: Path, valid_yaml: str
+) -> None:
+    from tremor.engines.litmus_faults import destinations, litmus_fault
+    from tremor.schema import experiment_from_document
+
+    policy = _policy(render(tmp_path), "litmus-guard")
+    variables = {v["name"]: v["expression"] for v in policy["spec"]["variables"]}
+    settings = json.loads(variables["settings"])
+    data = yaml.safe_load(valid_yaml)
+    used = set()
+    for fault in (
+        {"type": "container-kill", "container": "web"},
+        {"type": "pod-stress", "stressor": "cpu", "workers": 1, "load": 5},
+        {"type": "pod-stress", "stressor": "memory", "workers": 1, "size": "1MiB"},
+        {"type": "network-latency", "latency": "1s", "jitter": "5ms"},
+        {"type": "network-loss", "percent": 0.123456789012},
+        {"type": "network-bandwidth", "rate": "10gbit"},
+    ):
+        experiment = experiment_from_document({**data, "fault": fault})
+        made = litmus_fault(experiment, container="web", seconds=4000)
+        assert f'"{made.experiment}"' in _expressions(policy)
+        for name, value in made.env.items():
+            assert re.search(settings[name], value), (name, value)
+            used.add(name)
+    assert used == set(settings)
+    ips = destinations(["10.0.0.1", "10.0.0.0/8", "192.0.2.1:6443"])
+    assert re.search(settings["DESTINATION_IPS"], ips)
 
 
 def test_the_toxiproxy_guard_limits_calls_to_toxics(tmp_path: Path) -> None:
@@ -1009,13 +1136,14 @@ def test_events_may_be_created_only_where_faults_are(tmp_path: Path) -> None:
         "rolloutRestart": {"namespaces": ["web"]},
         "envoyGateway": {"namespaces": ["edge"]},
         "istio": {"namespaces": ["mesh"]},
+        "litmus": {"namespaces": ["bus"]},
         "toxiproxy": {"namespaces": ["cache"]},
     }
     # A new namespaced fault belongs in this test.
     defaults = yaml.safe_load((CHART / "values.yaml").read_text(encoding="utf-8"))["faults"]
     assert set(faults) == {name for name, fault in defaults.items() if "namespaces" in fault}
     rbac = Rbac(render(tmp_path, {"faults": faults}))
-    for ns in ("shop", "cart", "pay", "search", "api", "web", "edge", "mesh", "cache"):
+    for ns in ("shop", "cart", "pay", "search", "api", "web", "edge", "mesh", "bus", "cache"):
         assert rbac.can(JOB, "create", "events", namespace=ns)
         assert not rbac.can(JOB, "patch", "events", namespace=ns)
         assert not rbac.can(RUNNER, "create", "events", namespace=ns)

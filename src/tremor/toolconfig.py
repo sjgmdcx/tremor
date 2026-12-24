@@ -21,6 +21,9 @@ the experiment. It lives at ``$TREMOR_CONFIG`` or ``~/.config/tremor/config.yaml
       certFile: /etc/tremor/client.pem # for chaosd's mTLS mode; runtime-outage needs it
       keyFile: /etc/tremor/client-key.pem
       serverName: chaosd.chaos-mesh.org  # the default
+    litmus:                            # where LitmusChaos is, for the litmus engine
+      namespace: litmus                # the default
+      serviceAccount: tremor-litmus    # what its pods run as; the default
     githubRuns:                        # only for GitHub-hosted runs from the MCP server
       repo: acme/chaos                 # private repository holding the run workflow
       workflow: tremor-run.yml
@@ -125,8 +128,10 @@ from tremor.schema import (
     MAX_CONTROL_PLANE_DURATION_SECONDS,
     MAX_NODES_CEILING,
     PROTECTED_NAMESPACES,
+    DnsLabel,
     EngineName,
     Experiment,
+    ObjectName,
 )
 from tremor.sink import SinkError, validate_sink_url
 
@@ -174,6 +179,15 @@ class ChaosdConfig(_Model):
     #: certificates for this name and connects by IP address.
     server_name: str | None = "chaosd.chaos-mesh.org"
     timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+
+
+class LitmusConfig(_Model):
+    """The LitmusChaos install that the ``litmus`` engine drives."""
+
+    #: Holds its operator, its ChaosExperiments and the ChaosEngines Tremor makes.
+    namespace: DnsLabel = "litmus"
+    #: Runs Litmus's experiment pods. See deploy/helm/tremor for the rights it needs.
+    service_account: ObjectName = "tremor-litmus"
 
 
 class GitHubProjectSettings(_Model):
@@ -718,6 +732,7 @@ class ToolConfig(_Model):
     node_faults: NodeFaultConfig = Field(default_factory=NodeFaultConfig)
     control_plane_faults: ControlPlaneFaultConfig = Field(default_factory=ControlPlaneFaultConfig)
     chaosd: ChaosdConfig | None = None
+    litmus: LitmusConfig = Field(default_factory=LitmusConfig)
     github_runs: GitHubRunSettings | None = None
     sinks: SinkSettings = Field(default_factory=SinkSettings)
     trackers: TrackerSettings = Field(default_factory=TrackerSettings)

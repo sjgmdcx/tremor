@@ -4,7 +4,8 @@ metadata:
   name: fragile-survives-packet-loss
 spec:
   description: >-
-    Drop one packet in ten of those the single-replica app sends. Needs Chaos Mesh.
+    Drop one packet in ten of those the single-replica app sends. Needs Chaos Mesh or
+    LitmusChaos.
   hypothesis: >-
     TCP retransmission hides 10% packet loss, so the fragile app still answers within 5
     seconds.
