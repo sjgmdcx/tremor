@@ -2,6 +2,8 @@
 
 `tremor init` writes a first set of experiments for one workload. They are complete `Experiment` resources with comments, so a GitOps tool can deliver them and `tremor run` can run them. It contacts no cluster and never overwrites a file.
 
+For cert-manager, Argo CD or NATS, look in [tremor-experiments](https://github.com/sjgmdcx/tremor-experiments) first: their experiments are already written.
+
 ```sh
 tremor init web checkout --namespace shop --replicas 4 \
   --url http://checkout.shop.svc.cluster.local/healthz
