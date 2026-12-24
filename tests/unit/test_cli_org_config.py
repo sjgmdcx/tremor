@@ -46,7 +46,7 @@ def _config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> Path:
 
 
 def _fake_cluster(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cli, "build_engine", lambda context, name="kubernetes": FakeEngine())
+    monkeypatch.setattr(cli, "build_engine", lambda *_: FakeEngine())
     monkeypatch.setattr(cli, "build_prober", lambda *_: FakeProber())
 
 

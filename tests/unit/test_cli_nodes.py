@@ -12,6 +12,7 @@ import yaml
 
 from tremor import cli, mcp_server
 from tremor.engines.base import RestoreResult, TargetSnapshot
+from tremor.engines.registry import EngineRequest, EngineSpec
 from tremor.report import render_markdown
 from tremor.runner import run_experiment
 from tremor.schema import Experiment, parse_experiment
@@ -59,11 +60,11 @@ class Built:
 def _patch(monkeypatch: pytest.MonkeyPatch, engine: Any) -> Built:
     built = Built(engine=engine)
 
-    def fake_build(context: str | None, exp: Experiment, config: Any) -> Any:
+    def fake_build(request: EngineRequest, spec: EngineSpec) -> Any:
         built.calls += 1
         return engine
 
-    monkeypatch.setattr(cli, "build_node_engine", fake_build)
+    monkeypatch.setattr(cli, "build_engine", fake_build)
     monkeypatch.setattr(cli, "build_prober", lambda *_: FakeProber())
     return built
 

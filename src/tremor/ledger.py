@@ -308,10 +308,12 @@ def is_orphaned(stored: StoredEntry, *, now: datetime, stale_seconds: float) -> 
 
 
 def _undo_one(action: UndoAction, undoers: Mapping[str, Undoer]) -> ActionOutcome:
-    undoer = undoers.get(action.kind)
     result: str
-    if undoer is None:
-        result, detail = "failed", f"no way to undo {action.kind!r} from here"
+    try:
+        undoer = undoers[action.kind]
+    except KeyError as exc:
+        why = f": {exc.__cause__}" if exc.__cause__ is not None else ""
+        result, detail = "failed", f"no way to undo {action.kind!r} from here{why}"
     else:
         try:
             result, detail = undoer(action)

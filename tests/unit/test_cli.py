@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from tremor import cli
+from tremor.engines.registry import EngineRequest, EngineSpec
 
 from .fakes import FakeClock, FakeEngine, FakeProber
 
@@ -31,7 +33,7 @@ def test_validate_bad_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
 def _patch(
     monkeypatch: pytest.MonkeyPatch, engine: FakeEngine, prober: FakeProber | None = None
 ) -> None:
-    monkeypatch.setattr(cli, "build_engine", lambda context, name="kubernetes": engine)
+    monkeypatch.setattr(cli, "build_engine", lambda *_: engine)
     monkeypatch.setattr(cli, "build_prober", lambda *_: prober or FakeProber())
 
 
@@ -103,8 +105,8 @@ def test_engine_flag_selects_engine(
 ) -> None:
     chosen: list[tuple[str | None, str]] = []
 
-    def fake_build(context: str | None, name: str = "kubernetes") -> FakeEngine:
-        chosen.append((context, name))
+    def fake_build(request: EngineRequest, spec: EngineSpec) -> FakeEngine:
+        chosen.append((request.context, spec.name))
         return FakeEngine()
 
     monkeypatch.setattr(cli, "build_engine", fake_build)
@@ -133,8 +135,8 @@ def test_engine_defaults_to_kubernetes(
 ) -> None:
     chosen: list[str] = []
 
-    def fake_build(context: str | None, name: str = "kubernetes") -> FakeEngine:
-        chosen.append(name)
+    def fake_build(request: EngineRequest, spec: EngineSpec) -> FakeEngine:
+        chosen.append(spec.name)
         return FakeEngine()
 
     monkeypatch.setattr(cli, "build_engine", fake_build)
@@ -143,14 +145,9 @@ def test_engine_defaults_to_kubernetes(
     assert chosen == ["kubernetes"]
 
 
-def test_unknown_engine_rejected(experiment_file: Path) -> None:
-    with pytest.raises(SystemExit):
-        cli.main(["run", str(experiment_file), "--engine", "nope", "--yes"])
-
-
-def test_build_engine_rejects_unknown_name() -> None:
-    with pytest.raises(ValueError, match="unknown engine"):
-        cli.build_engine(None, "nope")
+def test_unknown_engine_rejected(experiment_file: Path, capsys: Any) -> None:
+    assert cli.main(["run", str(experiment_file), "--engine", "nope", "--yes"]) == 2
+    assert "no engine called 'nope'" in capsys.readouterr().err
 
 
 def test_completed_dry_run_exits_zero(

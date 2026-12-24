@@ -7,8 +7,7 @@ A workload type picks the experiments worth starting with:
 - ``stateful``: a StatefulSet, such as a database or a broker.
 
 The engine narrows them down. Workload faults need Tremor's own engine and faults inside a
-pod need Chaos Mesh, and the in-cluster runner uses one engine, so every file written for an
-engine can run on it.
+pod need Chaos Mesh, so every file written for an engine can run on it.
 
 The files are text, not a dump of the model, so that their comments say what to change.
 Each is loaded again before any is written.
@@ -29,6 +28,7 @@ from urllib.parse import urlsplit
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from tremor.engines.base import NATIVE_ENGINE
 from tremor.resources import EXPERIMENT_KIND, api_version, label_prefix
 from tremor.schema import MAX_PODS_CEILING, DnsLabel, ObjectName, parse_experiment, probe_host
 from tremor.toolconfig import ToolConfigError, load_tool_config
@@ -359,7 +359,7 @@ def _needs(t: Target, starters: Sequence[Starter]) -> str:
         f"kubectl label namespace {t.namespace} {label_prefix()}/chaos=allowed\n"
     )
     if t.engine == "chaos-mesh":
-        text += "\nThe tool config needs runner.engine: chaos-mesh.\n"
+        text += "\nThe tool config needs engines.default: chaos-mesh.\n"
     if t.url is not None:
         parts = urlsplit(t.url)
         port = parts.port or (443 if parts.scheme == "https" else 80)
@@ -397,7 +397,7 @@ def _target(args: argparse.Namespace) -> Target:
             url=args.url,
             container=args.container,
             runner_namespace=args.runner_namespace,
-            engine=args.engine or config.runner.engine,
+            engine=args.engine or config.runner.engine or config.engines.default or NATIVE_ENGINE,
         )
     except ValidationError as exc:
         raise ValueError(_problems(exc)) from exc
@@ -480,7 +480,7 @@ def add_parser(sub: Any) -> None:
     init.add_argument(
         "--engine",
         choices=tuple(CATALOGUE),
-        help="write experiments this engine can run (default: runner.engine in the tool "
+        help="write experiments this engine can run (default: engines.default in the tool "
         "config, else kubernetes)",
     )
     init.add_argument("--dir", default=DEFAULT_DIR, help="default: %(default)s")

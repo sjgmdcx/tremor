@@ -39,7 +39,8 @@ def test_the_native_engine_is_refused_before_anything_happens(
     monkeypatch.setattr(cli, "build_engine", lambda *a, **k: pytest.fail("engine was built"))
     assert cli.main(["run", str(path), "--yes", "--report-dir", str(tmp_path / "r")]) == 2
     err = capsys.readouterr().err
-    assert f"{fault['type']} needs Chaos Mesh (--engine chaos-mesh" in err
+    assert f"cannot run {fault['type']}" in err
+    assert "--engine chaos-mesh" in err
     assert "nothing was run" in err
 
 

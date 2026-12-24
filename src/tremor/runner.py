@@ -163,6 +163,8 @@ class RunResult(BaseModel):
     run_id: str | None = level(PUBLIC, default=None)
     experiment: Experiment = level(PUBLIC)
     engine: str = level(PUBLIC)
+    #: The setting that chose the engine, such as ``fault.engine`` or ``--engine``.
+    engine_chosen_by: str | None = level(PUBLIC, default=None)
     context: str | None = level(CONDITIONAL, default=None)
     #: UID of the cluster's kube-system namespace; see :mod:`tremor.cluster`.
     cluster_uid: str | None = level(CONDITIONAL, default=None)

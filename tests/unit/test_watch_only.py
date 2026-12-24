@@ -255,7 +255,7 @@ def cluster(
     def never(*_: Any) -> Any:
         raise AssertionError("a watch must not build an engine, a fault ledger or Events")
 
-    for name in ("build_engine", "build_workload_engine", "build_node_engine", "build_event_apis"):
+    for name in ("build_engine", "build_event_apis"):
         monkeypatch.setattr(cli, name, never)
     monkeypatch.setattr(cli, "_ledger_preflight", never)
     return c

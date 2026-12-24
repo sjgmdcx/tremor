@@ -35,14 +35,17 @@ from tremor.confirm import ConfirmError, consume_confirmation
 from tremor.console.describe import RecordError
 from tremor.console.index import REFRESH_SECONDS, RunIndex, Snapshot, parse_record
 from tremor.console.sources import RECORD, RUN_ID, DirectorySource, ReportSource, SourceError
+from tremor.engines.registry import EngineChoiceError
 from tremor.findings import FINDINGS_FILE, FINDINGS_SCHEMA_VERSION
 from tremor.github_runs import GitHubRunError, GitHubRuns
 from tremor.schema import ExperimentLoadError, load_experiment
 from tremor.toolconfig import (
     AllowedCluster,
     ContextNotAllowedError,
+    ToolConfigError,
     allowed_names,
     check_allowlist,
+    load_tool_config,
 )
 
 log = logging.getLogger("tremor.mcp")
@@ -103,7 +106,8 @@ _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 _TOOL_SPECS: dict[str, dict[str, Any]] = {
     "validate": {
-        "description": "Check an experiment file against the schema.",
+        "description": "Check an experiment file against the schema, and that its engine can "
+        "run its fault.",
         "inputSchema": {
             "type": "object",
             "properties": {"file": {"type": "string"}},
@@ -365,6 +369,8 @@ class MCPServer:
     # Tools
 
     def _validate(self, args: dict[str, Any]) -> dict[str, Any]:
+        from tremor.cli import pick_engine
+
         path = _str_arg(args, "file")
         try:
             exp = load_experiment(path)
@@ -372,7 +378,17 @@ class MCPServer:
             return {"valid": False, "experiment": None, "errors": [e["msg"] for e in exc.errors()]}
         except (ExperimentLoadError, OSError) as exc:
             return {"valid": False, "experiment": None, "errors": [str(exc)]}
-        return {"valid": True, "experiment": exp.metadata.name, "errors": []}
+        answer = {"valid": True, "experiment": exp.metadata.name, "errors": [], "warnings": []}
+        try:
+            pick_engine(exp, load_tool_config())
+        except EngineChoiceError as exc:
+            # Sound, but it needs an engine to be named before it can run.
+            if not exc.named:
+                return {**answer, "warnings": [str(exc)]}
+            return {**answer, "valid": False, "errors": [str(exc)]}
+        except ToolConfigError as exc:
+            raise ToolError(f"tool config: {exc}") from exc
+        return answer
 
     def _plan(self, args: dict[str, Any]) -> dict[str, Any]:
         from tremor.cli import build_plan
@@ -380,8 +396,20 @@ class MCPServer:
         path = _str_arg(args, "file")
         try:
             exp = load_experiment(path)
-            plan = build_plan(path, exp, str(self._approvals_dir), str(self._report_dir))
-        except (ExperimentLoadError, ValidationError, OSError) as exc:
+            plan = build_plan(
+                path,
+                exp,
+                str(self._approvals_dir),
+                str(self._report_dir),
+                config=load_tool_config(),
+            )
+        except (
+            ExperimentLoadError,
+            ValidationError,
+            OSError,
+            EngineChoiceError,
+            ToolConfigError,
+        ) as exc:
             raise ToolError(f"cannot plan {path}: {exc}") from exc
         plan.pop("probeHosts", None)
         probes = plan.get("probes")

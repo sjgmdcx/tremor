@@ -11,10 +11,13 @@ import yaml
 
 from tremor import cli
 from tremor.engines.base import Engine
+from tremor.engines.builtin import KUBERNETES
+from tremor.engines.registry import EngineRequest, EngineSpec
 from tremor.engines.workloads import WorkloadEngine
 from tremor.report import render_markdown
 from tremor.runner import run_experiment
 from tremor.schema import parse_experiment
+from tremor.toolconfig import ToolConfig
 
 from .fakes import FakeClock, FakePolicyApi, FakeProber
 from .ledger_fakes import MemoryStore
@@ -40,12 +43,12 @@ def apps(monkeypatch: pytest.MonkeyPatch) -> FakeAppsApi:
     api = FakeAppsApi(core=core)
     api.add("deployment", make_workload())
 
-    def build(context: str | None) -> Engine:
+    def build(request: EngineRequest, spec: EngineSpec) -> Engine:
         return WorkloadEngine(
             core, api, FakeAutoscalingApi(), FakePolicyApi(), sleep=clock.sleep, clock=clock
         )
 
-    monkeypatch.setattr(cli, "build_workload_engine", build)
+    monkeypatch.setattr(cli, "build_engine", build)
     monkeypatch.setattr(cli, "build_prober", lambda *_: FakeProber())
     monkeypatch.setattr(cli, "_sleep", clock.sleep)
     monkeypatch.setattr(cli, "_clock", clock)
@@ -85,7 +88,7 @@ def test_chaos_mesh_cannot_run_workload_faults(
     path.write_text(_text(valid_yaml, fault), encoding="utf-8")
     code = cli.main(["run", str(path), "--yes", "--engine", "chaos-mesh"])
     assert code == 2
-    assert "workload faults run on the kubernetes engine only" in capsys.readouterr().err
+    assert "the chaos-mesh engine cannot run" in capsys.readouterr().err
     assert apps.patches == []
 
 
@@ -106,7 +109,7 @@ def test_the_report_says_what_was_done(
 ) -> None:
     exp = parse_experiment(_text(valid_yaml, fault.values[0]))
     clock = FakeClock()
-    engine = cli.build_workload_engine(None)
+    engine = cli.build_engine(EngineRequest(None, exp, ToolConfig()), KUBERNETES)
     result = run_experiment(exp, engine, prober=FakeProber(), sleep=clock.sleep, clock=clock)
     assert f"{verb}: `deployment/demo`." in render_markdown(result)
 

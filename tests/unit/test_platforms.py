@@ -343,7 +343,7 @@ def test_cli_sends_to_every_configured_platform_and_records_it(
     monkeypatch.setenv(INCIDENT_IO_TOKEN_ENV, TOKEN)
     monkeypatch.setenv(PAGERDUTY_ROUTING_KEY_ENV, TOKEN)
     monkeypatch.setenv(KOMODOR_API_KEY_ENV, TOKEN)
-    monkeypatch.setattr(cli, "build_engine", lambda context, name="kubernetes": FakeEngine())
+    monkeypatch.setattr(cli, "build_engine", lambda *_: FakeEngine())
     monkeypatch.setattr(cli, "build_prober", lambda *_: FakeProber())
     replies = Replies(202)
     monkeypatch.setattr(sink, "_default_post", replies)
@@ -386,7 +386,7 @@ def test_cli_skips_platforms_on_dry_run(
     experiment_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv(PAGERDUTY_ROUTING_KEY_ENV, TOKEN)
-    monkeypatch.setattr(cli, "build_engine", lambda context, name="kubernetes": FakeEngine())
+    monkeypatch.setattr(cli, "build_engine", lambda *_: FakeEngine())
     monkeypatch.setattr(cli, "build_prober", lambda *_: FakeProber())
     replies = Replies(202)
     monkeypatch.setattr(sink, "_default_post", replies)
@@ -410,7 +410,7 @@ def test_platforms_are_off_by_default(
     experiment_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv(PAGERDUTY_ROUTING_KEY_ENV, TOKEN)
-    monkeypatch.setattr(cli, "build_engine", lambda context, name="kubernetes": FakeEngine())
+    monkeypatch.setattr(cli, "build_engine", lambda *_: FakeEngine())
     monkeypatch.setattr(cli, "build_prober", lambda *_: FakeProber())
     replies = Replies(202)
     monkeypatch.setattr(sink, "_default_post", replies)
@@ -458,7 +458,7 @@ def test_cli_passes_the_page_flag_to_incident_io(
     experiment_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv(INCIDENT_IO_TOKEN_ENV, TOKEN)
-    monkeypatch.setattr(cli, "build_engine", lambda context, name="kubernetes": FakeEngine())
+    monkeypatch.setattr(cli, "build_engine", lambda *_: FakeEngine())
     monkeypatch.setattr(cli, "build_prober", lambda *_: FakeProber())
     replies = Replies(202)
     monkeypatch.setattr(sink, "_default_post", replies)
