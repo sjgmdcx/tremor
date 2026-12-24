@@ -84,13 +84,13 @@ istio-up: $(ISTIOCTL)
 	kubectl --context kind-$(CLUSTER) -n tremor-mesh rollout status deploy/checkout --timeout=180s
 	kubectl --context kind-$(CLUSTER) -n tremor-mesh rollout status deploy/storefront --timeout=180s
 
-# Only needed for --engine litmus. Needs helm. The operator watches its own namespace only,
-# and Litmus's pods run as an account that can look up pods in tremor-demo and no further.
+# Only needed for --engine litmus. Needs helm. The pods Litmus starts run as an account that
+# can look up pods in tremor-demo and no further.
 litmus-up: demo-up
 	helm upgrade --install litmus litmus-core \
 		--repo https://litmuschaos.github.io/litmus-helm \
 		--kube-context kind-$(CLUSTER) --namespace litmus --create-namespace \
-		--version $(LITMUS_CORE_CHART_VERSION) --set operatorMode=namespaced \
+		--version $(LITMUS_CORE_CHART_VERSION) \
 		--set policies.monitoring.disabled=true --wait --timeout 5m
 	helm upgrade --install litmus-experiments kubernetes-chaos \
 		--repo https://litmuschaos.github.io/litmus-helm \
