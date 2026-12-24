@@ -63,16 +63,17 @@ def policy(monkeypatch: pytest.MonkeyPatch) -> FakePolicyApi:
 def test_the_plan_shows_an_approver_everything_that_widens_or_narrows_it(
     tmp_path: Path, valid_yaml: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    path = _file(tmp_path, valid_yaml, RICH)
+    radius = {**RICH, "optInLabel": "chaos=allowed"}
+    path = _file(tmp_path, valid_yaml, radius)
     assert cli.main(["plan", path]) == 0
     assert (
-        "50% of the pods of deployment/demo and not labelled tier=canary (at most 4), "
-        "ignoring PodDisruptionBudgets"
+        "50% of the pods of deployment/demo and labelled chaos=allowed and not labelled "
+        "tier=canary (at most 4), ignoring PodDisruptionBudgets"
     ) in capsys.readouterr().out
     assert cli.main(["plan", path, "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["blastRadius"] == {
         "namespace": "tremor-demo",
-        **RICH,
+        **radius,
     }
 
 

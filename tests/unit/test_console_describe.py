@@ -131,14 +131,14 @@ def test_a_schedule_in_words() -> None:
     assert schedule(_experiment()) is None
     block = {"cron": "0 10 * * tue", "timeZone": "Europe/Dublin", "until": "2027-03-31"}
     assert schedule(_experiment(schedule=block)) == "0 10 * * tue, Europe/Dublin, until 2027-03-31"
-    block = {
+    times: dict[str, Any] = {
         "cron": None,
         "random": {"days": ["mon"], "start": "10:00", "end": "16:00", "oneDayIn": 1},
         "timeZone": "UTC",
     }
     radius = {"namespace": "shop", "labelSelector": "app=web", "optInLabel": "chaos"}
     assert (
-        schedule(_experiment(schedule=block, blastRadius=radius))
+        schedule(_experiment(schedule=times, blastRadius=radius))
         == "once a day at a random time from 10:00 to 16:00 on mon, UTC"
     )
 

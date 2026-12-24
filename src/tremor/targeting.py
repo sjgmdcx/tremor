@@ -71,6 +71,14 @@ def exclusion_terms(radius: BlastRadius) -> tuple[Term, ...]:
     return tuple(terms)
 
 
+def opt_in_terms(radius: BlastRadius) -> tuple[Term, ...]:
+    """The condition that keeps to pods with ``optInLabel``."""
+    if radius.opt_in_label is None:
+        return ()
+    key, is_pair, value = radius.opt_in_label.partition("=")
+    return (Term(key, "In", (value,)) if is_pair else Term(key, "Exists"),)
+
+
 @dataclass(frozen=True)
 class Selection:
     """A selector written in the experiment file, if there was one, and further conditions."""
@@ -94,10 +102,10 @@ def read_workload(apps_v1: Any, workload: Workload, namespace: str, timeout: flo
 
 def resolve(radius: BlastRadius, apps_v1: Any, timeout: float) -> Selection:
     """Turn the blast radius into a selector, reading the workload if it names one."""
-    excluded = exclusion_terms(radius)
+    by_label = (*opt_in_terms(radius), *exclusion_terms(radius))
     workload = radius.workload_ref
     if workload is None:
-        return Selection(radius.label_selector, excluded)
+        return Selection(radius.label_selector, by_label)
     if apps_v1 is None:
         raise EngineError(f"cannot read {workload.ref}: no client for the apps API")
     try:
@@ -110,7 +118,7 @@ def resolve(radius: BlastRadius, apps_v1: Any, timeout: float) -> Selection:
         raise EngineError(
             f"reading {workload.ref} in {radius.namespace!r} failed: {describe_error(exc)}"
         ) from exc
-    return Selection(None, (*selector_terms(found.spec.selector), *excluded))
+    return Selection(None, (*selector_terms(found.spec.selector), *by_label))
 
 
 def belongs_to(pod: Any, workload: Workload) -> bool:

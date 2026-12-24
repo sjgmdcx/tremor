@@ -121,7 +121,7 @@ def test_in_words(schedule: Schedule, text: str) -> None:
 
 
 def _document(valid_yaml: str, **random: Any) -> dict[str, Any]:
-    data = yaml.safe_load(valid_yaml)
+    data: dict[str, Any] = yaml.safe_load(valid_yaml)
     data["blastRadius"]["optInLabel"] = "example.com/chaos=allowed"
     data["schedule"] = {"random": {**WINDOW, **random}}
     return data
