@@ -17,6 +17,24 @@ Configured in values under guardRails.
 {{- if $claim }}
 {{- $claimRule = printf " || (has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName == %s)" (squote $claim) }}
 {{- end }}
+{{- $litmus := include "tremor.litmus" . | fromYaml }}
+{{- $number := "^[0-9]{1,12}$" }}
+{{- $empty := "^$" }}
+{{- /* What Tremor may set on a Litmus experiment, and what each may look like. */ -}}
+{{- $litmusSettings := dict
+  "BURST" $number "CHAOS_INTERVAL" $number "CORRELATION" $number "CPU_CORES" $number
+  "CPU_LOAD" $number "INTER_POD_KILL_INTERVAL_SECONDS" $number "JITTER" $number
+  "LIMIT" $number "MEMORY_CONSUMPTION" $number "NETWORK_LATENCY" $number
+  "NUMBER_OF_WORKERS" $number "TOTAL_CHAOS_DURATION" $number
+  "NETWORK_PACKET_LOSS_PERCENTAGE" "^[0-9]{1,3}([.][0-9]{1,12})?$"
+  "NETWORK_BANDWIDTH" "^[0-9]{1,12}(kbit|mbit|gbit)$"
+  "DESTINATION_IPS" "^[0-9./|,]*$"
+  "TARGET_CONTAINER" "^[-a-z0-9]{0,63}$"
+  "SEQUENCE" "^parallel$" "SIGNAL" "^SIGKILL$"
+  "DESTINATION_HOSTS" $empty "DESTINATION_PORTS" $empty "MIN_BURST" $empty
+  "NODE_LABEL" $empty "PEAK_RATE" $empty "PODS_AFFECTED_PERC" $empty "RAMP_TIME" $empty
+  "SOURCE_PORTS" $empty "TARGET_PODS" $empty }}
+{{- $litmusExperiments := list "container-kill" "pod-cpu-hog" "pod-memory-hog" "pod-network-latency" "pod-network-loss" "pod-network-rate-limit" }}
 {{- $needLabel := printf "'namespace ' + request.namespace + ' is not labelled %s=allowed, so Tremor may not inject faults there'" $label }}
 # Pod deletes and evictions only in namespaces whose owner labelled them for chaos.
 apiVersion: admissionregistration.k8s.io/v1
@@ -313,6 +331,116 @@ metadata:
 spec:
   policyName: {{ $prefix }}-istio-guard
   validationActions: ["Deny"]
+---
+# A ChaosEngine can run any image, command or sidecar as root on a node, and Litmus pastes
+# its settings into a root shell. Tremor's may start one of a few experiments on named pods,
+# with settings that can be nothing but numbers, addresses and a container name. Deleting is
+# the undo, and only Tremor's own may go.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $prefix }}-litmus-guard
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["litmuschaos.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["*"]
+  matchConditions:
+    - name: tremor-accounts-only
+      expression: {{ printf "request.userInfo.username in %s" (toJson (list $runner $job)) | quote }}
+  variables:
+    - name: undo
+      expression: "request.operation == 'DELETE'"
+    - name: labels
+      expression: "variables.undo ? oldObject.metadata.?labels.orValue({}) : object.metadata.?labels.orValue({})"
+    - name: spec
+      expression: "variables.undo ? dyn({}) : dyn(object.?spec.orValue({}))"
+    - name: targets
+      expression: "variables.spec.?selectors.?pods.orValue([])"
+    - name: experiments
+      expression: "variables.spec.?experiments.orValue([])"
+    - name: settings
+      expression: {{ toJson $litmusSettings | quote }}
+  validations:
+    - expression: {{ printf "request.namespace == %s" (squote $litmus.namespace) | quote }}
+      message: "Tremor uses Litmus only in the namespace the tool config names"
+    - expression: "request.operation != 'UPDATE' && (request.resource.resource == 'chaosengines' || (variables.undo && request.resource.resource == 'chaosresults'))"
+      message: "Tremor only creates and deletes ChaosEngines, and deletes their ChaosResults"
+    - expression: {{ printf "variables.undo || request.userInfo.username == %s" (squote $job) | quote }}
+      message: "the runner only undoes faults; a run Job injects them"
+    # Litmus names a ChaosResult after its ChaosEngine and puts its own labels on it.
+    - expression: "request.resource.resource == 'chaosresults' ? oldObject.metadata.name.startsWith('tremor-') : variables.labels[?'app.kubernetes.io/managed-by'].orValue('') == 'tremor'"
+      message: "Tremor may create and delete only ChaosEngines labelled as its own"
+    - expression: {{ printf "variables.undo || (size(variables.targets) == 1 && variables.targets.all(t, t.?namespace.orValue('') in %s && t.?names.orValue('') != '') && variables.spec.selectors.all(k, k == 'pods'))" (toJson .Values.faults.litmus.namespaces) | quote }}
+      message: "a ChaosEngine from Tremor must name its pods, in a namespace listed in faults.litmus.namespaces"
+    - expression: "variables.undo || variables.spec.all(k, k in ['engineState', 'chaosServiceAccount', 'terminationGracePeriodSeconds', 'jobCleanUpPolicy', 'defaultHealthCheck', 'selectors', 'experiments'])"
+      message: "a ChaosEngine from Tremor may only name an experiment, its pods and its settings"
+    - expression: {{ printf "variables.undo || variables.spec.?chaosServiceAccount.orValue('') == %s" (squote $litmus.serviceAccount) | quote }}
+      message: "a ChaosEngine from Tremor must use the service account the tool config names"
+    # Without it Litmus's helper is killed at once and leaves the fault in the pod.
+    - expression: "variables.undo || variables.spec.?terminationGracePeriodSeconds.orValue(0) >= 10"
+      message: "a ChaosEngine from Tremor must give Litmus time to revert the fault"
+    - expression: {{ printf "variables.undo || (size(variables.experiments) == 1 && variables.experiments.all(e, e.name in %s && e.all(k, k in ['name', 'spec']) && e.spec.all(k, k == 'components') && e.spec.components.all(k, k == 'env')))" (toJson $litmusExperiments) | quote }}
+      message: "a ChaosEngine from Tremor must run one experiment it knows and set only its environment"
+    - expression: "variables.undo || variables.experiments.all(e, e.spec.components.env.all(v, v.all(k, k in ['name', 'value']) && v.name in variables.settings && v.?value.orValue('').matches(variables.settings[v.name])))"
+      message: "a ChaosEngine from Tremor has a setting that is unknown or does not look like one"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $prefix }}-litmus-guard
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $prefix }}-litmus-guard
+  validationActions: ["Deny"]
+---
+# A ChaosEngine is not made in the namespace it hits, so the rule about the label needs that
+# namespace looked up: one binding hands the policy each namespace Tremor may target.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $prefix }}-litmus-consent
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: Namespace
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["litmuschaos.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE"]
+        resources: ["chaosengines"]
+  matchConditions:
+    - name: tremor-accounts-only
+      expression: {{ printf "request.userInfo.username in %s" (toJson (list $runner $job)) | quote }}
+  validations:
+    - expression: {{ printf "!dyn(object.spec).?selectors.?pods.orValue([]).exists(t, t.?namespace.orValue('') == params.metadata.name) || params.metadata.?labels[?%s].orValue('') == 'allowed'" (squote $label) | quote }}
+      messageExpression: {{ printf "'namespace ' + params.metadata.name + ' is not labelled %s=allowed, so Tremor may not inject faults there'" $label | quote }}
+      message: "the target namespace is not labelled for chaos"
+{{- range .Values.faults.litmus.namespaces }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $prefix }}-litmus-consent-{{ . }}
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+spec:
+  policyName: {{ $prefix }}-litmus-consent
+  paramRef:
+    name: {{ . }}
+    parameterNotFoundAction: Deny
+  validationActions: ["Deny"]
+{{- end }}
 ---
 # The runner can create Jobs that run as {{ include "tremor.jobName" . }}, so without this it could reach
 # that account's rights and any Secret here through a Job of its own making. It may

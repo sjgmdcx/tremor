@@ -126,6 +126,15 @@ The runner is given the result as TREMOR_API_GROUP and passes it to every Job.
 {{- end -}}
 {{- end -}}
 
+{{/* Where Litmus is, from the tool config. The defaults are LitmusConfig's in
+src/tremor/toolconfig.py. */}}
+{{- define "tremor.litmus" -}}
+{{- $cfg := include "tremor.forkConfig" . | fromYaml -}}
+{{- $litmus := default dict (get $cfg "litmus") -}}
+namespace: {{ default "litmus" (get $litmus "namespace") }}
+serviceAccount: {{ default "tremor-litmus" (get $litmus "serviceAccount") }}
+{{- end -}}
+
 {{/* Namespaces a fault may never be bound in. */}}
 {{- define "tremor.checkNamespaces" -}}
 {{- $root := index . 0 -}}
