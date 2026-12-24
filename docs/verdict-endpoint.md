@@ -26,7 +26,7 @@ The answer names the run and never what it saw. Probe URLs and error messages st
 
 Options go in the query. One that is misspelt gets a 400, not a pass:
 
-- `approval=NAME` answers for the run of one `ExperimentApproval`, and never for an earlier run. Use it whenever you know the name. For an approval with a [schedule](runner.md#schedules), it is the latest run on it.
+- `approval=NAME` answers for the run of one `ExperimentApproval`, and never for an earlier run. Use it whenever you know the name. For an approval with a [schedule](runner.md#schedules) or for [runs on demand](run-requests.md), it is the latest run on it. A tool that asked for a run should read its own request's status instead.
 - `require=held` turns `running` into a 503, for a check made once at the end.
 - `require=running` turns `held` into a 503, for a tool that injects its own fault and must stop when nobody is watching any more.
 - `require=steady` asks about this moment and not about the run: 200 while a Job is watching and every probe passed its latest check, even if an earlier failure has refuted the run. It is for tools that inject one fault after another during a single watch, such as [Krkn-AI](krkn-ai.md). The body then also has `steady`. Do not use it to decide whether a hypothesis held.

@@ -12,7 +12,7 @@ Experiments and approvals are Kubernetes resources, so a GitOps tool can deliver
 5. The Job hands its full report to the stores you configure (see [Reports](#reports)).
 6. The Job writes its outcome to its termination message. The runner copies it to the approval status and the Experiment's `lastRun`.
 
-Each approval runs once, and a new run needs a new approval, unless the experiment has a [schedule](#schedules).
+Each approval runs once, and a new run needs a new approval, unless the experiment has a [schedule](#schedules) or the approval is for [runs on demand](#runs-on-demand).
 
 ## Schedules
 
@@ -74,6 +74,10 @@ spec:
 
 `random` works with every fault that picks pods, not only `pod-delete`. Coming from kube-monkey, see [Moving from kube-monkey](kube-monkey.md).
 
+## Runs on demand
+
+An approval can allow a number of runs until a date, and start none itself. A chaos platform, a pipeline or a person then asks for each run with an `ExperimentRunRequest`, and gets its verdict back. The request cannot approve or change anything, and the run stops and restores if whoever asked cancels or goes silent. See [Run requests](run-requests.md).
+
 ## Watch-only runs
 
 An Experiment with an `external` fault injects nothing. Another tool does, and Tremor runs the probes and judges:
@@ -100,6 +104,7 @@ Outside the cluster, `tremor observe` watches the same file. `tremor run` refuse
 - The runner never injects. Jobs run as `tremor-job` with only the permissions their fault needs.
 - No run starts on an approval that nobody on the approvers list signed. One waiting for its second signature is `Pending`.
 - No run starts outside the [change windows](../README.md#change-windows) in the tool config. An approval picked up outside one is `Refused` and spent, so it does not start hours later when nobody is watching. Approve again inside a window.
+- A run that was asked for starts only within the number and date that the approvers signed. It is refused, not kept waiting, when it cannot start at once.
 - One run per blast radius, enforced by a Lease. Node faults share one cluster-wide key.
 - The API server refuses a pod delete or eviction in a namespace not labelled for chaos, and any Job from the runner that is not a run Job. See the [chart README](../deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces).
 - While the [kill switch](../README.md#kill-switch) is on, running Jobs stop and restore, and approvals wait with the reason in their status. They start when it is turned off.
@@ -199,7 +204,8 @@ For plain manifests, run `helm template` with the same arguments. The CRDs alone
 ## Status fields
 
 Experiment: `phase` (AwaitingApproval, Scheduled, Running, Waiting, Completed, Failed, Invalid), `lastRun`, `lastRefusal`, `nextRunAt`, `observedSpecHash`.
-ExperimentApproval: `phase` (Pending, Stale, Scheduled, Waiting, Starting, Running, Completed, Failed, Refused), `job`, `verdict`, `runId`, `reports`, `refusal`. With a schedule, also `scheduledAt`, `schedule.nextRunAt`, `schedule.lastScheduledAt` and `runs`.
+ExperimentApproval: `phase` (Pending, Stale, Ready, Scheduled, Waiting, Starting, Running, Completed, Failed, Refused), `job`, `verdict`, `runId`, `reports`, `refusal`. With a schedule, also `scheduledAt`, `schedule.nextRunAt`, `schedule.lastScheduledAt` and `runs`. With `onDemand`, also `onDemand.runsUsed`, `request` and `runs`.
+ExperimentRunRequest: see [Run requests](run-requests.md#status).
 
 ## Limits
 
