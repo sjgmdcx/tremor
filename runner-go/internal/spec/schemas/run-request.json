@@ -1,0 +1,87 @@
+{
+ "$defs": {
+  "ApprovalMeta": {
+   "properties": {
+    "name": {
+     "type": "string"
+    },
+    "namespace": {
+     "else": {
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "uid": {
+     "else": {
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "type": "object"
+  },
+  "RunRequestSpec": {
+   "additionalProperties": false,
+   "properties": {
+    "cancel": {
+     "type": "boolean"
+    },
+    "experiment": {
+     "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+     "type": "string"
+    },
+    "heartbeatAt": {
+     "else": {
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "heartbeatSeconds": {
+     "maximum": 300,
+     "minimum": 15,
+     "type": "integer"
+    },
+    "requestedBy": {
+     "else": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._:/@-]{0,99}$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    }
+   },
+   "required": [
+    "experiment"
+   ],
+   "type": "object"
+  }
+ },
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "properties": {
+  "metadata": {
+   "$ref": "#/$defs/ApprovalMeta"
+  },
+  "spec": {
+   "$ref": "#/$defs/RunRequestSpec"
+  },
+  "status": {
+   "additionalProperties": true,
+   "type": "object"
+  }
+ },
+ "required": [
+  "metadata",
+  "spec"
+ ],
+ "type": "object"
+}

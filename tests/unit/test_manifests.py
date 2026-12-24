@@ -11,6 +11,7 @@ import yaml
 from tremor import manifests
 from tremor.apigroup import DEFAULT_API_GROUP
 from tremor.cli import main
+from tremor.go_schemas import GO_SCHEMA_DIR
 
 ROOT = Path(__file__).resolve().parents[2]
 #: The one place the default group is written down.
@@ -90,6 +91,8 @@ def test_write_moves_every_dependent_file_to_a_new_group(tmp_path: Path) -> None
     for rel in manifests.generated_paths(root):
         text = (root / rel).read_text(encoding="utf-8")
         assert DEFAULT_API_GROUP not in text, rel
+        if rel.is_relative_to(GO_SCHEMA_DIR):
+            continue  # the Go runner's schemas name no group
         assert "chaos.acme.example" in text, rel
     crd = yaml.safe_load((root / "deploy/crds/experiments.yaml").read_text(encoding="utf-8"))
     assert crd["metadata"]["name"] == "experiments.chaos.acme.example"

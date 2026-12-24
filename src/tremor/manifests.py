@@ -7,6 +7,8 @@ The group is set once (see :mod:`tremor.apigroup`) and these files follow it:
   which reads the group from them, so no template or value names it.
 - ``examples/**/*.tremor.yaml``: only their ``apiVersion`` lines change, so
   comments stay.
+- ``runner-go/internal/spec/schemas/*.json``: what the Go runner validates against
+  (:mod:`tremor.go_schemas`). They do not name the group, but go stale in the same way.
 
 ``--experiments`` also moves the Tremor resources in a fork's own directories.
 
@@ -23,7 +25,7 @@ from pathlib import Path
 
 import yaml
 
-from tremor import crds
+from tremor import crds, go_schemas
 from tremor.resources import retarget_text
 
 GENERATED = (
@@ -65,7 +67,7 @@ def generated_files(
     from tremor.apigroup import api_group
 
     group = group or api_group()
-    files: dict[Path, str] = {}
+    files = go_schemas.schema_files() if (root / "runner-go").is_dir() else {}
     for crd_dir in CRD_DIRS:
         for name, doc in crds.all_crds(group).items():
             files[crd_dir / name] = crd_text(doc)

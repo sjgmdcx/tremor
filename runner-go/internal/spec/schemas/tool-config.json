@@ -1,0 +1,894 @@
+{
+ "$defs": {
+  "AllowedCluster": {
+   "additionalProperties": false,
+   "properties": {
+    "clusterUid": {
+     "type": "string"
+    },
+    "name": {
+     "else": {
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    }
+   },
+   "required": [
+    "clusterUid"
+   ],
+   "type": "object"
+  },
+  "AllowedWindow": {
+   "additionalProperties": false,
+   "properties": {
+    "days": {
+     "items": {
+      "enum": [
+       "mon",
+       "tue",
+       "wed",
+       "thu",
+       "fri",
+       "sat",
+       "sun"
+      ],
+      "type": "string"
+     },
+     "minItems": 1,
+     "type": "array"
+    },
+    "end": {
+     "type": "string"
+    },
+    "name": {
+     "maxLength": 100,
+     "minLength": 1,
+     "type": "string"
+    },
+    "start": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "name",
+    "start",
+    "end"
+   ],
+   "type": "object"
+  },
+  "ApprovalSettings": {
+   "additionalProperties": false,
+   "properties": {
+    "approvers": {
+     "items": {
+      "else": {
+       "type": "string"
+      },
+      "if": {
+       "type": "object"
+      },
+      "then": {
+       "$ref": "#/$defs/Approver"
+      },
+      "type": [
+       "string",
+       "object"
+      ]
+     },
+     "type": "array"
+    },
+    "consoleKey": {
+     "else": {
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "fourEyes": {
+     "type": "boolean"
+    },
+    "validHours": {
+     "maximum": 8760,
+     "minimum": 1,
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "Approver": {
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "maxLength": 253,
+     "type": "string"
+    },
+    "signIn": {
+     "else": {
+      "maxLength": 253,
+      "minLength": 1,
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "sshKeys": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "type": "object"
+  },
+  "BucketReportSettings": {
+   "additionalProperties": false,
+   "properties": {
+    "endpoint": {
+     "else": {
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "name": {
+     "pattern": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$",
+     "type": "string"
+    },
+    "prefix": {
+     "maxLength": 512,
+     "type": "string"
+    },
+    "region": {
+     "else": {
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "type": "object"
+  },
+  "ChangeWindowSettings": {
+   "additionalProperties": false,
+   "properties": {
+    "allowed": {
+     "items": {
+      "$ref": "#/$defs/AllowedWindow"
+     },
+     "type": "array"
+    },
+    "freezes": {
+     "items": {
+      "$ref": "#/$defs/Freeze"
+     },
+     "type": "array"
+    },
+    "timeZone": {
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "ChaosdConfig": {
+   "additionalProperties": false,
+   "properties": {
+    "caFile": {
+     "minLength": 1,
+     "type": "string"
+    },
+    "certFile": {
+     "else": {
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "keyFile": {
+     "else": {
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "port": {
+     "maximum": 65535,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "serverName": {
+     "else": {
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "timeoutSeconds": {
+     "exclusiveMinimum": 0,
+     "maximum": 60,
+     "type": "number"
+    }
+   },
+   "required": [
+    "caFile"
+   ],
+   "type": "object"
+  },
+  "ConsoleSettings": {
+   "additionalProperties": false,
+   "properties": {
+    "signIn": {
+     "else": {
+      "$ref": "#/$defs/ConsoleSignInSettings"
+     },
+     "if": {
+      "type": "null"
+     }
+    }
+   },
+   "type": "object"
+  },
+  "ConsoleSignInSettings": {
+   "additionalProperties": false,
+   "properties": {
+    "claim": {
+     "pattern": "^[A-Za-z0-9_.:/-]{1,200}$",
+     "type": "string"
+    },
+    "clientId": {
+     "maxLength": 512,
+     "minLength": 1,
+     "type": "string"
+    },
+    "issuer": {
+     "type": "string"
+    },
+    "scopes": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "url": {
+     "type": "string"
+    },
+    "viewers": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    }
+   },
+   "required": [
+    "issuer",
+    "clientId",
+    "url"
+   ],
+   "type": "object"
+  },
+  "ControlPlaneFaultConfig": {
+   "additionalProperties": false,
+   "properties": {
+    "enabled": {
+     "type": "boolean"
+    },
+    "maxDurationSeconds": {
+     "maximum": 600,
+     "minimum": 10,
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "EngineSettings": {
+   "additionalProperties": false,
+   "properties": {
+    "allowed": {
+     "else": {
+      "items": {
+       "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+       "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "default": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "load": {
+     "patternProperties": {
+      "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$": {
+       "type": "string"
+      }
+     },
+     "type": "object"
+    },
+    "prefer": {
+     "additionalProperties": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "type": "object"
+    }
+   },
+   "type": "object"
+  },
+  "Freeze": {
+   "additionalProperties": false,
+   "properties": {
+    "from": {
+     "type": "string"
+    },
+    "name": {
+     "maxLength": 100,
+     "minLength": 1,
+     "type": "string"
+    },
+    "reason": {
+     "else": {
+      "maxLength": 500,
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "to": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "name",
+    "from",
+    "to"
+   ],
+   "type": "object"
+  },
+  "GitHubProjectSettings": {
+   "additionalProperties": false,
+   "properties": {
+    "number": {
+     "minimum": 1,
+     "type": "integer"
+    },
+    "owner": {
+     "maxLength": 100,
+     "minLength": 1,
+     "pattern": "^[A-Za-z0-9][A-Za-z0-9-]*$",
+     "type": "string"
+    },
+    "ownerType": {
+     "enum": [
+      "org",
+      "user"
+     ],
+     "type": "string"
+    },
+    "statusField": {
+     "maxLength": 100,
+     "minLength": 1,
+     "type": "string"
+    }
+   },
+   "required": [
+    "owner",
+    "number"
+   ],
+   "type": "object"
+  },
+  "GitHubRunSettings": {
+   "additionalProperties": false,
+   "properties": {
+    "gate": {
+     "enum": [
+      "label",
+      "environment"
+     ],
+     "type": "string"
+    },
+    "project": {
+     "else": {
+      "$ref": "#/$defs/GitHubProjectSettings"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "ref": {
+     "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]*$",
+     "type": "string"
+    },
+    "repo": {
+     "pattern": "^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$",
+     "type": "string"
+    },
+    "workflow": {
+     "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+     "type": "string"
+    }
+   },
+   "required": [
+    "repo"
+   ],
+   "type": "object"
+  },
+  "GitHubTrackerSettings": {
+   "additionalProperties": false,
+   "properties": {
+    "repo": {
+     "pattern": "^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$",
+     "type": "string"
+    }
+   },
+   "required": [
+    "repo"
+   ],
+   "type": "object"
+  },
+  "IncidentIoSinkSettings": {
+   "additionalProperties": false,
+   "properties": {
+    "page": {
+     "type": "boolean"
+    },
+    "url": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "url"
+   ],
+   "type": "object"
+  },
+  "JiraTrackerSettings": {
+   "additionalProperties": false,
+   "properties": {
+    "fieldsFile": {
+     "else": {
+      "minLength": 1,
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "issueType": {
+     "maxLength": 255,
+     "minLength": 1,
+     "type": "string"
+    },
+    "project": {
+     "maxLength": 255,
+     "pattern": "^[A-Z][A-Z0-9_]+$",
+     "type": "string"
+    },
+    "site": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "site",
+    "project"
+   ],
+   "type": "object"
+  },
+  "KomodorSinkSettings": {
+   "additionalProperties": false,
+   "properties": {
+    "url": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "url"
+   ],
+   "type": "object"
+  },
+  "LedgerSettings": {
+   "additionalProperties": false,
+   "properties": {
+    "namespace": {
+     "else": {
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    }
+   },
+   "type": "object"
+  },
+  "MetricsSettings": {
+   "additionalProperties": false,
+   "properties": {
+    "port": {
+     "maximum": 65535,
+     "minimum": 1024,
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "NodeFaultConfig": {
+   "additionalProperties": false,
+   "properties": {
+    "maxNodes": {
+     "maximum": 3,
+     "minimum": 1,
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "OtlpSettings": {
+   "additionalProperties": false,
+   "properties": {
+    "endpoint": {
+     "type": "string"
+    },
+    "resourceAttributes": {
+     "additionalProperties": {
+      "type": "string"
+     },
+     "type": "object"
+    }
+   },
+   "required": [
+    "endpoint"
+   ],
+   "type": "object"
+  },
+  "PagerDutySinkSettings": {
+   "additionalProperties": false,
+   "properties": {
+    "trigger": {
+     "type": "boolean"
+    }
+   },
+   "type": "object"
+  },
+  "ReportSettings": {
+   "additionalProperties": false,
+   "properties": {
+    "bucket": {
+     "else": {
+      "$ref": "#/$defs/BucketReportSettings"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "volume": {
+     "else": {
+      "$ref": "#/$defs/VolumeReportSettings"
+     },
+     "if": {
+      "type": "null"
+     }
+    }
+   },
+   "type": "object"
+  },
+  "RunnerSettings": {
+   "additionalProperties": false,
+   "properties": {
+    "configMap": {
+     "type": "string"
+    },
+    "credentialsSecret": {
+     "else": {
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "engine": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "jobImage": {
+     "else": {
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "jobServiceAccount": {
+     "type": "string"
+    },
+    "jobTtlSeconds": {
+     "maximum": 2592000,
+     "minimum": 60,
+     "type": "integer"
+    },
+    "pollSeconds": {
+     "maximum": 300,
+     "minimum": 2,
+     "type": "integer"
+    },
+    "recoverEverySeconds": {
+     "maximum": 86400,
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "SinkSettings": {
+   "additionalProperties": false,
+   "properties": {
+    "incidentIo": {
+     "else": {
+      "$ref": "#/$defs/IncidentIoSinkSettings"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "komodor": {
+     "else": {
+      "$ref": "#/$defs/KomodorSinkSettings"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "pagerduty": {
+     "else": {
+      "$ref": "#/$defs/PagerDutySinkSettings"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "webhook": {
+     "else": {
+      "$ref": "#/$defs/WebhookSinkSettings"
+     },
+     "if": {
+      "type": "null"
+     }
+    }
+   },
+   "type": "object"
+  },
+  "TelemetrySettings": {
+   "additionalProperties": false,
+   "properties": {
+    "events": {
+     "type": "boolean"
+    },
+    "metrics": {
+     "else": {
+      "$ref": "#/$defs/MetricsSettings"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "otlp": {
+     "else": {
+      "$ref": "#/$defs/OtlpSettings"
+     },
+     "if": {
+      "type": "null"
+     }
+    }
+   },
+   "type": "object"
+  },
+  "TrackerSettings": {
+   "additionalProperties": false,
+   "properties": {
+    "github": {
+     "else": {
+      "$ref": "#/$defs/GitHubTrackerSettings"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "jira": {
+     "else": {
+      "$ref": "#/$defs/JiraTrackerSettings"
+     },
+     "if": {
+      "type": "null"
+     }
+    }
+   },
+   "type": "object"
+  },
+  "VerdictEndpointSettings": {
+   "additionalProperties": false,
+   "properties": {
+    "port": {
+     "maximum": 65535,
+     "minimum": 1024,
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "VolumeReportSettings": {
+   "additionalProperties": false,
+   "properties": {
+    "claim": {
+     "maxLength": 253,
+     "pattern": "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$",
+     "type": "string"
+    },
+    "retentionDays": {
+     "else": {
+      "maximum": 36500,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "if": {
+      "type": "null"
+     }
+    }
+   },
+   "required": [
+    "claim"
+   ],
+   "type": "object"
+  },
+  "WebhookSinkSettings": {
+   "additionalProperties": false,
+   "properties": {
+    "format": {
+     "enum": [
+      "json",
+      "cloudevents"
+     ],
+     "type": "string"
+    },
+    "url": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "url"
+   ],
+   "type": "object"
+  }
+ },
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "additionalProperties": false,
+ "properties": {
+  "allowedContexts": {
+   "items": {
+    "else": {
+     "type": "string"
+    },
+    "if": {
+     "type": "object"
+    },
+    "then": {
+     "$ref": "#/$defs/AllowedCluster"
+    },
+    "type": [
+     "string",
+     "object"
+    ]
+   },
+   "type": "array"
+  },
+  "apiGroup": {
+   "else": {
+    "type": "string"
+   },
+   "if": {
+    "type": "null"
+   }
+  },
+  "approvals": {
+   "$ref": "#/$defs/ApprovalSettings"
+  },
+  "changeWindows": {
+   "$ref": "#/$defs/ChangeWindowSettings"
+  },
+  "chaosd": {
+   "else": {
+    "$ref": "#/$defs/ChaosdConfig"
+   },
+   "if": {
+    "type": "null"
+   }
+  },
+  "console": {
+   "$ref": "#/$defs/ConsoleSettings"
+  },
+  "controlPlaneFaults": {
+   "$ref": "#/$defs/ControlPlaneFaultConfig"
+  },
+  "engines": {
+   "$ref": "#/$defs/EngineSettings"
+  },
+  "githubRuns": {
+   "else": {
+    "$ref": "#/$defs/GitHubRunSettings"
+   },
+   "if": {
+    "type": "null"
+   }
+  },
+  "ledger": {
+   "$ref": "#/$defs/LedgerSettings"
+  },
+  "nodeFaults": {
+   "$ref": "#/$defs/NodeFaultConfig"
+  },
+  "owner": {
+   "else": {
+    "type": "string"
+   },
+   "if": {
+    "type": "null"
+   }
+  },
+  "protectedNamespaces": {
+   "items": {
+    "type": "string"
+   },
+   "type": "array"
+  },
+  "reports": {
+   "$ref": "#/$defs/ReportSettings"
+  },
+  "runner": {
+   "$ref": "#/$defs/RunnerSettings"
+  },
+  "sinks": {
+   "$ref": "#/$defs/SinkSettings"
+  },
+  "telemetry": {
+   "$ref": "#/$defs/TelemetrySettings"
+  },
+  "trackers": {
+   "$ref": "#/$defs/TrackerSettings"
+  },
+  "verdictEndpoint": {
+   "else": {
+    "$ref": "#/$defs/VerdictEndpointSettings"
+   },
+   "if": {
+    "type": "null"
+   }
+  }
+ },
+ "type": "object"
+}
