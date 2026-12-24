@@ -82,6 +82,14 @@ jobs:
         run: |
           helm version --short
           make e2e-chaos-mesh
+      - name: Envoy Gateway engine
+        run: make e2e-envoy-gateway
+      - name: Envoy Gateway state on failure
+        if: failure()
+        run: |
+          kubectl --context kind-tremor -n tremor-edge get gateways,httproutes,backendtrafficpolicies,pods -o yaml || true
+          kubectl --context kind-tremor -n envoy-gateway-system get pods,services -o wide || true
+          kubectl --context kind-tremor -n envoy-gateway-system logs deploy/envoy-gateway --tail=200 || true
       - name: Control-plane faults
         run: make e2e-control-plane
       - name: Upload evidence

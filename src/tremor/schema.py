@@ -677,6 +677,80 @@ class ContainerKillFault(_Fault):
         return f"SIGKILL to container {self.container!r}"
 
 
+class HttpRoute(_Model):
+    """A Gateway API route, by name, in the blast radius's namespace."""
+
+    kind: Literal["HTTPRoute", "GRPCRoute"]
+    name: ObjectName
+
+
+class _HttpFault(_Fault):
+    """A share of the requests to one thing goes wrong in the proxy that carries them.
+
+    The proxy belongs to a service mesh or a gateway. Requests that reach the pods some
+    other way are not touched, and neither is any packet, so this is no substitute for a
+    network fault or the other way round.
+    """
+
+    #: Share of requests to hit, percent.
+    percent: float = Field(ge=0.1, le=100)
+    #: A Service in the blast radius's namespace. Exactly one of this and ``route``.
+    service: DnsLabel | None = None
+    route: HttpRoute | None = None
+
+    @model_validator(mode="after")
+    def _one_target(self) -> _HttpFault:
+        if (self.service is None) == (self.route is None):
+            raise ValueError(
+                f"{getattr(self, 'type', 'fault')} needs exactly one of service or route"
+            )
+        return self
+
+    @property
+    def ref(self) -> str:
+        """What the requests go to, as kubectl writes it, such as ``service/web``."""
+        if self.route is not None:
+            return f"{self.route.kind.lower()}/{self.route.name}"
+        return f"service/{self.service}"
+
+    def _requests(self) -> str:
+        return f"{self.percent:g}% of requests to {self.ref}"
+
+
+class HttpDelayFault(_HttpFault):
+    """Hold requests back before they are passed on."""
+
+    type: Literal["http-delay"]
+    delay: str
+
+    @field_validator("delay")
+    @classmethod
+    def _in_range(cls, value: str) -> str:
+        if not 1 <= _milliseconds(value) <= MAX_LATENCY_MS:
+            raise ValueError(f"delay must be between 1ms and {MAX_LATENCY_MS}ms")
+        return value
+
+    @property
+    def delay_ms(self) -> int:
+        return _milliseconds(self.delay)
+
+    def summary(self) -> str:
+        return f"{self.delay} delay on {self._requests()}"
+
+
+class HttpAbortFault(_HttpFault):
+    """Answer requests with an error instead of passing them on."""
+
+    type: Literal["http-abort"]
+    status: int = Field(ge=400, le=599)
+
+    def summary(self) -> str:
+        return f"HTTP {self.status} instead of an answer to {self._requests()}"
+
+
+HttpFault = HttpDelayFault | HttpAbortFault
+
+
 class ExternalFault(_Model):
     """A fault that another tool injects. Tremor only watches and judges.
 
@@ -713,6 +787,8 @@ Fault = Annotated[
     | NetworkBandwidthFault
     | PodStressFault
     | ContainerKillFault
+    | HttpDelayFault
+    | HttpAbortFault
     | ExternalFault,
     Field(discriminator="type"),
 ]
@@ -731,6 +807,8 @@ WORKLOAD_FAULT_TYPES = frozenset({"scale-down", "rollout-restart"})
 NETWORK_FAULT_TYPES = frozenset(
     {"network-latency", "network-loss", "network-partition", "network-bandwidth"}
 )
+#: Faults on requests, in a mesh's or gateway's proxy. They pick no pods.
+HTTP_FAULT_TYPES = frozenset({"http-delay", "http-abort"})
 IN_POD_FAULT_TYPES = NETWORK_FAULT_TYPES | {"pod-stress", "container-kill"}
 #: Faults that choose some of the blast radius's pods and act on each.
 POD_FAULT_TYPES = IN_POD_FAULT_TYPES | {"pod-delete"}
@@ -907,8 +985,10 @@ class Experiment(_Model):
             raise ValueError(f"percent applies only to faults that pick pods, not {kind!r}")
         if br.opt_in_label is not None and kind not in POD_FAULT_TYPES:
             raise ValueError(f"optInLabel applies only to faults that pick pods, not {kind!r}")
-        if kind == "external" or kind in NODE_FAULT_TYPES | CONTROL_PLANE_FAULT_TYPES:
-            # Another tool, or whatever runs on the node, decides which pods are hit.
+        if kind == "external" or kind in (
+            NODE_FAULT_TYPES | CONTROL_PLANE_FAULT_TYPES | HTTP_FAULT_TYPES
+        ):
+            # Another tool, whatever runs on the node, or the callers decide which are hit.
             for field, given in (
                 ("excludeLabels", bool(br.exclude_labels)),
                 ("podDisruptionBudgets: ignore", br.pod_disruption_budgets == "ignore"),
@@ -1007,6 +1087,10 @@ def is_workload_fault(experiment: Experiment) -> bool:
 
 def is_network_fault(experiment: Experiment) -> bool:
     return experiment.fault.type in NETWORK_FAULT_TYPES
+
+
+def is_http_fault(experiment: Experiment) -> bool:
+    return experiment.fault.type in HTTP_FAULT_TYPES
 
 
 def takes_pods_down(fault: Fault) -> bool:

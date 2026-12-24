@@ -44,6 +44,7 @@ FAULT_ROLES = {
     "rollout-restart",
     "network",
     "pod-stress",
+    "envoy-gateway",
 }
 
 
@@ -221,6 +222,7 @@ def test_no_wildcards_and_no_secrets_anywhere(tmp_path: Path) -> None:
             "rolloutRestart": {"namespaces": ["d"]},
             "network": {"namespaces": ["e"]},
             "podStress": {"namespaces": ["f"]},
+            "envoyGateway": {"namespaces": ["h"]},
             "nodeCordon": {"enabled": True},
             "nodeDrain": {"enabled": True},
             "nodeStop": {"enabled": True},
@@ -587,7 +589,7 @@ def _expressions(policy: dict[str, Any]) -> str:
 def test_every_policy_matches_only_tremors_own_accounts(tmp_path: Path) -> None:
     """A guard rail for Tremor must never block anyone else's deletes."""
     policies = of_kind(render(tmp_path), "ValidatingAdmissionPolicy")
-    assert len(policies) == 6
+    assert len(policies) == 7
     for policy in policies:
         (condition,) = policy["spec"]["matchConditions"]
         assert "request.userInfo.username in" in condition["expression"]
@@ -853,12 +855,13 @@ def test_events_may_be_created_only_where_faults_are(tmp_path: Path) -> None:
         "podStress": {"namespaces": ["search"]},
         "scaleDown": {"namespaces": ["api"]},
         "rolloutRestart": {"namespaces": ["web"]},
+        "envoyGateway": {"namespaces": ["edge"]},
     }
     # A new namespaced fault belongs in this test.
     defaults = yaml.safe_load((CHART / "values.yaml").read_text(encoding="utf-8"))["faults"]
     assert set(faults) == {name for name, fault in defaults.items() if "namespaces" in fault}
     rbac = Rbac(render(tmp_path, {"faults": faults}))
-    for ns in ("shop", "cart", "pay", "search", "api", "web"):
+    for ns in ("shop", "cart", "pay", "search", "api", "web", "edge"):
         assert rbac.can(JOB, "create", "events", namespace=ns)
         assert not rbac.can(JOB, "patch", "events", namespace=ns)
         assert not rbac.can(RUNNER, "create", "events", namespace=ns)
@@ -896,6 +899,51 @@ changeWindows:
 
 
 POD_FAULTS = ("podDelete", "podDeleteChaosMesh", "network", "podStress")
+
+
+def test_envoy_gateway_faults_and_their_recovery(tmp_path: Path) -> None:
+    rbac = Rbac(render(tmp_path, {"faults": {"envoyGateway": {"namespaces": ["shop"]}}}))
+    policy = {"group": "gateway.envoyproxy.io", "namespace": "shop"}
+    for verb in ("get", "list", "create", "delete"):
+        assert rbac.can(JOB, verb, "backendtrafficpolicies", **policy)
+        elsewhere = {**policy, "namespace": "default"}
+        assert not rbac.can(JOB, verb, "backendtrafficpolicies", **elsewhere)
+    # A policy somebody else owns is never changed, and neither is a route.
+    for verb in ("update", "patch"):
+        assert not rbac.can(JOB, verb, "backendtrafficpolicies", **policy)
+    routes = {"group": "gateway.networking.k8s.io", "namespace": "shop"}
+    for kind in ("httproutes", "grpcroutes"):
+        assert rbac.can(JOB, "get", kind, **routes)
+        for verb in ("create", "update", "patch", "delete"):
+            assert not rbac.can(JOB, verb, kind, **routes)
+    assert rbac.can(JOB, "get", "services", namespace="shop")
+    assert rbac.can(JOB, "list", "pods", namespace="shop")
+    assert rbac.can(JOB, "get", "deployments", group="apps", namespace="shop")
+    assert not rbac.can(JOB, "delete", "pods", namespace="shop")
+    # tremor recover runs in the runner, so it may delete a policy a dead Job left.
+    assert rbac.can(RUNNER, "delete", "backendtrafficpolicies", **policy)
+    assert not rbac.can(RUNNER, "create", "backendtrafficpolicies", **policy)
+
+
+def test_envoy_gateway_faults_refuse_protected_namespaces(tmp_path: Path) -> None:
+    values = {**base_values(), "faults": {"envoyGateway": {"namespaces": ["kube-system"]}}}
+    result = render_raw(values, tmp_path)
+    assert result.returncode != 0
+    assert "kube-system" in result.stderr
+
+
+def test_tremor_may_only_make_policies_that_are_faults(tmp_path: Path) -> None:
+    """The right to create one would otherwise be the right to reroute or throttle traffic."""
+    policy = _policy(render(tmp_path), "envoy-gateway-guard")
+    (rule,) = policy["spec"]["matchConstraints"]["resourceRules"]
+    assert rule["apiGroups"] == ["gateway.envoyproxy.io"]
+    assert rule["operations"] == ["CREATE", "UPDATE", "DELETE"]
+    text = _expressions(policy)
+    assert f"{api_group()}/chaos" in text
+    assert "faultInjection" in text
+    # Deleting is how the fault is undone, so it needs no label on the namespace, but only
+    # Tremor's own policies may go.
+    assert "app.kubernetes.io/managed-by" in text
 
 
 @pytest.mark.parametrize("fault", [*POD_FAULTS, "scaleDown", "rolloutRestart"])

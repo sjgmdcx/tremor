@@ -30,6 +30,7 @@ Tremor then checks the system is healthy, injects the fault, watches the probes,
 | `network-latency`, `network-loss`, `network-partition`, `network-bandwidth` | Delays, drops, cuts or caps pods' traffic, or only their traffic with [the API server](docs/api-server-loss.md) | Chaos Mesh only | On kind |
 | `pod-stress` | Uses up CPU or memory inside one container of a pod | Chaos Mesh only | On kind |
 | `container-kill` | Kills one container and leaves the pod in place | Chaos Mesh only | On kind |
+| `http-delay`, `http-abort` | Holds back, or answers with an error, a share of the HTTP requests to a route | [Envoy Gateway](#http-faults) | On kind |
 | `node-cordon` | Marks nodes unschedulable | Tremor | On kind |
 | `node-drain` | Cordons nodes and evicts their pods | Tremor | On kind |
 | `node-stop` | Stops the VM behind a node (AWS EC2 only) | Tremor, through the EC2 API | Against a fake only |
@@ -38,7 +39,7 @@ Tremor then checks the system is healthy, injects the fault, watches the probes,
 | `control-plane-stop` | Stops the scheduler or controller manager (kind only) | Tremor | On kind |
 | `external` | Nothing. Another tool injects, and Tremor [watches and judges](docs/runner.md#watch-only-runs) | Any other tool | On kind, with `kubectl` as the other tool |
 
-Network faults, pod stress and container kill need `--engine chaos-mesh`. See [Network faults](#network-faults) and [Pod stress and container kill](#pod-stress-and-container-kill). Node faults are refused until an operator allows the cluster, and control-plane faults also have to be switched on. See [Node faults](#node-faults) and [Control-plane faults](#control-plane-faults). For any other fault, an external tool can inject while Tremor watches and judges. See [Observe mode](#observe-mode).
+Network faults, pod stress and container kill need `--engine chaos-mesh`. See [Network faults](#network-faults) and [Pod stress and container kill](#pod-stress-and-container-kill). HTTP faults need an engine that carries the requests, and work where no privileged pod may run. See [HTTP faults](#http-faults). Node faults are refused until an operator allows the cluster, and control-plane faults also have to be switched on. See [Node faults](#node-faults) and [Control-plane faults](#control-plane-faults). For any other fault, an external tool can inject while Tremor watches and judges. See [Observe mode](#observe-mode).
 
 ### Who it is for
 
@@ -69,7 +70,7 @@ Whether this gap matters to enough teams is an open question we are testing, not
 ### Where it is going
 
 - Letting the chaos platforms you already use start a Tremor experiment as one of their own steps and read back its verdict, so Tremor adds to them rather than replacing them. The first candidates are platforms that can run a custom step, such as Steadybit, Harness and Chaos Mesh workflows. A platform would only ask for a run. It could not approve one, and Tremor's own limits would still apply. None of this is built yet.
-- More fault types, such as DNS and HTTP faults.
+- More fault types, such as DNS faults.
 - Starting and stopping runs from the [console](docs/console.md).
 - Ready-made experiments for more components.
 
@@ -84,7 +85,7 @@ Needs Python 3.10+, [uv](https://docs.astral.sh/uv/), Docker, [kind](https://kin
 
 ```sh
 uv sync
-make kind-up            # kind cluster "tremor", Kubernetes v1.37.0, NodePorts 30080/30081 on localhost
+make kind-up            # kind cluster "tremor", Kubernetes v1.37.0, NodePorts 30080 to 30082 on localhost
 make experiment         # 3-replica app loses a pod; the hypothesis should hold
 make abort-demo         # 1-replica app loses its pod; the probe fails, the run aborts and restores
 make experiment-chaos-mesh   # same experiment, with Chaos Mesh injecting the fault (needs helm)
@@ -161,7 +162,7 @@ blastRadius:
 | `workloadRef` | The pods of one Deployment or StatefulSet, found through its own selector |
 | `optInLabel` | Only pods with this label, `key` or `key=value`, are touched, watched or counted. For faults that pick pods. Put it in the workload's pod template: a pod labelled by hand is replaced by one without it, and the restore then fails |
 | `excludeLabels` | Pods with any of these labels, each `key` or `key=value`, are never touched, watched or counted. The same goes for the peers of a network fault |
-| `percent` | Hit this share of the running pods, a whole number from 1 to 100. Only for faults that pick pods, not for workload, node, control-plane or `external` faults |
+| `percent` | Hit this share of the running pods, a whole number from 1 to 100. Only for faults that pick pods, not for HTTP, workload, node, control-plane or `external` faults |
 | `maxPods` | The most pods to hit, up to 10. Defaults to 1, or to 10 with `percent` |
 | `podDisruptionBudgets` | `respect` or `ignore`, see below |
 
@@ -175,7 +176,7 @@ blastRadius:
 | `network-partition` and 100% `network-loss`, without `peer` | Every pod hit, as each fails its readiness probe |
 | `scale-down` | The replicas removed |
 | `rollout-restart` | The most its update strategy takes down at once |
-| Other network faults, `pod-stress` | None. The pods stay up, though one that gets too slow can still go unready |
+| Other network faults, `pod-stress`, `http-delay`, `http-abort` | None. The pods stay up, though one that gets too slow can still go unready |
 | `node-drain` | Kubernetes itself, as it evicts |
 | Other node faults, control-plane faults | None. They are not checked |
 
@@ -341,7 +342,7 @@ What it does not do yet:
 - **Nothing runs `tremor recover` for you.** The in-cluster runner calls it on start-up and every `recoverEverySeconds`. Outside the cluster, run it by hand or from CI after a run that did not finish.
 - **It does not wait for pods.** It undoes the changes and reports. It does not judge whether the blast radius recovered, because it has no experiment file.
 - **Clocks.** Staleness compares the heartbeat with the clock of the machine running recover. A clock more than `--stale-seconds` ahead could treat a live run as orphaned.
-- **Verification.** CI kills `tremor run` with SIGKILL mid-fault and then runs `tremor recover` for native pod delete, scale-down, rollout restart, Chaos Mesh pod kill, a Chaos Mesh network fault, Chaos Mesh pod stress, cordon, drain and the kind control-plane stop. A runtime outage is also killed this way, with chaosd stopped as well, to show the node restarts containerd alone. Host stress is killed this way too. VM start is tested against a fake only, like the fault itself. CI kills the process, not a runner pod, so recovery after a lost runner pod is not tested on a cluster.
+- **Verification.** CI kills `tremor run` with SIGKILL mid-fault and then runs `tremor recover` for native pod delete, scale-down, rollout restart, Chaos Mesh pod kill, a Chaos Mesh network fault, Chaos Mesh pod stress, an HTTP delay through Envoy Gateway, cordon, drain and the kind control-plane stop. A runtime outage is also killed this way, with chaosd stopped as well, to show the node restarts containerd alone. Host stress is killed this way too. VM start is tested against a fake only, like the fault itself. CI kills the process, not a runner pod, so recovery after a lost runner pod is not tested on a cluster.
 - **A lost cluster or a lost ledger.** If the cluster's API is gone, the ledger is gone with it. Deleting a ledger ConfigMap by hand removes the only record outside the run report.
 
 ## Run record
@@ -826,6 +827,61 @@ As with network faults, only Chaos Mesh can inject these, the native engine refu
 
 **Tested.** CI runs CPU stress, memory stress, an out-of-memory kill and a container kill on kind with Kubernetes 1.35, 1.36 and 1.37. It reads CPU and memory use from the container's cgroup, and restart counts from the pods.
 
+## HTTP faults
+
+HTTP faults go wrong with requests, not pods. They answer questions such as "does the app cope when one checkout call in ten fails?"
+
+| Fault | Settings | What it does |
+| --- | --- | --- |
+| `http-delay` | `delay`, such as `200ms` or `1s`, at most 30s | Holds requests back before passing them on |
+| `http-abort` | `status`, 400 to 599 | Answers with that status, and the request never reaches a pod |
+
+Both need `percent`, the share of requests to hit, from 0.1 to 100.
+
+```yaml
+fault:
+  type: http-abort
+  engine: envoy-gateway
+  status: 503
+  percent: 10
+  route:                      # in the blast radius's namespace
+    kind: HTTPRoute           # or GRPCRoute
+    name: checkout
+blastRadius:
+  namespace: shop
+  labelSelector: app=checkout # every pod behind the route
+```
+
+**They are not network faults.** `network-latency` delays packets on a pod's network, whoever sent them. `http-delay` delays requests in the proxy that carries them, so calls that reach the pods some other way are untouched. Tremor never swaps one for the other.
+
+**No privileged pod is needed.** The proxy already carries the traffic and is told to misbehave through the Kubernetes API. So these faults work on clusters that enforce Pod Security `restricted` and refuse Chaos Mesh's daemon, such as a hardened Talos cluster.
+
+**The blast radius is watched, not picked.** `labelSelector` or `workloadRef` say which pods to judge. `maxPods`, `percent` (of pods), `excludeLabels` and `podDisruptionBudgets` do not apply, because no pod is chosen.
+
+### Through Envoy Gateway
+
+`--engine envoy-gateway` creates one `BackendTrafficPolicy` that targets the route, waits for Envoy Gateway to accept it, and deletes it on an abort, at restore or in `tremor recover`. It changes nobody else's object. Try it on kind:
+
+```sh
+make kind-up envoy-gateway-up
+uv run tremor run examples/kind/envoy-gateway/delay.tremor.yaml --context kind-tremor
+```
+
+**Checked first, on dry runs too:**
+
+- **Every running pod behind the route is in the blast radius.** Otherwise the approver was shown less than the fault can hurt. The route's backends must be Services in its own namespace.
+- **The route has no `BackendTrafficPolicy` of its own**, nor one on a single rule. Envoy Gateway applies only one to a route, so the fault would be ignored or would displace yours. A policy on the Gateway is fine: Tremor's asks to be merged with it, so its timeouts, retries and limits stay in force.
+
+What to know before using it:
+
+- **Only requests through the Gateway are hit.** Pods that call the Service directly are not affected.
+- **Every Gateway that serves the route is hit**, if Envoy Gateway manages it. The report lists them. Gateways run by anything else carry on as normal.
+- **Nothing ends the fault by itself.** A `BackendTrafficPolicy` has no expiry. If Tremor is killed, the fault stays until `tremor recover` deletes it. The in-cluster runner does that for its own Jobs.
+- **A fault set on the Gateway's own policy** is merged with Tremor's, so do not run both.
+- **A GRPCRoute** gets an HTTP status from `http-abort`. gRPC status codes cannot be set.
+
+**Tested.** CI runs delay, abort, an early stop and `tremor recover` after a SIGKILL on kind with Kubernetes 1.35, 1.36 and 1.37 and Envoy Gateway 1.10, and measures the answers while each fault is on. A GRPCRoute, and a route on several Gateways, are covered by unit tests only.
+
 ## Node faults
 
 Node faults act on whole nodes rather than pods. They are the riskiest thing Tremor does, so they only run when every guard rail below passes. What CI proves is stated per fault.
@@ -1159,6 +1215,7 @@ The report and the plan name the engine and the setting that chose it.
 | --- | --- | --- | --- |
 | Native | `--engine kubernetes` (default) | Deletes pods, scales and restarts workloads, and cordons and drains nodes, through the Kubernetes API. Uses the EC2 API for `node-stop`, chaosd for `host-stress` and `runtime-outage`, and docker for `control-plane-stop` | A kubeconfig, or a service account in a pod. AWS credentials, chaosd or docker for the faults that use them |
 | Chaos Mesh | `--engine chaos-mesh` | Creates a `PodChaos`, `StressChaos` or `NetworkChaos` object, waits for the controller to report it injected, and deletes it afterwards | [Chaos Mesh](https://chaos-mesh.org/) 2.8 already installed in the cluster |
+| Envoy Gateway | `--engine envoy-gateway` | Creates a `BackendTrafficPolicy` on a route for the [HTTP faults](#through-envoy-gateway), waits until it is accepted, and deletes it afterwards | [Envoy Gateway](https://gateway.envoyproxy.io/) already serving the route. CI uses 1.10 |
 
 Chaos Mesh 2.8 lists Kubernetes 1.35 to 1.37 as supported, and CI installs it with helm on kind for each of those versions and runs the pod-kill, container-kill, stress and network experiments through it. Snapshots, dry-run target selection and the restore wait use the Kubernetes API for every engine, so the evidence is judged the same way whatever injected the fault.
 
@@ -1202,7 +1259,7 @@ engines:
 
 It is imported only when something names it, except by `tremor engines`, which imports them all. Its code runs with Tremor's rights, so install only what you trust. An engine can inject only the fault types in Tremor's schema. For runs in the cluster its code must also be in the runner image, which the image workflow does not do for you. See the [fork guide](docs/fork-guide.md#engines-of-your-own).
 
-An engine that ships with Tremor goes in `src/tremor/engines/builtin.py` and in `ENGINES` in `tests/unit/test_engine_contract.py`. Every engine must pass that contract suite: snapshot, respecting the blast radius, dry runs that change nothing, a repeatable halt, and a restore that returns a result instead of raising. Engines that need an external service should add an opt-in end-to-end test like `tests/integration/test_chaos_mesh.py`.
+An engine that ships with Tremor goes in `src/tremor/engines/builtin.py` and, if it injects `pod-delete`, in `ENGINES` in `tests/unit/test_engine_contract.py`. Every engine must meet that contract, with tests of its own where the suite does not fit, as for Envoy Gateway: snapshot, respecting the blast radius, dry runs that change nothing, a repeatable halt, and a restore that returns a result instead of raising. Engines that need an external service should add an opt-in end-to-end test like `tests/integration/test_chaos_mesh.py`.
 
 ## Design
 
@@ -1216,12 +1273,13 @@ An engine that ships with Tremor goes in `src/tremor/engines/builtin.py` and in 
 make check                      # ruff, ruff format, mypy (strict), pytest
 make kind-up && make e2e        # opt-in end-to-end tests against kind, including the abort path
 make e2e-chaos-mesh             # installs Chaos Mesh with helm, then runs the Chaos Mesh tests
+make e2e-envoy-gateway          # installs Envoy Gateway with helm, then runs the HTTP fault tests
 make kind-nodes-up && make e2e-nodes   # node faults on a separate two-worker kind cluster
 make e2e-control-plane                 # control-plane faults on the "tremor" cluster; needs docker
 make psa-check                         # the example runner pod is admitted under Pod Security restricted
 ```
 
-Unit tests use fake Kubernetes clients and need no cluster. CI runs unit tests on Python 3.10 to 3.13 and the end-to-end tests, for the native engine, Chaos Mesh, node faults and control-plane faults, on kind with Kubernetes 1.35, 1.36 and 1.37. It also installs the Helm chart on kind with 1.35 and 1.37.
+Unit tests use fake Kubernetes clients and need no cluster. CI runs unit tests on Python 3.10 to 3.13 and the end-to-end tests, for the native engine, Chaos Mesh, Envoy Gateway, node faults and control-plane faults, on kind with Kubernetes 1.35, 1.36 and 1.37. It also installs the Helm chart on kind with 1.35 and 1.37.
 
 ### Live GitHub tests
 

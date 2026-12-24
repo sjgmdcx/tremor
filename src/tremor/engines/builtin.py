@@ -1,7 +1,8 @@
 """The engines that ship with Tremor, and what each can do.
 
 ``kubernetes`` is Tremor's own: the Kubernetes API, with EC2, chaosd or docker for the
-faults that need them. ``chaos-mesh`` drives an installed Chaos Mesh.
+faults that need them. ``chaos-mesh`` drives an installed Chaos Mesh, and ``envoy-gateway``
+an installed Envoy Gateway.
 
 Each fault lists its fields by hand. A field added to the schema is then refused until
 somebody has made an engine honour it, and says so here.
@@ -9,7 +10,7 @@ somebody has made an engine honour it, and says so here.
 
 from __future__ import annotations
 
-from tremor.engines.base import CHAOS_MESH_ENGINE, NATIVE_ENGINE, Engine
+from tremor.engines.base import CHAOS_MESH_ENGINE, ENVOY_GATEWAY_ENGINE, NATIVE_ENGINE, Engine
 from tremor.engines.registry import EngineRequest, EngineSpec, FaultSupport, UndoMethod
 from tremor.schema import (
     CONTROL_PLANE_FAULT_TYPES,
@@ -72,6 +73,12 @@ def _chaos_mesh(request: EngineRequest) -> Engine:
     return ChaosMeshEngine.from_kubeconfig(context=request.context)
 
 
+def _envoy_gateway(request: EngineRequest) -> Engine:
+    from tremor.engines.envoy_gateway import EnvoyGatewayEngine
+
+    return EnvoyGatewayEngine.from_kubeconfig(context=request.context)
+
+
 def _chaos_mesh_check(experiment: Experiment) -> None:
     from tremor.engines.chaos_mesh import check_supported
 
@@ -131,4 +138,16 @@ CHAOS_MESH = EngineSpec(
     check=_chaos_mesh_check,
 )
 
-SPECS = {spec.name: spec for spec in (KUBERNETES, CHAOS_MESH)}
+_ROUTE = ("fault.route.kind", "fault.route.name")
+
+ENVOY_GATEWAY = EngineSpec(
+    name=ENVOY_GATEWAY_ENGINE,
+    needs="Envoy Gateway in the cluster, serving the route",
+    faults={
+        "http-delay": _support(*_WATCHED, *_ROUTE, "fault.delay", "fault.percent"),
+        "http-abort": _support(*_WATCHED, *_ROUTE, "fault.status", "fault.percent"),
+    },
+    build=_envoy_gateway,
+)
+
+SPECS = {spec.name: spec for spec in (KUBERNETES, CHAOS_MESH, ENVOY_GATEWAY)}

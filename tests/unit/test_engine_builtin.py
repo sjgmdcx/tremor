@@ -10,6 +10,7 @@ from tremor.engines import builtin
 from tremor.engines.base import RecordsUndo
 from tremor.engines.chaos_mesh import ChaosMeshEngine
 from tremor.engines.control_plane import ControlPlaneEngine
+from tremor.engines.envoy_gateway import EnvoyGatewayEngine
 from tremor.engines.kubernetes import KubernetesEngine
 from tremor.engines.nodes import NodeEngine
 from tremor.engines.registry import EngineRequest
@@ -23,6 +24,7 @@ CLASSES: list[Any] = [
     WorkloadEngine,
     ControlPlaneEngine,
     ChaosMeshEngine,
+    EnvoyGatewayEngine,
 ]
 NATIVE = {
     "pod-delete": KubernetesEngine,
@@ -83,3 +85,12 @@ def test_chaos_mesh_runs_all_it_declares(
 ) -> None:
     builtin.CHAOS_MESH.start(_request(valid_yaml, fault_type))
     assert [cls for cls, _ in built] == [ChaosMeshEngine]
+
+
+@pytest.mark.parametrize("fault_type", sorted(builtin.ENVOY_GATEWAY.faults))
+def test_envoy_gateway_runs_all_it_declares(
+    valid_yaml: str, built: list[tuple[type, dict[str, Any]]], fault_type: str
+) -> None:
+    engine = builtin.ENVOY_GATEWAY.start(_request(valid_yaml, fault_type))
+    assert built == [(EnvoyGatewayEngine, {"context": "ctx"})]
+    assert isinstance(engine, RecordsUndo)

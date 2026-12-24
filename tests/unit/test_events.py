@@ -54,6 +54,9 @@ class FakeEventApi:
             spec=SimpleNamespace(selector=selector),
         )
 
+    def read_namespaced_service(self, name: str, namespace: str, **_: Any) -> Any:
+        return SimpleNamespace(metadata=SimpleNamespace(name=name, uid=f"uid-{name}"))
+
     read_namespaced_stateful_set = read_namespaced_deployment
 
     def create_namespaced_event(self, namespace: str, body: dict[str, Any], **_: Any) -> Any:
@@ -254,3 +257,39 @@ def test_the_pods_of_a_workload_are_found_for_their_uids(valid_yaml: str) -> Non
     assert (result.verdict.value, problem) == ("held", None)
     assert api.selectors == ["app=demo,!keep"]
     assert api.events[0][1]["involvedObject"]["uid"] == "uid-demo-a"
+
+
+@pytest.mark.parametrize(
+    ("target", "ref", "involved"),
+    [
+        (
+            {"service": "web"},
+            "service/web",
+            {"apiVersion": "v1", "kind": "Service", "name": "web", "uid": "uid-web"},
+        ),
+        (
+            {"route": {"kind": "HTTPRoute", "name": "web"}},
+            "httproute/web",
+            {"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute", "name": "web"},
+        ),
+    ],
+)
+def test_an_http_fault_is_reported_on_what_the_requests_go_to(
+    valid_yaml: str, target: dict[str, Any], ref: str, involved: dict[str, Any]
+) -> None:
+    data = yaml.safe_load(valid_yaml)
+    data["fault"] = {"type": "http-delay", "delay": "1s", "percent": 10, **target}
+    api = FakeEventApi()
+    events = TargetEvents(api, api, parse_experiment(yaml.safe_dump(data)), "run1")
+    events.phase("steady-state")
+    events.injected(
+        Injection(
+            engine="mesh",
+            fault_type="http-delay",
+            targets=[ref],
+            started_at=datetime.now(timezone.utc),
+        )
+    )
+    assert events.close(5) is None
+    ((_, event),) = api.events
+    assert event["involvedObject"] == {**involved, "namespace": "tremor-demo"}

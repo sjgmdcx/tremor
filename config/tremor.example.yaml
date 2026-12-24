@@ -142,7 +142,9 @@ engines: {}
 #   default: chaos-mesh
 #   prefer:
 #     pod-delete: kubernetes
-#   allowed: [kubernetes, chaos-mesh]   # unset means every engine
+#     http-delay: envoy-gateway
+#     http-abort: envoy-gateway
+#   allowed: [kubernetes, chaos-mesh, envoy-gateway]   # unset means every engine
 #   load:                               # engines of your own; see docs/fork-guide.md
 #     acme: acme_chaos.engine:ENGINE
 

@@ -98,6 +98,8 @@ spec:
                     - network-bandwidth
                     - pod-stress
                     - container-kill
+                    - http-delay
+                    - http-abort
                     - external
               blastRadius:
                 type: object

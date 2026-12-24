@@ -6,7 +6,14 @@ from pathlib import Path
 
 from tremor.external import ExternalRun
 from tremor.runner import ProbeResult, RunResult, RunStatus
-from tremor.schema import BlastRadius, ContainerKillFault, ExternalFault, InPodFault
+from tremor.schema import (
+    ContainerKillFault,
+    Experiment,
+    ExternalFault,
+    HttpFault,
+    InPodFault,
+    is_http_fault,
+)
 
 #: Above this many probe results the Markdown timeline lists failures only.
 TIMELINE_FULL_LIMIT = 50
@@ -80,6 +87,8 @@ _VERBS = {
     "network-latency": ("Delayed traffic of", "Would delay traffic of"),
     "network-loss": ("Dropped packets of", "Would drop packets of"),
     "network-partition": ("Cut off", "Would cut off"),
+    "http-delay": ("Delayed requests to", "Would delay requests to"),
+    "http-abort": ("Aborted requests to", "Would abort requests to"),
     "network-bandwidth": ("Limited the bandwidth of", "Would limit the bandwidth of"),
 }
 
@@ -122,7 +131,8 @@ def describe_approval(result: RunResult) -> str:
     )
 
 
-def _blast_radius(br: BlastRadius, enforced: bool) -> str:
+def _blast_radius(exp: Experiment, enforced: bool) -> str:
+    br = exp.blast_radius
     parts = [f"namespace `{br.namespace}`"]
     if br.workload_ref is not None:
         parts.append(f"`{br.workload_ref.ref}`")
@@ -134,6 +144,8 @@ def _blast_radius(br: BlastRadius, enforced: bool) -> str:
         parts.append(f"not labelled {_code_list(br.exclude_labels)}")
     if not enforced:
         return ", ".join([*parts, "not enforced"])
+    if is_http_fault(exp):
+        return ", ".join([*parts, "watched, no pod is picked"])
     if br.percent is not None:
         parts.append(f"{br.percent}% of the pods")
     parts.append(f"max {br.max_pods} pod(s)")
@@ -144,7 +156,6 @@ def _blast_radius(br: BlastRadius, enforced: bool) -> str:
 
 def render_markdown(result: RunResult) -> str:
     exp = result.experiment
-    br = exp.blast_radius
     elapsed = (result.finished_at - result.started_at).total_seconds()
     lines = [
         f"# {exp.metadata.name}",
@@ -187,7 +198,7 @@ def render_markdown(result: RunResult) -> str:
         f"| Fault | {exp.fault.type} |",
         *(
             [f"| Effect | {_cell(exp.fault.summary())} |"]
-            if isinstance(exp.fault, InPodFault | ExternalFault)
+            if isinstance(exp.fault, InPodFault | HttpFault | ExternalFault)
             else []
         ),
         *(
@@ -204,7 +215,7 @@ def render_markdown(result: RunResult) -> str:
             if result.external_run is not None
             else []
         ),
-        f"| Blast radius | {_blast_radius(br, result.blast_radius_enforced)} |",
+        f"| Blast radius | {_blast_radius(exp, result.blast_radius_enforced)} |",
         *([f"| Nodes | {_code_list(exp.nodes.names)} |"] if exp.nodes is not None else []),
         f"| Duration | {elapsed:.1f}s, within a watch of {exp.duration_seconds}s |"
         if result.scenario is not None
