@@ -417,6 +417,40 @@ def test_a_fault_goes_with_its_pod(valid_yaml: str, replaced: bool) -> None:
     assert rig.engine.restore(exp, None).ok
 
 
+@pytest.mark.parametrize("fault", [CPU, MEMORY], ids=_id)
+def test_stress_goes_with_its_container(valid_yaml: str, fault: dict[str, Any]) -> None:
+    """Litmus cannot always tell that the kernel killed the stress, and then says nothing."""
+    rig = Rig(never_reverted=("demo-a", "demo-b", "demo-c"))
+    exp = _exp(valid_yaml, fault)
+    (target,) = rig.engine.inject(exp).targets
+    (action,) = rig.recorded
+    assert not rig.engine.restore(exp, None).ok
+    with pytest.raises(EngineError, match="did not confirm"):
+        _undoer(rig)(action)
+    for found in rig.core.pods:
+        if found.metadata.name == target:
+            found.status.container_statuses[0].restart_count += 1
+    assert rig.engine.restore(exp, None).ok
+    assert rig.litmus.results == {}
+
+
+@pytest.mark.parametrize("fault", [LATENCY, MEMORY], ids=_id)
+def test_recover_knows_what_a_container_restart_ends(
+    valid_yaml: str, fault: dict[str, Any]
+) -> None:
+    rig = Rig(never_reverted=("demo-a", "demo-b", "demo-c"))
+    rig.engine.inject(_exp(valid_yaml, fault))
+    (action,) = rig.recorded
+    for found in rig.core.pods:
+        found.status.container_statuses[0].restart_count += 1
+    if fault is MEMORY:
+        assert _undoer(rig)(action)[0] == "undone"
+        return
+    # A network fault belongs to the pod, and outlives its containers.
+    with pytest.raises(EngineError, match="did not confirm"):
+        _undoer(rig)(action)
+
+
 def test_restore_fails_while_litmus_still_holds_the_engine(valid_yaml: str) -> None:
     rig = Rig()
     exp = _exp(valid_yaml, LATENCY)
