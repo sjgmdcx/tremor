@@ -211,11 +211,16 @@ class _Toxiproxies:
             raise EngineError(f"port {port} of pod {pod} is not a Toxiproxy API")
         return str(answer["version"])
 
-    def proxy(self, namespace: str, pod: str, port: int, proxy: str) -> dict[str, Any]:
-        status, answer = self._call("GET", namespace, pod, port, f"/proxies/{proxy}")
-        if status == 404 or not isinstance(answer, dict):
+    def toxics(self, namespace: str, pod: str, port: int, proxy: str) -> list[str]:
+        """The names of the toxics on a proxy.
+
+        ``/proxies/<name>`` would say more. But an admission policy cannot see the HTTP
+        method, and letting Tremor read that path would let it delete the proxy as well.
+        """
+        status, answer = self._call("GET", namespace, pod, port, f"/proxies/{proxy}/toxics")
+        if status == 404 or not isinstance(answer, list):
             raise EngineError(f"there is no proxy {proxy!r} in pod {pod}: {_said(answer)}")
-        return answer
+        return sorted(str(toxic.get("name")) for toxic in answer)
 
     def add(self, namespace: str, pod: str, port: int, proxy: str, toxic: dict[str, Any]) -> None:
         path = f"/proxies/{proxy}/toxics"
@@ -372,13 +377,11 @@ class ToxiproxyEngine:
             )
         self._pods.eligible(experiment)
         behind = self._proxy_pods(namespace, proxy)
-        found = [self._inspect(namespace, p.metadata.name, proxy) for p in behind]
+        versions = {self._inspect(namespace, p.metadata.name, proxy) for p in behind}
         details: dict[str, Any] = {
             "namespace": namespace,
             "pods": [p.metadata.name for p in behind],
-            "listens": sorted({f["listen"] for f in found}),
-            "upstreams": sorted({f["upstream"] for f in found}),
-            "versions": sorted({f["version"] for f in found}),
+            "versions": sorted(versions),
         }
         if not dry_run:
             name = f"{TOXIC_PREFIX}{experiment.metadata.name[:40]}-{secrets.token_hex(3)}"
@@ -442,8 +445,8 @@ class ToxiproxyEngine:
             raise EngineError(f"pod(s) {', '.join(lost)} have no address yet")
         return pods
 
-    def _inspect(self, namespace: str, pod: str, proxy: TcpProxy) -> dict[str, str]:
-        """Where the proxy leads, refusing one that the fault would miss or mix with."""
+    def _inspect(self, namespace: str, pod: str, proxy: TcpProxy) -> str:
+        """The version of a Toxiproxy that can take the fault. Raises for one that cannot."""
         port = proxy.api_port
         version = self._toxiproxies.version(namespace, pod, port)
         if _too_old(version):
@@ -451,21 +454,14 @@ class ToxiproxyEngine:
                 f"pod {pod} runs Toxiproxy {version}, which can hang for good when a toxic is "
                 "removed; Tremor needs 2.13 or later"
             )
-        found = self._toxiproxies.proxy(namespace, pod, port, proxy.name)
-        if not found.get("enabled"):
-            raise EngineError(f"proxy {proxy.name!r} in pod {pod} is disabled")
-        toxics = sorted(str(t.get("name")) for t in found.get("toxics") or [])
+        toxics = self._toxiproxies.toxics(namespace, pod, port, proxy.name)
         if toxics:
             raise EngineError(
                 f"proxy {proxy.name!r} already has toxic {', '.join(toxics)} in pod {pod}, and "
                 "the two would mix; remove it first, with tremor recover if its name starts "
                 f"with {TOXIC_PREFIX}"
             )
-        return {
-            "listen": str(found.get("listen")),
-            "upstream": str(found.get("upstream")),
-            "version": version,
-        }
+        return version
 
     def _undo_action(
         self, namespace: str, pods: list[str], proxy: TcpProxy, name: str

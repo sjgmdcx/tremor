@@ -109,7 +109,7 @@ def test_a_toxic_goes_to_every_pod_behind_the_service(exp: Experiment) -> None:
     assert injection.engine == "toxiproxy"
     assert injection.targets == ["toxiproxy/redis"]
     assert injection.details["toxic"] == first["name"]
-    assert injection.details["upstreams"] == ["redis:6379"]
+    assert injection.details["versions"] == ["2.13.0"]
     assert injection.details["pods"] == ["toxiproxy-a", "toxiproxy-b"]
     # Nothing but its own toxic: a reset would clear everyone's.
     assert {path for _, _, path in rig.toxi.writes} == {"/proxies/redis/toxics"}
@@ -124,7 +124,7 @@ def test_a_dry_run_checks_everything_and_changes_nothing(exp: Experiment) -> Non
     rig = Rig()
     injection = rig.engine.inject(exp, dry_run=True)
     assert injection.dry_run
-    assert injection.details["upstreams"] == ["redis:6379"]
+    assert injection.details["versions"] == ["2.13.0"]
     assert (rig.toxi.writes, rig.jobs.jobs, rig.recorded) == ([], {}, [])
 
 
@@ -153,9 +153,6 @@ def test_what_is_refused_before_anything_changes(valid_yaml: str, exp: Experimen
     _refused(Rig(*many), exp, "11 pods")
     _refused(Rig(image=None), exp, r"runner\.jobImage")
 
-    rig = Rig()
-    rig.toxi.enabled = False
-    _refused(rig, exp, "disabled")
     rig = Rig()
     rig.core.selector = {}
     _refused(rig, exp, "no selector")

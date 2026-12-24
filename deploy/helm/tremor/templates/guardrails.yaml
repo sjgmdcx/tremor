@@ -315,9 +315,11 @@ spec:
   validationActions: ["Deny"]
 ---
 # The right to call a pod would otherwise be the right to use any API that a pod in the
-# namespace serves. Tremor may call only Toxiproxy's, to read a proxy and to add and delete
-# toxics with its own names. Its reset, which clears everybody's toxics, is not on the list.
-# A call that names a toxic of Tremor's can only read or delete it, so it never needs the label.
+# namespace serves. Tremor may call only Toxiproxy's, to list and add toxics and to delete its
+# own. Admission does not see the HTTP method, so a path is allowed only if every method on it
+# is harmless: not /reset, and not a proxy itself, which could be deleted. Nor does it see the
+# body, so it cannot hold Tremor to its own names when a toxic is added.
+# A call that names a toxic of Tremor's is the undo and never needs the label.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -343,8 +345,8 @@ spec:
   validations:
     - expression: {{ printf "!(request.namespace in %s)" (toJson $protected) | quote }}
       message: "Tremor never injects faults in system namespaces or its own"
-    - expression: "variables.undo || variables.path.matches('^/(version|proxies/[A-Za-z0-9][A-Za-z0-9._-]*(/toxics)?)$')"
-      message: "Tremor calls only the parts of Toxiproxy's API that add and delete its own toxics"
+    - expression: "variables.undo || variables.path.matches('^/(version|proxies/[A-Za-z0-9][A-Za-z0-9._-]*/toxics)$')"
+      message: "Tremor uses Toxiproxy's API only to list and add toxics and to delete its own"
     - expression: {{ printf "variables.undo || request.userInfo.username == %s" (squote $job) | quote }}
       message: "the runner only undoes faults; a run Job injects them"
     - expression: {{ printf "variables.undo || (%s)" $labelled | quote }}

@@ -45,7 +45,6 @@ class FakeToxiproxies:
     def __init__(self, *pods: str, version: str = "2.13.0") -> None:
         self.version = version
         self.toxics: dict[str, list[dict[str, Any]]] = {p: [] for p in pods or ("toxiproxy-a",)}
-        self.enabled = True
         #: (method, pod, path) of every call that could change something.
         self.writes: list[tuple[str, str, str]] = []
         #: Pod to the status, or the exception, its next calls meet.
@@ -77,14 +76,10 @@ class FakeToxiproxies:
         parts = path.strip("/").split("/")
         if parts[:2] != ["proxies", "redis"]:
             return 404, {"error": "proxy not found", "status": 404}
-        if len(parts) == 2:
-            return 200, {
-                "name": "redis",
-                "listen": "[::]:6379",
-                "upstream": "redis:6379",
-                "enabled": self.enabled,
-                "toxics": list(toxics),
-            }
+        # An admission policy cannot tell reading a proxy from deleting it.
+        assert len(parts) > 2, "Tremor may not use the proxy itself"
+        if (method, len(parts)) == ("GET", 3):
+            return 200, list(toxics)
         if method == "POST" and len(parts) == 3:
             assert body is not None
             toxics.append(body)

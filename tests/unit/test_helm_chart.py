@@ -761,7 +761,8 @@ def test_the_toxiproxy_guard_limits_calls_to_toxics(tmp_path: Path) -> None:
     assert rule["resources"] == ["pods/proxy"]
     text = _expressions(policy)
     assert f"{api_group()}/chaos" in text
-    assert "/reset" not in text
+    # Whoever may read a proxy by its path could delete it, so only its toxics are open.
+    assert "'^/(version|proxies/[A-Za-z0-9][A-Za-z0-9._-]*/toxics)$'" in text
     for ns in ("kube-system", "kube-public", "kube-node-lease", NAMESPACE):
         assert ns in text
 
