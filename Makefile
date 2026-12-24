@@ -96,7 +96,7 @@ litmus-up: demo-up
 		--repo https://litmuschaos.github.io/litmus-helm \
 		--kube-context kind-$(CLUSTER) --namespace litmus \
 		--version $(LITMUS_VERSION) --wait --timeout 5m
-	kubectl --context kind-$(CLUSTER) apply -f examples/kind/litmus/account.yaml
+	kubectl --context kind-$(CLUSTER) apply -f examples/kind/litmus/
 
 experiment: demo-up
 	uv run tremor run examples/kind/demo-pod-delete.tremor.yaml --context kind-$(CLUSTER) --yes

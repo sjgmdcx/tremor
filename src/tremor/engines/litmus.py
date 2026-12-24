@@ -480,7 +480,8 @@ class LitmusEngine:
             raise EngineError(
                 f"there is no ChaosExperiment {experiment} in namespace "
                 f"{self._litmus.namespace!r}; install LitmusChaos and its Kubernetes experiments "
-                "there, or set litmus.namespace in the tool config"
+                "there, or set litmus.namespace in the tool config (docs/litmus.md says which "
+                "definitions Litmus's own chart leaves out)"
             )
 
     def _undo_action(self, part: _Part) -> UndoAction:

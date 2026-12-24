@@ -12,7 +12,7 @@ To have Litmus start Tremor instead, see [Run requests](run-requests.md).
 | --- | --- | --- |
 | `network-latency` | `pod-network-latency` | IPv4 only, at the other end too |
 | `network-loss` | `pod-network-loss` | As above |
-| `network-bandwidth` | `pod-network-rate-limit` | As above |
+| `network-bandwidth` | `pod-network-rate-limit` | As above, and Litmus's Helm chart leaves the definition out, so [install it](#install) yourself |
 | `pod-stress` | `pod-cpu-hog`, `pod-memory-hog` | Memory is counted in whole MiB |
 | `container-kill` | `container-kill` | None |
 | `network-partition` | Refused | Litmus can drop only what a pod sends. Use `network-loss` with `percent: 100`, which cuts connections as well, since nothing can answer |
@@ -28,7 +28,7 @@ make kind-up litmus-up
 uv run tremor run examples/kind/network/latency.tremor.yaml --engine litmus --context kind-tremor
 ```
 
-`make litmus-up` runs these two installs and applies the account in `examples/kind/litmus/account.yaml`:
+`make litmus-up` runs these two installs and applies `examples/kind/litmus/`:
 
 ```sh
 helm install litmus litmus-core --repo https://litmuschaos.github.io/litmus-helm \
@@ -37,6 +37,8 @@ helm install litmus-experiments kubernetes-chaos --repo https://litmuschaos.gith
   --namespace litmus
 ```
 
+- **For `network-bandwidth`, also apply `examples/kind/litmus/bandwidth.yaml`.** Litmus's image can cap bandwidth, but its Helm chart (3.31) does not install the definition. Without it, Tremor refuses the run before anything happens.
+- `examples/kind/litmus/account.yaml` is the account Litmus's pods run as. The Helm chart below makes it for you in a cluster.
 - `policies.monitoring.disabled` turns off the usage analytics that Litmus's operator otherwise sends.
 - On CRI-O, set `environment.runtime` and `environment.socketPath` on the second chart. CI uses containerd only.
 - **Litmus's namespace must allow privileged pods.** Litmus starts a helper pod there on each target's node, with the host's process namespace and the container runtime's socket. The namespaces of the targets need no exception.
