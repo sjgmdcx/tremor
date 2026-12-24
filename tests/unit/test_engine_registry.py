@@ -73,8 +73,8 @@ def test_the_built_in_engines_are_registered() -> None:
 
 
 #: In the schema before the engine that honours it. Each engine's change empties its own.
-AWAITED_TYPES = {"http-delay", "http-abort"}
-AWAITED_FIELDS = {"fault.service", "fault.route.kind", "fault.route.name"}
+AWAITED_TYPES: set[str] = set()
+AWAITED_FIELDS = {"fault.service"}
 
 
 def test_every_fault_tremor_injects_has_an_engine() -> None:
@@ -97,7 +97,7 @@ def test_every_schema_field_is_honoured_by_some_engine() -> None:
 
 def test_a_pod_delete_heals_and_cannot_be_halted() -> None:
     registry = EngineRegistry(ToolConfig())
-    for name in BUILTIN_ENGINES:
+    for name in ("kubernetes", "chaos-mesh"):
         support = registry.load(name).faults["pod-delete"]
         assert (support.halt, support.undo) == (False, "heals")
     assert registry.load("chaos-mesh").faults["network-loss"].undo == "reverts"
@@ -131,6 +131,15 @@ def test_a_default_that_limits_the_fault_is_asked_for_too(valid_yaml: str) -> No
     assert "blastRadius.podDisruptionBudgets" in asked_fields(_exp(valid_yaml))
     ignored = _exp(valid_yaml, podDisruptionBudgets="ignore")
     assert "blastRadius.podDisruptionBudgets" not in asked_fields(ignored)
+
+
+def test_envoy_gateway_faults_a_route_and_not_a_service(valid_yaml: str) -> None:
+    fault = {"type": "http-delay", "delay": "200ms", "percent": 10}
+    route = {**fault, "route": {"kind": "HTTPRoute", "name": "shop"}}
+    choice = _choose(_exp(valid_yaml, route), flag="envoy-gateway")
+    assert (choice.support.halt, choice.support.undo) == (True, "reverts")
+    with pytest.raises(EngineChoiceError, match=r"cannot honour fault\.service"):
+        _choose(_exp(valid_yaml, {**fault, "service": "shop"}), flag="envoy-gateway")
 
 
 # --- loading --------------------------------------------------------------------------
@@ -310,7 +319,7 @@ def test_an_engine_can_refuse_a_value_it_cannot_express(valid_yaml: str) -> None
 
 
 def test_an_unknown_engine_is_refused(valid_yaml: str) -> None:
-    with pytest.raises(EngineChoiceError, match=r"'nope'.*chaos-mesh, kubernetes"):
+    with pytest.raises(EngineChoiceError, match=r"'nope'.*chaos-mesh, envoy-gateway, kubernetes"):
         _choose(_exp(valid_yaml), flag="nope")
 
 

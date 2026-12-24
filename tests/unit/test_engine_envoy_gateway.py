@@ -197,7 +197,7 @@ def test_a_route_that_already_has_a_policy_is_refused(
 ) -> None:
     custom = FakeGatewayApi(policies={"team-policy": make_policy(**spec)})
     custom.routes[("httproutes", "shop")] = make_route(labels={"team": "web"})
-    with pytest.raises(EngineError, match="team-policy.*only one"):
+    with pytest.raises(EngineError, match=r"team-policy.*only one"):
         _engine(custom).inject(exp)
     assert custom.created == []
 

@@ -20,8 +20,9 @@ from tremor.sensitivity import INTERNAL, level
 #: Tremor's own engine, used when nothing names another.
 NATIVE_ENGINE = "kubernetes"
 CHAOS_MESH_ENGINE = "chaos-mesh"
+ENVOY_GATEWAY_ENGINE = "envoy-gateway"
 #: Names no other engine can take. See :mod:`tremor.engines.builtin`.
-BUILTIN_ENGINES = (NATIVE_ENGINE, CHAOS_MESH_ENGINE)
+BUILTIN_ENGINES = (NATIVE_ENGINE, CHAOS_MESH_ENGINE, ENVOY_GATEWAY_ENGINE)
 
 
 class EngineError(Exception):

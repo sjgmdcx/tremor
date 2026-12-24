@@ -135,11 +135,11 @@ def _pods(namespace: str, selection: Selection, count: int) -> dict[str, Any]:
     return {"mode": "fixed", "value": str(count), "selector": selector}
 
 
-def _is_not_found(exc: Exception) -> bool:
+def is_not_found(exc: Exception) -> bool:
     return getattr(exc, "status", None) == 404
 
 
-def _was_refused(exc: Exception) -> bool:
+def was_refused(exc: Exception) -> bool:
     """True if the API server answered no, so the object certainly does not exist."""
     status = getattr(exc, "status", None)
     return isinstance(status, int) and 400 <= status < 500
@@ -187,7 +187,10 @@ def _delete_action(chaos: ChaosKind, namespace: str, name: str) -> UndoAction:
 def chaos_object_undoer(
     custom_objects: Any, *, request_timeout: float = DEFAULT_REQUEST_TIMEOUT
 ) -> Callable[[UndoAction], tuple[str, str]]:
-    """Undo a ``delete-chaos-object`` step: delete the object if it is still there."""
+    """Undo a ``delete-chaos-object`` step: delete the object if it is still there.
+
+    Any engine whose fault is one object of its own can use it, not only Chaos Mesh.
+    """
 
     def undo(action: UndoAction) -> tuple[str, str]:
         p = action.params
@@ -202,10 +205,12 @@ def chaos_object_undoer(
                 _request_timeout=request_timeout,
             )
         except Exception as exc:
-            if _is_not_found(exc):
+            if is_not_found(exc):
                 return "already-undone", f"{what} is already gone"
             raise EngineError(f"deleting {what} failed: {exc}") from exc
-        return "undone", f"deleted {what}; Chaos Mesh recovers the fault as it removes it"
+        if p["group"] == GROUP:
+            return "undone", f"deleted {what}; Chaos Mesh recovers the fault as it removes it"
+        return "undone", f"deleted {what}"
 
     return undo
 
@@ -340,7 +345,7 @@ class ChaosMeshEngine:
                 GROUP, VERSION, br.namespace, chaos.plural, body, _request_timeout=self._timeout
             )
         except Exception as exc:
-            if _was_refused(exc):
+            if was_refused(exc):
                 self._active.discard(key)
             raise EngineError(
                 f"creating {chaos.kind} {obj_name!r} failed (is Chaos Mesh installed?): {exc}"
@@ -490,7 +495,7 @@ class ChaosMeshEngine:
                     GROUP, VERSION, namespace, chaos.plural, name, _request_timeout=self._timeout
                 )
             except Exception as exc:
-                if not _is_not_found(exc):
+                if not is_not_found(exc):
                     raise EngineError(f"reading {chaos.kind} {name!r} failed: {exc}") from exc
                 obj = {}
             conditions = (obj.get("status") or {}).get("conditions") or []
@@ -546,7 +551,7 @@ class ChaosMeshEngine:
                 GROUP, VERSION, namespace, chaos.plural, name, _request_timeout=self._timeout
             )
         except Exception as exc:
-            if _is_not_found(exc):
+            if is_not_found(exc):
                 self._active.discard((chaos, namespace, name))
                 return False
             raise EngineError(f"deleting {chaos.kind} {name!r} failed: {exc}") from exc
@@ -561,7 +566,7 @@ class ChaosMeshEngine:
                     GROUP, VERSION, namespace, chaos.plural, name, _request_timeout=self._timeout
                 )
             except Exception as exc:
-                if _is_not_found(exc):
+                if is_not_found(exc):
                     self._active.discard((chaos, namespace, name))
                     return True
                 raise EngineError(f"reading {chaos.kind} {name!r} failed: {exc}") from exc
