@@ -58,7 +58,7 @@ Whether this gap matters to enough teams is an open question we are testing, not
 
 ### What works today
 
-- **Getting started:** `tremor init` writes [starter experiments](docs/starters.md) for a workload, as Kubernetes resources that Flux or Argo CD can deliver.
+- **Getting started:** `tremor init` writes [starter experiments](docs/starters.md) for a workload, as Kubernetes resources that Flux or Argo CD can deliver. [tremor-experiments](https://github.com/sjgmdcx/tremor-experiments) has ready-made ones for common components.
 - **Running experiments:** the faults above, [HTTP, Prometheus and Kubernetes probes](#probes), abort, restore, and the [fault ledger](#fault-ledger-and-recovery) that lets `tremor recover` clean up after a killed run.
 - **Control:** [plan, approve and run](#staged-commands-and-approval) as separate steps, lifecycle states, [change windows and freeze dates](#change-windows), and one [tool config](#tool-config) for an organisation's settings.
 - **In the cluster:** a [runner](#in-cluster-runner) that starts a Job for each approved `Experiment` resource, a [distroless image](#runner-image) and a Helm chart with separate permissions for each fault type and [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces) that limit where they apply. Experiments can [recur on a schedule](docs/runner.md#schedules).
@@ -71,11 +71,11 @@ Whether this gap matters to enough teams is an open question we are testing, not
 - Letting the chaos platforms you already use start a Tremor experiment as one of their own steps and read back its verdict, so Tremor adds to them rather than replacing them. The first candidates are platforms that can run a custom step, such as Steadybit, Harness and Chaos Mesh workflows. A platform would only ask for a run. It could not approve one, and Tremor's own limits would still apply. None of this is built yet.
 - More fault types, such as DNS and HTTP faults.
 - Starting and stopping runs from the [console](docs/console.md).
-- A library of ready-made experiments, and a GitHub Actions workflow that runs them on kind for every pull request.
+- Ready-made experiments for more components.
 
 ## Related repositories
 
-- [tremor-experiments](https://github.com/sjgmdcx/tremor-experiments): pre-built experiment files to copy, adapt and run with Tremor. It is empty for now.
+- [tremor-experiments](https://github.com/sjgmdcx/tremor-experiments): pre-built experiments for cert-manager, Argo CD, NATS and a small demo service, for both engines. Its CI runs each one on kind.
 - [tremor-test-infrastructure](https://github.com/sjgmdcx/tremor-test-infrastructure): infrastructure as code for non-production test targets, starting with the AWS FIS test resources in CloudFormation, Terraform and CDK.
 
 ## Quickstart (kind)
