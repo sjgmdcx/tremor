@@ -74,6 +74,27 @@ func options(query string) (Options, error) {
 	return found, nil
 }
 
+// fields is every key an answer can have, in the order they are written.
+var fields = []string{
+	"verdict", "experiment", "steady", "approval", "runId", "startedAt", "finishedAt", "error", "ready",
+}
+
+// written is an answer with the spacing and order of the Python endpoint, because callers
+// may search the text and not parse it.
+func written(body pyjson.Object) ([]byte, error) {
+	var parts []string
+	for _, key := range fields {
+		if value, ok := body[key]; ok {
+			data, err := json.Marshal(value)
+			if err != nil {
+				return nil, err
+			}
+			parts = append(parts, fmt.Sprintf("%q: %s", key, data))
+		}
+	}
+	return []byte("{" + strings.Join(parts, ", ") + "}"), nil
+}
+
 // Handler answers GET /verdict/<experiment> to whoever has one of the tokens.
 func Handler(store Store, tokens []string, clock func() time.Time) http.Handler {
 	authorized := func(r *http.Request) bool {
@@ -113,7 +134,7 @@ func Handler(store Store, tokens []string, clock func() time.Time) http.Handler 
 		default:
 			reply = answer(r)
 		}
-		data, err := json.Marshal(reply.Body)
+		data, err := written(reply.Body)
 		if err != nil {
 			http.Error(w, "", http.StatusInternalServerError)
 			return

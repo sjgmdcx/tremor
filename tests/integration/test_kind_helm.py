@@ -892,6 +892,8 @@ def _recovery_job(**pod: Any) -> dict[str, Any]:
     args = ["recover", "--ledger-namespace", NS, "--by", "tremor-runner"]
     container = {"args": args, **pod.pop("container", {})}
     volumes = [{"name": "config", "configMap": {"name": "tremor-config"}}, SCRATCH]
+    mounts = _run_job()["spec"]["template"]["spec"]["containers"][0]["volumeMounts"]
+    container.setdefault("volumeMounts", [m for m in mounts if m["name"] != "reports"])
     return _run_job(
         **{"serviceAccountName": "tremor-runner", "volumes": volumes, "container": container, **pod}
     )

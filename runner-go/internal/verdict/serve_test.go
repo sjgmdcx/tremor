@@ -40,7 +40,8 @@ func TestTheEndpoint(t *testing.T) {
 		code                     int
 		says                     string
 	}{
-		{"held", "GET", "/verdict/demo", good, false, 200, `"verdict":"held"`},
+		{"held", "GET", "/verdict/demo", good, false, 200,
+			`{"verdict": "held", "experiment": "demo", "finishedAt": "2026-12-21T11:59:00Z"}`},
 		{"second token", "GET", "/verdict/demo", "Bearer " + strings.Repeat("z", 32), false, 200, "held"},
 		{"no token", "GET", "/verdict/demo", "", false, 401, "unauthorized"},
 		{"wrong token", "GET", "/verdict/demo", good + "x", false, 401, "unauthorized"},
