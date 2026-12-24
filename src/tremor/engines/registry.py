@@ -121,7 +121,14 @@ class EngineSpec:
 
     def start(self, request: EngineRequest) -> Engine:
         """Build the engine for one run, refusing one that breaks its own declaration."""
-        engine = self.build(request)
+        try:
+            engine = self.build(request)
+        except EngineError:
+            raise
+        except Exception as exc:
+            raise EngineError(
+                f"engine {self.name!r} could not start: {type(exc).__name__}: {exc}"
+            ) from exc
         if not isinstance(engine, Engine) or engine.name != self.name:
             raise EngineError(f"engine {self.name!r} built something that is not that engine")
         support = self.faults[request.experiment.fault.type]

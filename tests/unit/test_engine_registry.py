@@ -321,6 +321,15 @@ def test_an_engine_that_reverts_must_record_its_undo(
     assert plugin_engine.ENGINE.start(request).name == "acme"
 
 
+def test_an_engine_that_crashes_as_it_starts_is_an_engine_error(valid_yaml: str) -> None:
+    def crash(request: reg.EngineRequest) -> Any:
+        raise RuntimeError("no agent")
+
+    spec = dataclasses.replace(plugin_engine.ENGINE, build=crash)
+    with pytest.raises(EngineError, match="'acme' could not start: RuntimeError: no agent"):
+        spec.start(reg.EngineRequest(None, _exp(valid_yaml, LATENCY), ToolConfig()))
+
+
 # --- config ---------------------------------------------------------------------------
 
 
