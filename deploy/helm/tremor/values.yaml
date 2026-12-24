@@ -22,7 +22,7 @@ image:
 
 imagePullSecrets: []
 
-# The Experiment and ExperimentApproval CRDs, in the API group resolved from
+# The Experiment, ExperimentApproval and ExperimentRunRequest CRDs, in the API group resolved from
 # owner and apiGroup above.
 crds:
   # Set false when another tool (Flux, Argo CD, a platform team) manages CRDs.
@@ -277,6 +277,15 @@ verdictEndpoint:
   #       matchLabels:
   #         kubernetes.io/metadata.name: chaos-mesh
   allowFrom: []
+
+# Who may ask for a run of an Experiment that has a signed approval for on-demand runs, with
+# an ExperimentRunRequest in this namespace. See docs/run-requests.md.
+runRequests:
+  # RBAC subjects. Empty lets nobody ask but those who may already create anything here.
+  requesters: []
+  # - kind: ServiceAccount        # or User, or Group, without a namespace
+  #   name: tremor-step
+  #   namespace: chaos-mesh
 
 networkPolicy:
   enabled: true
