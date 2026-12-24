@@ -682,8 +682,9 @@ class _Reconciler:
             return f"on-demand runs ended on {_ts(limits.until)}"
         used = runs_used(self.current.get(approval.metadata.name) or {})
         if used >= limits.max_runs:
-            all_of = "the only run" if limits.max_runs == 1 else f"all {limits.max_runs} runs"
-            return f"{all_of} of this approval used up"
+            if limits.max_runs == 1:
+                return "the only run of this approval has been used"
+            return f"all {limits.max_runs} runs of this approval have been used"
         return None
 
     def approvals_pass(self) -> None:
