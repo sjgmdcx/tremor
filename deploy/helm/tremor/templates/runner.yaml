@@ -52,15 +52,20 @@ spec:
           type: RuntimeDefault
       containers:
         - name: runner
-          image: {{ $image }}
+          image: {{ include "tremor.runnerImage" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args: ["runner", "--namespace", {{ .Release.Namespace | quote }}]
           env:
             - name: TREMOR_CONFIG
               value: /etc/tremor/config.yaml
-            # Run Jobs use the same image, by the same reference.
+            # Run Jobs use this image: with the Python runner, the same as its own.
             - name: TREMOR_RUNNER_IMAGE
               value: {{ $image }}
+            {{- if include "tremor.goRunner" . }}
+            # Faults left behind by a dead run are undone by a Job that uses this account.
+            - name: TREMOR_SERVICE_ACCOUNT
+              value: {{ include "tremor.runnerName" . }}
+            {{- end }}
             - name: HOME
               value: /tmp
             # The runner passes the group to every Job; the owner reaches Jobs through

@@ -420,7 +420,7 @@ def install(binary: str) -> None:
     _go = GoRunner(binary)
     controller.reconcile_once = reconcile_once
     metrics.RunnerMetrics = GoMetrics  # type: ignore[assignment,misc]
-    runner_loop.RunnerMetrics = GoMetrics  # type: ignore[assignment,attr-defined,misc]
+    runner_loop.RunnerMetrics = GoMetrics  # type: ignore[assignment,attr-defined]
     resources.spec_hash = _spec_hash(resources.spec_hash)
     controller.spec_hash = resources.spec_hash  # type: ignore[attr-defined]
     schema.experiment_from_document = _experiment(schema.experiment_from_document)

@@ -45,6 +45,14 @@ serviceAccounts:
     annotations: {}
 
 runner:
+  # python or go. Both read the same resources and start the same run Jobs, which use the
+  # Python image above either way. See docs/go-runner.md for how they compare.
+  implementation: python
+  # The Go runner's own image, needed only with implementation: go. Pin it by digest.
+  goImage:
+    repository: ""                # empty is image.repository with -go added
+    digest: ""                    # sha256:...
+    tag: ""                       # only used when digest is empty, e.g. for a local kind test
   replicas: 2
   resources:
     requests:
