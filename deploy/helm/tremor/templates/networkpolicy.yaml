@@ -4,7 +4,14 @@
 {{- $verdictPort := include "tremor.verdictPort" . }}
 {{- $scraped := and $metricsPort .Values.metrics.scrapeFrom }}
 {{- $polled := and $verdictPort .Values.verdictEndpoint.allowFrom }}
-{{- range $who := list "runner" "job" }}
+{{- $names := dict "runner" (include "tremor.runnerName" .) "job" (include "tremor.jobName" .) }}
+{{- $selectors := dict "runner" (include "tremor.runnerSelector" .) "job" (include "tremor.jobSelector" .) }}
+{{- /* What the Python runner does itself, the Go runner has a recovery Job do. */}}
+{{- if include "tremor.goRunner" . }}
+{{- $_ := set $names "recover" (printf "%s-recover" (include "tremor.fullname" .)) }}
+{{- $_ := set $selectors "recover" (include "tremor.recoverSelector" .) }}
+{{- end }}
+{{- range $who := keys $names | sortAlpha | reverse }}
 ---
 # No ingress, except to the runner's metrics from metrics.scrapeFrom and to its verdict
 # endpoint from verdictEndpoint.allowFrom.
@@ -12,18 +19,14 @@
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ ternary (include "tremor.runnerName" $) (include "tremor.jobName" $) (eq $who "runner") }}
+  name: {{ get $names $who }}
   namespace: {{ $.Release.Namespace }}
   labels:
     {{- include "tremor.labels" $ | nindent 4 }}
 spec:
   podSelector:
     matchLabels:
-      {{- if eq $who "runner" }}
-      {{- include "tremor.runnerSelector" $ | nindent 6 }}
-      {{- else }}
-      {{- include "tremor.jobSelector" $ | nindent 6 }}
-      {{- end }}
+      {{- get $selectors $who | nindent 6 }}
   policyTypes: ["Ingress", "Egress"]
   {{- if and (eq $who "runner") (or $scraped $polled) }}
   ingress:
@@ -62,7 +65,7 @@ spec:
         - port: {{ . }}
           protocol: TCP
         {{- end }}
-    {{- with (index $np $who).extraEgress }}
+    {{- with (index $np (ternary "job" "runner" (eq $who "job"))).extraEgress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
 {{- end }}

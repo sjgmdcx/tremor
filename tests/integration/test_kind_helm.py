@@ -58,6 +58,8 @@ def _default_api_group() -> None:
 
 
 CONTEXT = os.environ.get("TREMOR_KIND_CONTEXT", "kind-tremor")
+#: Which runner `make helm-up` installed. Everything here holds for both.
+GO_RUNNER = os.environ.get("TREMOR_KIND_RUNNER") == "go"
 NS = "tremor-system"
 RUNNER = f"system:serviceaccount:{NS}:tremor-runner"
 JOB = f"system:serviceaccount:{NS}:tremor-job"
@@ -1034,7 +1036,8 @@ def _run_job(**pod: Any) -> dict[str, Any]:
         ]
     )
     deploy = json.loads(kubectl("-n", NS, "get", "deploy", "tremor-runner", "-o", "json"))
-    image = deploy["spec"]["template"]["spec"]["containers"][0]["image"]
+    env = deploy["spec"]["template"]["spec"]["containers"][0]["env"]
+    image = next(e["value"] for e in env if e["name"] == "TREMOR_RUNNER_IMAGE")
     body = build_job(
         experiment,
         experiment_from_document(experiment),
@@ -1130,6 +1133,115 @@ def test_the_runner_cannot_create_any_other_job(change: dict[str, Any], message:
     out = _create_job(_run_job(**change))
     assert "job-guard" in out, out
     assert message in out, out
+
+
+def _recovery_job(**pod: Any) -> dict[str, Any]:
+    """The Job in which the Go runner has left-over faults undone."""
+    args = ["recover", "--ledger-namespace", NS, "--by", "tremor-runner"]
+    container = {"args": args, **pod.pop("container", {})}
+    volumes = [{"name": "config", "configMap": {"name": "tremor-config"}}, SCRATCH]
+    mounts = _run_job()["spec"]["template"]["spec"]["containers"][0]["volumeMounts"]
+    container.setdefault("volumeMounts", [m for m in mounts if m["name"] != "reports"])
+    return _run_job(
+        **{"serviceAccountName": "tremor-runner", "volumes": volumes, "container": container, **pod}
+    )
+
+
+def test_only_the_go_runner_may_create_a_recovery_job() -> None:
+    out = _create_job(_recovery_job())
+    assert ("created" in out) is GO_RUNNER, out
+
+
+@pytest.mark.skipif(not GO_RUNNER, reason="the Python runner recovers by itself")
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        # The runner's account may undo faults, so it runs nothing but this.
+        ({"container": {"args": ["recover", "--force", "--run-id", "x"]}}, "runs tremor recover"),
+        ({"container": {"args": ["run-resource", "demo"]}}, "runs tremor recover"),
+        ({"container": {"image": "docker.io/library/busybox"}}, "uses the image"),
+        ({"container": {"envFrom": [{"secretRef": {"name": "any"}}]}}, "Secret"),
+        # The Job account may inject faults, and has nothing to recover.
+        ({"serviceAccountName": "tremor-job"}, "runs tremor run-resource"),
+    ],
+)
+def test_a_recovery_job_can_be_nothing_else(change: dict[str, Any], message: str) -> None:
+    out = _create_job(_recovery_job(**change))
+    assert "job-guard" in out, out
+    assert message in out, out
+
+
+def test_a_fault_that_a_dead_run_left_is_undone() -> None:
+    """The runner finds it when it starts to lead: here, after its pods were replaced."""
+    from tremor.engines.base import UndoAction
+    from tremor.ledger import LedgerEntry
+
+    def deployment() -> dict[str, Any]:
+        found: dict[str, Any] = json.loads(kubectl("-n", DEMO, "get", "deploy/demo", "-o", "json"))
+        return found
+
+    before = deployment()
+    replicas = before["spec"]["replicas"]
+    assert replicas > 1
+    died = datetime.now(timezone.utc) - timedelta(minutes=10)
+    entry = LedgerEntry(
+        run_id="deadrun",
+        experiment="gone",
+        engine="kubernetes",
+        fault_type="scale-down",
+        holder="pod/gone",
+        opened_at=died,
+        expires_at=died + timedelta(minutes=5),
+        actions=[
+            UndoAction(
+                kind="restore-replicas",
+                label=f"scale deployment/demo back to {replicas} replicas",
+                manual=f"kubectl -n {DEMO} scale deployment/demo --replicas={replicas}",
+                params={
+                    "namespace": DEMO,
+                    "kind": "Deployment",
+                    "name": "demo",
+                    "uid": before["metadata"]["uid"],
+                    "replicas": str(replicas),
+                    "replicasDuring": "1",
+                },
+            )
+        ],
+    )
+    store = cli.build_ledger_store(CONTEXT, NS)
+    store.create(entry)
+    try:
+        kubectl("-n", DEMO, "scale", "deploy/demo", "--replicas=1")
+        store.heartbeat(entry.run_id, died)
+        kubectl("-n", NS, "rollout", "restart", "deploy/tremor-runner")
+        deadline = time.monotonic() + 180
+        while deployment()["spec"]["replicas"] != replicas:
+            state = kubectl("-n", NS, "get", "jobs,pods,configmaps", "-o", "wide")
+            assert time.monotonic() < deadline, f"{state}\n{_runner_logs()}"
+            time.sleep(2)
+    finally:
+        kubectl("-n", DEMO, "scale", "deploy/demo", f"--replicas={replicas}")
+        kubectl("-n", NS, "rollout", "status", "deploy/tremor-runner", "--timeout=180s")
+    # The runner carries on once the fault is out of the way.
+    while "tremor-fault-deadrun" in _open_entries():
+        assert time.monotonic() < deadline, _runner_logs()
+        time.sleep(2)
+    jobs = kubectl("-n", NS, "get", "jobs", "-l", "app.kubernetes.io/component=recover", "-o=name")
+    assert ("tremor-recover-" in jobs) is GO_RUNNER
+    kubectl("-n", DEMO, "rollout", "status", "deploy/demo", "--timeout=120s")
+
+
+def _open_entries() -> str:
+    return "\n".join(
+        f"tremor-fault-{s.entry.run_id}"
+        for s in cli.build_ledger_store(CONTEXT, NS).list()
+        if s.entry.state.value != "recovered"
+    )
+
+
+def _runner_logs() -> str:
+    runner = "app.kubernetes.io/component in (runner,recover)"
+    return kubectl("-n", NS, "logs", "-l", runner, "--tail=100", "--prefix", check=False)
 
 
 def test_tremor_accounts_cannot_change_the_kill_switch() -> None:

@@ -3,6 +3,8 @@
 The runner is a Deployment that starts one Job for each approved experiment run.
 Experiments and approvals are Kubernetes resources, so a GitOps tool can deliver them.
 
+It is written in Python. There is a second one in Go that does the same and needs less memory: see [The Go runner](go-runner.md).
+
 ## Flow
 
 1. An `Experiment` is applied to the `tremor-system` namespace.

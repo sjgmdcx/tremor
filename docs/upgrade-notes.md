@@ -2,6 +2,13 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## A runner in Go
+
+**New**
+
+- `runner.implementation: go` in the Helm values runs the scheduler from a second, smaller image, `tremor-runner-go`. It is off by default and nothing changes without it. See [The Go runner](go-runner.md).
+- The image workflow now builds and publishes both images. On GitHub, a new package in an organisation may need its visibility set once.
+
 ## Network faults, pod stress and container kill through LitmusChaos
 
 **New**

@@ -1,0 +1,1947 @@
+{
+ "$defs": {
+  "AbortCondition": {
+   "additionalProperties": false,
+   "properties": {
+    "consecutiveFailures": {
+     "maximum": 100,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "probe": {
+     "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+     "type": "string"
+    }
+   },
+   "required": [
+    "probe"
+   ],
+   "type": "object"
+  },
+  "BlastRadius": {
+   "additionalProperties": false,
+   "properties": {
+    "excludeLabels": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 20,
+     "type": "array"
+    },
+    "labelSelector": {
+     "else": {
+      "minLength": 1,
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "maxPods": {
+     "maximum": 10,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "namespace": {
+     "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+     "type": "string"
+    },
+    "optInLabel": {
+     "else": {
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "percent": {
+     "else": {
+      "maximum": 100,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "podDisruptionBudgets": {
+     "enum": [
+      "respect",
+      "ignore"
+     ],
+     "type": "string"
+    },
+    "workloadRef": {
+     "else": {
+      "$ref": "#/$defs/Workload"
+     },
+     "if": {
+      "type": "null"
+     }
+    }
+   },
+   "required": [
+    "namespace"
+   ],
+   "type": "object"
+  },
+  "ContainerKillFault": {
+   "additionalProperties": false,
+   "properties": {
+    "container": {
+     "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+     "type": "string"
+    },
+    "engine": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "type": {
+     "const": "container-kill",
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "container"
+   ],
+   "type": "object"
+  },
+  "ControlPlaneStopFault": {
+   "additionalProperties": false,
+   "properties": {
+    "component": {
+     "enum": [
+      "kube-scheduler",
+      "kube-controller-manager"
+     ],
+     "type": "string"
+    },
+    "engine": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "node": {
+     "else": {
+      "maxLength": 253,
+      "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "type": {
+     "const": "control-plane-stop",
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "component"
+   ],
+   "type": "object"
+  },
+  "ExternalFault": {
+   "additionalProperties": false,
+   "properties": {
+    "description": {
+     "maxLength": 500,
+     "minLength": 1,
+     "type": "string"
+    },
+    "tool": {
+     "maxLength": 100,
+     "minLength": 1,
+     "type": "string"
+    },
+    "type": {
+     "const": "external",
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "tool",
+    "description"
+   ],
+   "type": "object"
+  },
+  "HostStressFault": {
+   "additionalProperties": false,
+   "properties": {
+    "engine": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "load": {
+     "else": {
+      "maximum": 100,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "size": {
+     "else": {
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "stressor": {
+     "enum": [
+      "cpu",
+      "memory"
+     ],
+     "type": "string"
+    },
+    "type": {
+     "const": "host-stress",
+     "type": "string"
+    },
+    "workers": {
+     "maximum": 64,
+     "minimum": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "type",
+    "stressor",
+    "workers"
+   ],
+   "type": "object"
+  },
+  "HttpAbortFault": {
+   "additionalProperties": false,
+   "properties": {
+    "engine": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "patchExisting": {
+     "else": {
+      "type": "boolean"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "percent": {
+     "maximum": 100,
+     "minimum": 0.1,
+     "type": "number"
+    },
+    "route": {
+     "else": {
+      "$ref": "#/$defs/HttpRoute"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "service": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "status": {
+     "maximum": 599,
+     "minimum": 400,
+     "type": "integer"
+    },
+    "type": {
+     "const": "http-abort",
+     "type": "string"
+    }
+   },
+   "required": [
+    "percent",
+    "type",
+    "status"
+   ],
+   "type": "object"
+  },
+  "HttpDelayFault": {
+   "additionalProperties": false,
+   "properties": {
+    "delay": {
+     "type": "string"
+    },
+    "engine": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "patchExisting": {
+     "else": {
+      "type": "boolean"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "percent": {
+     "maximum": 100,
+     "minimum": 0.1,
+     "type": "number"
+    },
+    "route": {
+     "else": {
+      "$ref": "#/$defs/HttpRoute"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "service": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "type": {
+     "const": "http-delay",
+     "type": "string"
+    }
+   },
+   "required": [
+    "percent",
+    "type",
+    "delay"
+   ],
+   "type": "object"
+  },
+  "HttpProbe": {
+   "additionalProperties": false,
+   "properties": {
+    "expectStatus": {
+     "maximum": 599,
+     "minimum": 100,
+     "type": "integer"
+    },
+    "method": {
+     "enum": [
+      "GET",
+      "HEAD"
+     ],
+     "type": "string"
+    },
+    "name": {
+     "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+     "type": "string"
+    },
+    "timeoutSeconds": {
+     "exclusiveMinimum": 0,
+     "maximum": 60,
+     "type": "number"
+    },
+    "toleratedFailures": {
+     "maximum": 1000,
+     "minimum": 0,
+     "type": "integer"
+    },
+    "type": {
+     "const": "http",
+     "type": "string"
+    },
+    "url": {
+     "minLength": 1,
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "name",
+    "url"
+   ],
+   "type": "object"
+  },
+  "HttpRoute": {
+   "additionalProperties": false,
+   "properties": {
+    "kind": {
+     "enum": [
+      "HTTPRoute",
+      "GRPCRoute"
+     ],
+     "type": "string"
+    },
+    "name": {
+     "maxLength": 253,
+     "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind",
+    "name"
+   ],
+   "type": "object"
+  },
+  "KubernetesProbe": {
+   "additionalProperties": false,
+   "properties": {
+    "check": {
+     "enum": [
+      "available-replicas",
+      "disruptions-allowed",
+      "restart-count"
+     ],
+     "type": "string"
+    },
+    "comparator": {
+     "enum": [
+      "<",
+      "<=",
+      ">",
+      ">=",
+      "=="
+     ],
+     "type": "string"
+    },
+    "labelSelector": {
+     "else": {
+      "minLength": 1,
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "name": {
+     "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+     "type": "string"
+    },
+    "namespace": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "podDisruptionBudget": {
+     "else": {
+      "maxLength": 253,
+      "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "threshold": {
+     "minimum": 0,
+     "type": "integer"
+    },
+    "timeoutSeconds": {
+     "exclusiveMinimum": 0,
+     "maximum": 60,
+     "type": "number"
+    },
+    "toleratedFailures": {
+     "maximum": 1000,
+     "minimum": 0,
+     "type": "integer"
+    },
+    "type": {
+     "const": "kubernetes",
+     "type": "string"
+    },
+    "workload": {
+     "else": {
+      "$ref": "#/$defs/Workload"
+     },
+     "if": {
+      "type": "null"
+     }
+    }
+   },
+   "required": [
+    "type",
+    "name",
+    "check",
+    "comparator",
+    "threshold"
+   ],
+   "type": "object"
+  },
+  "Metadata": {
+   "additionalProperties": false,
+   "properties": {
+    "description": {
+     "else": {
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "name": {
+     "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+     "type": "string"
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "type": "object"
+  },
+  "NetworkBandwidthFault": {
+   "additionalProperties": false,
+   "properties": {
+    "engine": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "peer": {
+     "else": {
+      "$ref": "#/$defs/NetworkPeer"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "rate": {
+     "type": "string"
+    },
+    "type": {
+     "const": "network-bandwidth",
+     "type": "string"
+    }
+   },
+   "required": [
+    "rate",
+    "type"
+   ],
+   "type": "object"
+  },
+  "NetworkLatencyFault": {
+   "additionalProperties": false,
+   "properties": {
+    "engine": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "jitter": {
+     "else": {
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "latency": {
+     "type": "string"
+    },
+    "peer": {
+     "else": {
+      "$ref": "#/$defs/NetworkPeer"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "type": {
+     "const": "network-latency",
+     "type": "string"
+    }
+   },
+   "required": [
+    "latency",
+    "type"
+   ],
+   "type": "object"
+  },
+  "NetworkLossFault": {
+   "additionalProperties": false,
+   "properties": {
+    "engine": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "peer": {
+     "else": {
+      "$ref": "#/$defs/NetworkPeer"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "percent": {
+     "maximum": 100,
+     "minimum": 0.1,
+     "type": "number"
+    },
+    "type": {
+     "const": "network-loss",
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "percent"
+   ],
+   "type": "object"
+  },
+  "NetworkPartitionFault": {
+   "additionalProperties": false,
+   "properties": {
+    "engine": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "peer": {
+     "else": {
+      "$ref": "#/$defs/NetworkPeer"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "type": {
+     "const": "network-partition",
+     "type": "string"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "type": "object"
+  },
+  "NetworkPeer": {
+   "additionalProperties": false,
+   "properties": {
+    "apiServer": {
+     "else": {
+      "type": "boolean"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "cidrs": {
+     "else": {
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 20,
+      "minItems": 1,
+      "type": "array"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "labelSelector": {
+     "else": {
+      "minLength": 1,
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "maxPods": {
+     "else": {
+      "maximum": 10,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "if": {
+      "type": "null"
+     }
+    }
+   },
+   "type": "object"
+  },
+  "NodeCordonFault": {
+   "additionalProperties": false,
+   "properties": {
+    "engine": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "type": {
+     "const": "node-cordon",
+     "type": "string"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "type": "object"
+  },
+  "NodeDrainFault": {
+   "additionalProperties": false,
+   "properties": {
+    "deleteEmptyDirData": {
+     "type": "boolean"
+    },
+    "engine": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "evictionTimeoutSeconds": {
+     "maximum": 3600,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "gracePeriodSeconds": {
+     "else": {
+      "maximum": 300,
+      "minimum": 0,
+      "type": "integer"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "maxEvictions": {
+     "maximum": 100,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "type": {
+     "const": "node-drain",
+     "type": "string"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "type": "object"
+  },
+  "NodeStopFault": {
+   "additionalProperties": false,
+   "properties": {
+    "engine": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "provider": {
+     "const": "aws",
+     "type": "string"
+    },
+    "type": {
+     "const": "node-stop",
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "provider"
+   ],
+   "type": "object"
+  },
+  "NodeTarget": {
+   "additionalProperties": false,
+   "properties": {
+    "names": {
+     "items": {
+      "maxLength": 253,
+      "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+      "type": "string"
+     },
+     "maxItems": 3,
+     "minItems": 1,
+     "type": "array"
+    }
+   },
+   "required": [
+    "names"
+   ],
+   "type": "object"
+  },
+  "PodDeleteFault": {
+   "additionalProperties": false,
+   "properties": {
+    "engine": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "gracePeriodSeconds": {
+     "else": {
+      "maximum": 300,
+      "minimum": 0,
+      "type": "integer"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "type": {
+     "const": "pod-delete",
+     "type": "string"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "type": "object"
+  },
+  "PodStressFault": {
+   "additionalProperties": false,
+   "properties": {
+    "container": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "engine": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "load": {
+     "else": {
+      "maximum": 100,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "size": {
+     "else": {
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "stressor": {
+     "enum": [
+      "cpu",
+      "memory"
+     ],
+     "type": "string"
+    },
+    "type": {
+     "const": "pod-stress",
+     "type": "string"
+    },
+    "workers": {
+     "maximum": 64,
+     "minimum": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "type",
+    "stressor",
+    "workers"
+   ],
+   "type": "object"
+  },
+  "PrometheusProbe": {
+   "additionalProperties": false,
+   "properties": {
+    "comparator": {
+     "enum": [
+      "<",
+      "<=",
+      ">",
+      ">=",
+      "=="
+     ],
+     "type": "string"
+    },
+    "name": {
+     "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+     "type": "string"
+    },
+    "query": {
+     "minLength": 1,
+     "type": "string"
+    },
+    "range": {
+     "else": {
+      "$ref": "#/$defs/PrometheusRange"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "threshold": {
+     "type": "number"
+    },
+    "timeoutSeconds": {
+     "exclusiveMinimum": 0,
+     "maximum": 60,
+     "type": "number"
+    },
+    "toleratedFailures": {
+     "maximum": 1000,
+     "minimum": 0,
+     "type": "integer"
+    },
+    "type": {
+     "const": "prometheus",
+     "type": "string"
+    },
+    "url": {
+     "minLength": 1,
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "name",
+    "url",
+    "query",
+    "comparator",
+    "threshold"
+   ],
+   "type": "object"
+  },
+  "PrometheusRange": {
+   "additionalProperties": false,
+   "properties": {
+    "reduce": {
+     "enum": [
+      "worst",
+      "average"
+     ],
+     "type": "string"
+    },
+    "step": {
+     "type": [
+      "integer",
+      "string"
+     ]
+    },
+    "window": {
+     "type": [
+      "integer",
+      "string"
+     ]
+    }
+   },
+   "required": [
+    "window"
+   ],
+   "type": "object"
+  },
+  "RandomTimes": {
+   "additionalProperties": false,
+   "properties": {
+    "days": {
+     "items": {
+      "enum": [
+       "mon",
+       "tue",
+       "wed",
+       "thu",
+       "fri",
+       "sat",
+       "sun"
+      ],
+      "type": "string"
+     },
+     "minItems": 1,
+     "type": "array"
+    },
+    "end": {
+     "type": "string"
+    },
+    "oneDayIn": {
+     "maximum": 365,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "runsPerDay": {
+     "maximum": 24,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "start": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "start",
+    "end"
+   ],
+   "type": "object"
+  },
+  "Restore": {
+   "additionalProperties": false,
+   "properties": {
+    "timeoutSeconds": {
+     "maximum": 3600,
+     "minimum": 1,
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "RolloutRestartFault": {
+   "additionalProperties": false,
+   "properties": {
+    "engine": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "type": {
+     "const": "rollout-restart",
+     "type": "string"
+    },
+    "workload": {
+     "$ref": "#/$defs/Workload"
+    }
+   },
+   "required": [
+    "type",
+    "workload"
+   ],
+   "type": "object"
+  },
+  "RuntimeOutageFault": {
+   "additionalProperties": false,
+   "properties": {
+    "engine": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "mode": {
+     "enum": [
+      "stop",
+      "freeze"
+     ],
+     "type": "string"
+    },
+    "runtime": {
+     "enum": [
+      "containerd",
+      "cri-o"
+     ],
+     "type": "string"
+    },
+    "type": {
+     "const": "runtime-outage",
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "runtime"
+   ],
+   "type": "object"
+  },
+  "ScaleDownFault": {
+   "additionalProperties": false,
+   "properties": {
+    "engine": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "replicas": {
+     "minimum": 0,
+     "type": "integer"
+    },
+    "type": {
+     "const": "scale-down",
+     "type": "string"
+    },
+    "workload": {
+     "$ref": "#/$defs/Workload"
+    }
+   },
+   "required": [
+    "type",
+    "workload",
+    "replicas"
+   ],
+   "type": "object"
+  },
+  "Schedule": {
+   "additionalProperties": false,
+   "properties": {
+    "cron": {
+     "else": {
+      "maxLength": 200,
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "random": {
+     "else": {
+      "$ref": "#/$defs/RandomTimes"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "startingDeadlineSeconds": {
+     "maximum": 86400,
+     "minimum": 60,
+     "type": "integer"
+    },
+    "timeZone": {
+     "type": "string"
+    },
+    "until": {
+     "else": {
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    }
+   },
+   "type": "object"
+  },
+  "SteadyState": {
+   "additionalProperties": false,
+   "properties": {
+    "allowedHosts": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "intervalSeconds": {
+     "maximum": 300,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "probes": {
+     "items": {
+      "allOf": [
+       {
+        "if": {
+         "properties": {
+          "type": {
+           "const": "http"
+          }
+         },
+         "required": [
+          "type"
+         ]
+        },
+        "then": {
+         "$ref": "#/$defs/HttpProbe"
+        }
+       },
+       {
+        "if": {
+         "properties": {
+          "type": {
+           "const": "kubernetes"
+          }
+         },
+         "required": [
+          "type"
+         ]
+        },
+        "then": {
+         "$ref": "#/$defs/KubernetesProbe"
+        }
+       },
+       {
+        "if": {
+         "properties": {
+          "type": {
+           "const": "prometheus"
+          }
+         },
+         "required": [
+          "type"
+         ]
+        },
+        "then": {
+         "$ref": "#/$defs/PrometheusProbe"
+        }
+       }
+      ],
+      "properties": {
+       "type": {
+        "enum": [
+         "http",
+         "kubernetes",
+         "prometheus"
+        ]
+       }
+      },
+      "required": [
+       "type"
+      ],
+      "type": "object"
+     },
+     "type": "array"
+    }
+   },
+   "type": "object"
+  },
+  "TcpBandwidthFault": {
+   "additionalProperties": false,
+   "properties": {
+    "direction": {
+     "enum": [
+      "downstream",
+      "upstream"
+     ],
+     "type": "string"
+    },
+    "engine": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "percent": {
+     "maximum": 100,
+     "minimum": 0.1,
+     "type": "number"
+    },
+    "proxy": {
+     "$ref": "#/$defs/TcpProxy"
+    },
+    "rate": {
+     "type": "string"
+    },
+    "type": {
+     "const": "tcp-bandwidth",
+     "type": "string"
+    }
+   },
+   "required": [
+    "rate",
+    "percent",
+    "proxy",
+    "type"
+   ],
+   "type": "object"
+  },
+  "TcpLatencyFault": {
+   "additionalProperties": false,
+   "properties": {
+    "direction": {
+     "enum": [
+      "downstream",
+      "upstream"
+     ],
+     "type": "string"
+    },
+    "engine": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "jitter": {
+     "else": {
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "latency": {
+     "type": "string"
+    },
+    "percent": {
+     "maximum": 100,
+     "minimum": 0.1,
+     "type": "number"
+    },
+    "proxy": {
+     "$ref": "#/$defs/TcpProxy"
+    },
+    "type": {
+     "const": "tcp-latency",
+     "type": "string"
+    }
+   },
+   "required": [
+    "latency",
+    "percent",
+    "proxy",
+    "type"
+   ],
+   "type": "object"
+  },
+  "TcpProxy": {
+   "additionalProperties": false,
+   "properties": {
+    "apiPort": {
+     "maximum": 65535,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "name": {
+     "maxLength": 100,
+     "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+     "type": "string"
+    },
+    "service": {
+     "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+     "type": "string"
+    }
+   },
+   "required": [
+    "service",
+    "name"
+   ],
+   "type": "object"
+  },
+  "TcpResetFault": {
+   "additionalProperties": false,
+   "properties": {
+    "after": {
+     "else": {
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "direction": {
+     "enum": [
+      "downstream",
+      "upstream"
+     ],
+     "type": "string"
+    },
+    "engine": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "percent": {
+     "maximum": 100,
+     "minimum": 0.1,
+     "type": "number"
+    },
+    "proxy": {
+     "$ref": "#/$defs/TcpProxy"
+    },
+    "type": {
+     "const": "tcp-reset",
+     "type": "string"
+    }
+   },
+   "required": [
+    "percent",
+    "proxy",
+    "type"
+   ],
+   "type": "object"
+  },
+  "TcpTimeoutFault": {
+   "additionalProperties": false,
+   "properties": {
+    "after": {
+     "else": {
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "direction": {
+     "enum": [
+      "downstream",
+      "upstream"
+     ],
+     "type": "string"
+    },
+    "engine": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "percent": {
+     "maximum": 100,
+     "minimum": 0.1,
+     "type": "number"
+    },
+    "proxy": {
+     "$ref": "#/$defs/TcpProxy"
+    },
+    "type": {
+     "const": "tcp-timeout",
+     "type": "string"
+    }
+   },
+   "required": [
+    "percent",
+    "proxy",
+    "type"
+   ],
+   "type": "object"
+  },
+  "Workload": {
+   "additionalProperties": false,
+   "properties": {
+    "kind": {
+     "enum": [
+      "Deployment",
+      "StatefulSet"
+     ],
+     "type": "string"
+    },
+    "name": {
+     "maxLength": 253,
+     "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind",
+    "name"
+   ],
+   "type": "object"
+  }
+ },
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "additionalProperties": false,
+ "properties": {
+  "abortConditions": {
+   "items": {
+    "$ref": "#/$defs/AbortCondition"
+   },
+   "type": "array"
+  },
+  "apiVersion": {
+   "const": "tremor/v1alpha1",
+   "type": "string"
+  },
+  "blastRadius": {
+   "$ref": "#/$defs/BlastRadius"
+  },
+  "duration": {
+   "type": [
+    "integer",
+    "string"
+   ]
+  },
+  "fault": {
+   "allOf": [
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "container-kill"
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "then": {
+      "$ref": "#/$defs/ContainerKillFault"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "control-plane-stop"
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "then": {
+      "$ref": "#/$defs/ControlPlaneStopFault"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "external"
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "then": {
+      "$ref": "#/$defs/ExternalFault"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "host-stress"
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "then": {
+      "$ref": "#/$defs/HostStressFault"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "http-abort"
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "then": {
+      "$ref": "#/$defs/HttpAbortFault"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "http-delay"
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "then": {
+      "$ref": "#/$defs/HttpDelayFault"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "network-bandwidth"
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "then": {
+      "$ref": "#/$defs/NetworkBandwidthFault"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "network-latency"
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "then": {
+      "$ref": "#/$defs/NetworkLatencyFault"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "network-loss"
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "then": {
+      "$ref": "#/$defs/NetworkLossFault"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "network-partition"
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "then": {
+      "$ref": "#/$defs/NetworkPartitionFault"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "node-cordon"
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "then": {
+      "$ref": "#/$defs/NodeCordonFault"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "node-drain"
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "then": {
+      "$ref": "#/$defs/NodeDrainFault"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "node-stop"
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "then": {
+      "$ref": "#/$defs/NodeStopFault"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "pod-delete"
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "then": {
+      "$ref": "#/$defs/PodDeleteFault"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "pod-stress"
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "then": {
+      "$ref": "#/$defs/PodStressFault"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "rollout-restart"
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "then": {
+      "$ref": "#/$defs/RolloutRestartFault"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "runtime-outage"
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "then": {
+      "$ref": "#/$defs/RuntimeOutageFault"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "scale-down"
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "then": {
+      "$ref": "#/$defs/ScaleDownFault"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "tcp-bandwidth"
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "then": {
+      "$ref": "#/$defs/TcpBandwidthFault"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "tcp-latency"
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "then": {
+      "$ref": "#/$defs/TcpLatencyFault"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "tcp-reset"
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "then": {
+      "$ref": "#/$defs/TcpResetFault"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
+        "const": "tcp-timeout"
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "then": {
+      "$ref": "#/$defs/TcpTimeoutFault"
+     }
+    }
+   ],
+   "properties": {
+    "type": {
+     "enum": [
+      "container-kill",
+      "control-plane-stop",
+      "external",
+      "host-stress",
+      "http-abort",
+      "http-delay",
+      "network-bandwidth",
+      "network-latency",
+      "network-loss",
+      "network-partition",
+      "node-cordon",
+      "node-drain",
+      "node-stop",
+      "pod-delete",
+      "pod-stress",
+      "rollout-restart",
+      "runtime-outage",
+      "scale-down",
+      "tcp-bandwidth",
+      "tcp-latency",
+      "tcp-reset",
+      "tcp-timeout"
+     ]
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "type": "object"
+  },
+  "hypothesis": {
+   "minLength": 1,
+   "type": "string"
+  },
+  "kind": {
+   "const": "Experiment",
+   "type": "string"
+  },
+  "metadata": {
+   "$ref": "#/$defs/Metadata"
+  },
+  "nodes": {
+   "else": {
+    "$ref": "#/$defs/NodeTarget"
+   },
+   "if": {
+    "type": "null"
+   }
+  },
+  "restore": {
+   "$ref": "#/$defs/Restore"
+  },
+  "schedule": {
+   "else": {
+    "$ref": "#/$defs/Schedule"
+   },
+   "if": {
+    "type": "null"
+   }
+  },
+  "steadyState": {
+   "$ref": "#/$defs/SteadyState"
+  }
+ },
+ "required": [
+  "apiVersion",
+  "kind",
+  "metadata",
+  "hypothesis",
+  "fault",
+  "blastRadius",
+  "duration"
+ ],
+ "type": "object"
+}

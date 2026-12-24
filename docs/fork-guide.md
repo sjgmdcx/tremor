@@ -8,7 +8,7 @@ Every path is owned by one side. A fork that edits only its own paths can merge 
 
 | Path | Owner | What goes there |
 | --- | --- | --- |
-| `src/`, `tests/`, `schemas/`, `console/`, `examples/`, `docs/`, `image/`, `deploy/`, `Makefile`, `pyproject.toml`, `uv.lock`, `.github/workflows/ci.yml`, `.github/workflows/image.yml`, `.github/workflows/chart-kind.yml` | Upstream | Tremor itself. Do not edit in a fork. Send a pull request upstream instead |
+| `src/`, `tests/`, `schemas/`, `console/`, `examples/`, `docs/`, `image/`, `deploy/`, `runner-go/`, `Makefile`, `pyproject.toml`, `uv.lock`, `.github/workflows/ci.yml`, `.github/workflows/image.yml`, `.github/workflows/chart-kind.yml` | Upstream | Tremor itself. Do not edit in a fork. Send a pull request upstream instead |
 | `config/tremor.example.yaml`, `config/helm-values.example.yaml` | Upstream | Templates. Read them, do not edit them |
 | `config/tremor.yaml` | Fork | The organisation's tool config. Upstream never ships this file |
 | `config/helm-values.yaml` | Fork | The organisation's Helm values: image, fault namespaces, network policy. Upstream never ships this file |
@@ -67,6 +67,7 @@ owner: acme
 | --- | --- | --- |
 | API group | `tremor.acme.github.io` | `apiGroup`, `$TREMOR_API_GROUP` |
 | Runner image, published by the image workflow | `ghcr.io/acme/tremor-runner` | `image.repository` in the Helm values |
+| [Go runner](go-runner.md) image, from the same workflow | `ghcr.io/acme/tremor-runner-go` | `runner.goImage.repository` in the Helm values |
 | Tremor source in the run workflows | `git+https://github.com/acme/tremor@main` | the `TREMOR_SOURCE` repository variable |
 
 The image workflow and the run workflow templates take the owner from GitHub (`github.repository_owner`), so they need no edit. The chart has no default image: set `image.repository` and `image.digest` in `config/helm-values.yaml` to what your image workflow published.

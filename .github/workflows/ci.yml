@@ -35,6 +35,25 @@ jobs:
           # The chart tests fail rather than skip when helm is missing.
           TREMOR_REQUIRE_HELM: "1"
 
+  runner-go:
+    # The Go runner on its own, then every unit test with both runners side by side.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache-dependency-path: runner-go/go.sum
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+      - uses: azure/setup-helm@v4
+        with:
+          version: v4.3.3
+      - run: uv sync --locked
+      - run: make go-check
+      - run: make go-parity
+
   console:
     runs-on: ubuntu-24.04
     steps:

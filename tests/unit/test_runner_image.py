@@ -178,6 +178,40 @@ def test_tremor_runs_as_a_module() -> None:
     assert out.stdout.startswith("tremor ")
 
 
+# --- the Go runner's image ---------------------------------------------------------------
+
+
+def test_the_go_image_is_one_binary_run_as_non_root() -> None:
+    python, golang = _apko(), yaml.safe_load((IMAGE / "runner-go" / "apko.yaml").read_text())
+    assert golang["contents"]["packages"] == [
+        "wolfi-baselayout",
+        "ca-certificates-bundle",
+        "tremor-runner-go",
+    ]
+    assert golang["accounts"] == python["accounts"]
+    assert golang["archs"] == python["archs"]
+    assert golang["entrypoint"]["command"] == "/usr/bin/tremor-runner"
+
+
+def test_the_go_package_is_tested_static_and_has_tremors_version() -> None:
+    recipe = yaml.safe_load((IMAGE / "runner-go" / "melange.yaml").read_text())
+    assert recipe["package"]["version"] == _recipe("tremor")["package"]["version"]
+    assert recipe["environment"]["environment"]["CGO_ENABLED"] == "0"
+    assert recipe["environment"]["environment"]["GOTOOLCHAIN"] == "local"
+    steps = "\n".join(step["runs"] for step in recipe["pipeline"])
+    assert steps.index("go test ./...") < steps.index("go build")
+
+
+def test_the_workflow_builds_checks_and_publishes_both_images() -> None:
+    jobs = _workflow()["jobs"]
+    for job in ("image", "publish"):
+        names = {i["name"] for i in jobs[job]["strategy"]["matrix"]["include"]}
+        assert names == {"tremor-runner", "tremor-runner-go"}
+    for include in jobs["image"]["strategy"]["matrix"]["include"]:
+        assert (ROOT / include["config"] / "apko.yaml").is_file()
+        assert (ROOT / include["config"] / "budget.json").is_file()
+
+
 # --- image checks ---------------------------------------------------------------------
 
 
@@ -329,7 +363,7 @@ def test_workflow_checks_the_image_before_publishing_and_signs_keyless() -> None
     workflow = _workflow()
     text = WORKFLOW.read_text(encoding="utf-8")
     assert "image.inspect_image" in text
-    assert "image/budget.json" in text
+    assert "/budget.json" in text
     assert "cosign sign" in text
     assert not re.search(r"cosign [^\n]*--key[\s=]", text), "signing must be keyless"
     publish = workflow["jobs"]["publish"]

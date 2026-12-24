@@ -33,6 +33,12 @@ app.kubernetes.io/name: tremor
 app.kubernetes.io/component: run
 {{- end -}}
 
+{{/* The labels the Go runner puts on a recovery Job's pod (runner-go, RecoverJob). */}}
+{{- define "tremor.recoverSelector" -}}
+app.kubernetes.io/name: tremor
+app.kubernetes.io/component: recover
+{{- end -}}
+
 {{- define "tremor.consoleSelector" -}}
 app.kubernetes.io/name: tremor
 app.kubernetes.io/component: console
@@ -123,6 +129,28 @@ The runner is given the result as TREMOR_API_GROUP and passes it to every Job.
 {{- printf "%s:%s" $repo .Values.image.tag -}}
 {{- else -}}
 {{- fail "image.digest is required (or image.tag for a local test): pin the runner image the image workflow published" -}}
+{{- end -}}
+{{- end -}}
+
+{{/* "true" when the Go runner schedules the runs. Run Jobs are the Python image either way. */}}
+{{- define "tremor.goRunner" -}}
+{{- if eq .Values.runner.implementation "go" -}}true{{- end -}}
+{{- end -}}
+
+{{/* The image the runner Deployment itself uses. */}}
+{{- define "tremor.runnerImage" -}}
+{{- if include "tremor.goRunner" . -}}
+{{- $go := .Values.runner.goImage -}}
+{{- $repo := default (printf "%s-go" .Values.image.repository) $go.repository -}}
+{{- if $go.digest -}}
+{{- printf "%s@%s" $repo $go.digest -}}
+{{- else if $go.tag -}}
+{{- printf "%s:%s" $repo $go.tag -}}
+{{- else -}}
+{{- fail "runner.goImage.digest is required with runner.implementation: go (or runner.goImage.tag for a local test): pin the tremor-runner-go image the image workflow published" -}}
+{{- end -}}
+{{- else -}}
+{{- include "tremor.image" . -}}
 {{- end -}}
 {{- end -}}
 
