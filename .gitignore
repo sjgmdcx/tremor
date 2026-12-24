@@ -233,3 +233,6 @@ tremor-findings/
 
 # Built by `make console`
 src/tremor/console/static/
+
+# Built by `make go-runner`
+runner-go/bin/
