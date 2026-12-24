@@ -301,6 +301,8 @@ Add a `schedule` block to run an experiment again and again. One approval then c
 
 Another tool can ask for a run with `tremor request` or an `ExperimentRunRequest`, if an approval allows runs on demand. It cannot approve or change anything, and the run stops and restores if the tool cancels or goes silent. See [Run requests](docs/run-requests.md).
 
+The runner also exists in Go, as an image of its own that starts the same Jobs. Python is the default. See [The Go runner](docs/go-runner.md) for how to try it and how the two compare.
+
 See the [runner guide](docs/runner.md) for the flow and its limits, and the [chart README](deploy/helm/tremor/README.md) for installing it and what each account can do.
 
 The runner can serve Prometheus metrics, and every run can write Kubernetes Events on its targets and send OpenTelemetry traces and logs. See [Telemetry](docs/telemetry.md).
@@ -1198,7 +1200,8 @@ Tremor runs in a cluster from a distroless container image: the Wolfi Python 3.1
 | `image/recipes.py` | Generates the melange recipes from `uv.lock` |
 | `image/inspect_image.py` | Fails the build on a shell, a package manager, a root user or an image over budget |
 | `image/budget.json` | Size budget per architecture, compressed and uncompressed |
-| `.github/workflows/image.yml` | Builds, checks, signs and publishes the image |
+| `image/runner-go/` | The recipe, config and budget of the [Go runner](docs/go-runner.md)'s image: one static binary, published as `tremor-runner-go` |
+| `.github/workflows/image.yml` | Builds, checks, signs and publishes both images |
 
 **Dependencies are built from source, each as its own package** named `tremor-py-<name>`, so the SBOM lists every one with its version and source URL, and Wolfi's own Python packages, which may be at other versions, never mix in. Most are pure Python. Three publish compiled wheels, and each has a recorded decision in `image/recipes.py`: pydantic-core has no pure-Python fallback and is compiled with Rust; PyYAML and charset-normalizer use their pure-Python fallbacks, because Tremor does not need the speed-ups and the image then carries less native code. The Kubernetes client's async API (`kubernetes/aio`, more than half the client's size) is removed, because Tremor uses the synchronous client, and with it aiohttp and seven other packages it needs. A new dependency with compiled wheels, or one without a recorded licence, fails the build until someone decides.
 
@@ -1324,6 +1327,7 @@ An engine that ships with Tremor goes in `src/tremor/engines/builtin.py` and, if
 
 ```sh
 make check                      # ruff, ruff format, mypy (strict), pytest
+make go-check && make go-parity # the Go runner's tests, then the unit suite with both runners
 make kind-up && make e2e        # opt-in end-to-end tests against kind, including the abort path
 make e2e-chaos-mesh             # installs Chaos Mesh with helm, then runs the Chaos Mesh tests
 make e2e-envoy-gateway          # installs Envoy Gateway with helm, then runs the HTTP fault tests

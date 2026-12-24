@@ -43,6 +43,10 @@ Flux and Argo CD can install the chart from the fork's Git repository with the s
 
 The chart has no default image. A fork builds and signs its own with the image workflow (`.github/workflows/image.yml`), which publishes to `ghcr.io/<your-owner>/tremor-runner` from the fork's default branch, and sets `image.repository` and `image.digest` to what that run printed. Nothing in the chart or its defaults points at the upstream project's registry or any other service it runs, so a fork's install never depends on upstream infrastructure.
 
+### The Go runner
+
+`runner.implementation: go` runs the runner Deployment from `runner.goImage` instead. Set `runner.goImage.digest`. Its repository defaults to `image.repository` with `-go` added, which is what the image workflow publishes. Run Jobs, the console and the MCP pod keep using `image`. See [The Go runner](../../../docs/go-runner.md).
+
 ### The API group must be yours
 
 The API group that upstream ships belongs to the upstream project. **If you are anyone else, set your own before your first install.** Set `owner` (giving `tremor.<owner>.github.io`) or `apiGroup`, in `config/tremor.yaml` or as chart values. Either place works. If both set one, they must agree, or the install is refused.
@@ -176,4 +180,4 @@ See `values.yaml` for every key, and `values.schema.json` for what is accepted.
 
 - `make helm-lint` lints the chart.
 - `uv run pytest tests/unit/test_helm_chart.py` renders it and checks Pod Security, RBAC (who can do what, where), network policy and the tool config.
-- `make kind-up helm-image helm-up e2e-helm` installs it on kind with a local image, runs `kubectl auth can-i` checks for both accounts, tries requests each policy must refuse, runs real experiments that delete a demo pod, scale the demo down and restart it with only the chart's permissions, and stops another with the kill switch. CI does this in the image workflow with the image built for the commit.
+- `make kind-up helm-image helm-up e2e-helm` installs it on kind with a local image, runs `kubectl auth can-i` checks for both accounts, tries requests each policy must refuse, runs real experiments that delete a demo pod, scale the demo down and restart it with only the chart's permissions, and stops another with the kill switch. Add `RUNNER=go` to test the Go runner, whose image must be loaded too. CI does both in the image workflow with the images built for the commit.

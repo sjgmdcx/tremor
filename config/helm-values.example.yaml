@@ -23,6 +23,13 @@ image:
   # The digest your fork's image workflow published and signed.
   digest: ""
 
+# The runner itself: python, from the image above, or go, from an image of its own that your
+# workflow publishes as tremor-runner-go. See docs/go-runner.md.
+runner:
+  implementation: python
+  goImage:
+    digest: ""
+
 # Sink and tracker credentials, in a Secret you create. Leave empty if you use none.
 credentials:
   existingSecret: ""
