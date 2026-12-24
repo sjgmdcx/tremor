@@ -203,7 +203,7 @@ For plain manifests, run `helm template` with the same arguments. The CRDs alone
 
 ## Status fields
 
-Experiment: `phase` (AwaitingApproval, Scheduled, Running, Waiting, Completed, Failed, Invalid), `lastRun`, `lastRefusal`, `nextRunAt`, `observedSpecHash`.
+Experiment: `phase` (AwaitingApproval, Ready, Scheduled, Running, Waiting, Completed, Failed, Invalid), `lastRun`, `lastRefusal`, `nextRunAt`, `observedSpecHash`.
 ExperimentApproval: `phase` (Pending, Stale, Ready, Scheduled, Waiting, Starting, Running, Completed, Failed, Refused), `job`, `verdict`, `runId`, `reports`, `refusal`. With a schedule, also `scheduledAt`, `schedule.nextRunAt`, `schedule.lastScheduledAt` and `runs`. With `onDemand`, also `onDemand.runsUsed`, `request` and `runs`.
 ExperimentRunRequest: see [Run requests](run-requests.md#status).
 
