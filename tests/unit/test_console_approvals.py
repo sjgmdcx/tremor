@@ -226,12 +226,17 @@ def test_the_console_completes_an_approval_signed_on_the_command_line(
     assert _proofs(console, cluster) == [("carol", "ssh"), ("bob", "console")]
 
 
-def signed_approval_by_carol(manifest: dict[str, Any]) -> dict[str, Any]:
+def signed_approval_by_carol(manifest: dict[str, Any], **extra: Any) -> dict[str, Any]:
     from tremor.resources import approval_manifest
 
     now = datetime.now(timezone.utc)
     doc = approval_manifest(
-        manifest, approval_name="by-hand", approved_by="carol", namespace=NS, approved_at=now
+        manifest,
+        approval_name="by-hand",
+        approved_by="carol",
+        namespace=NS,
+        approved_at=now,
+        **extra,
     )
     return sign(doc, "carol", key=ALICE, at=now)
 
@@ -256,6 +261,19 @@ def test_an_invalid_experiment_cannot_be_approved(consoles: Any, cluster: Cluste
     assert "maxPods" in item["problem"]
     status, _ = _approve(browser, {**item, "specHash": "sha256:" + "0" * 64})
     assert status == 409
+
+
+def test_an_on_demand_approval_does_not_stand_in_for_one_that_runs_now(
+    consoles: Any, cluster: Cluster, manifest: dict[str, Any]
+) -> None:
+    """It waits for other tools to ask, so somebody can still approve a run of their own."""
+    limits = {"maxRuns": 5, "until": "2999-01-01T00:00:00Z"}
+    cluster.add_approval(signed_approval_by_carol(manifest, on_demand=limits))
+    alice = consoles().as_user("alice")
+    item = _listed(alice)
+    assert item["state"] == "unapproved"
+    assert _approve(alice, item)[0] == 201
+    assert len(cluster.approvals) == 2
 
 
 def test_a_standing_approval_says_what_it_commits_to(consoles: Any, cluster: Cluster) -> None:
