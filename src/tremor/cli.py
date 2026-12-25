@@ -33,6 +33,7 @@ from tremor import (
     run_resource,
     runner_loop,
     starters,
+    steadybit,
     toxic_timer,
 )
 from tremor.approval import (
@@ -2235,6 +2236,7 @@ def _parser() -> argparse.ArgumentParser:
     runner_loop.add_parser(sub)
     toxic_timer.add_parser(sub)
     request_cli.add_parser(sub)
+    steadybit.add_parser(sub)
     console_server.add_parser(sub, DEFAULT_REPORT_DIR)
 
     findings = sub.add_parser("findings", help="derive findings from past run reports")

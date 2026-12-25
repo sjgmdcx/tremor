@@ -53,7 +53,7 @@ class RequestsApi(Protocol):
         ...
 
 
-class _KubeRequests:
+class KubeRequests:
     def __init__(self, api_client: Any) -> None:
         from kubernetes import client
 
@@ -89,7 +89,7 @@ class _KubeRequests:
 def build_api(context: str | None) -> RequestsApi:
     from tremor.kube import api_client
 
-    return _KubeRequests(api_client(context))
+    return KubeRequests(api_client(context))
 
 
 class _GaveUp(Exception):
@@ -104,7 +104,7 @@ def _say(text: str) -> None:
     print(text, file=sys.stderr, flush=True)
 
 
-def _reason(exc: Exception) -> str:
+def api_reason(exc: Exception) -> str:
     """The API server's own words where it gave any, without the headers around them."""
     try:
         said = json.loads(getattr(exc, "body", None) or "")["message"]
@@ -145,10 +145,10 @@ class _Step:
             if self._clock() - self._heard_at > self._window:
                 raise _GaveUp(
                     f"lost contact with the cluster for {self._window}s, so the run was told to "
-                    f"stop and how it ended is not known here: {_reason(exc)}",
+                    f"stop and how it ended is not known here: {api_reason(exc)}",
                     EXIT_NOT_PASSED,
                 ) from exc
-            _say(f"cannot reach the run request, trying again: {_reason(exc)}")
+            _say(f"cannot reach the run request, trying again: {api_reason(exc)}")
             return False
         self._heard_at = self._clock()
         self.status = request.get("status") or {}
@@ -204,7 +204,7 @@ def cmd_request(args: argparse.Namespace) -> int:
         try:
             api.create(namespace, body)
         except Exception as exc:
-            _say(f"not requested: {_reason(exc)}")
+            _say(f"not requested: {api_reason(exc)}")
             return EXIT_REFUSED
         _say(f"asked for a run of {args.experiment}: {namespace}/{name}")
         step = _Step(api, namespace, name, args.heartbeat_seconds)

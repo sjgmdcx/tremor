@@ -10,7 +10,6 @@ from typing import Any
 import pytest
 
 from tremor import steadybit
-from tremor.apigroup import API_GROUP_ENV
 from tremor.resources import api_group
 from tremor.steadybit import ACTION_PATH, DISCOVERY_PATH, Extension
 
@@ -135,7 +134,7 @@ def test_the_action_takes_one_experiment_and_a_time_limit(step: Step) -> None:
 
 
 def test_ids_follow_the_forks_api_group(step: Step, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(API_GROUP_ENV, "tremor.acme.example")
+    monkeypatch.setattr(steadybit, "api_group", lambda: "tremor.acme.example")
     action = _get(step.extension, ACTION_PATH)
     assert action["id"] == "tremor.acme.example.run"
     kind = _get(step.extension, _get(step.extension, "/")["targetTypes"][0]["path"])
@@ -146,13 +145,13 @@ def test_a_changed_definition_needs_a_new_version(
     step: Step, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Steadybit ignores a change that keeps the version, so raise it and then this digest."""
-    monkeypatch.setenv(API_GROUP_ENV, "tremor.acme.example")
+    monkeypatch.setattr(steadybit, "api_group", lambda: "tremor.acme.example")
     told = [
         _get(step.extension, ACTION_PATH),
         _get(step.extension, _get(step.extension, "/")["targetTypes"][0]["path"]),
     ]
     digest = hashlib.sha256(json.dumps(told, sort_keys=True).encode()).hexdigest()[:16]
-    assert (steadybit.DEFINITION_VERSION, digest) == ("1.0.0", "TO-BE-FILLED")
+    assert (steadybit.DEFINITION_VERSION, digest) == ("1.0.0", "60ca71c5ebc5cfb6")
 
 
 def test_it_offers_only_experiments_that_may_be_asked_for() -> None:
