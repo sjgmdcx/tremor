@@ -113,6 +113,7 @@ def _get(extension: Extension, path: str) -> dict[str, Any]:
 
 def test_every_path_it_names_answers(step: Step) -> None:
     index = _get(step.extension, "/")
+    assert index.pop("targetEnrichmentRules") == []  # required, even if empty
     assert set(index) == {"actions", "discoveries", "targetTypes", "targetAttributes"}
     for refs in index.values():
         for ref in refs:

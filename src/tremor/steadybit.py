@@ -306,6 +306,7 @@ class Extension:
             "discoveries": ref(DISCOVERY_PATH),
             "targetTypes": ref(TARGET_TYPE_PATH),
             "targetAttributes": ref(ATTRIBUTES_PATH),
+            "targetEnrichmentRules": [],
         }
 
     @staticmethod

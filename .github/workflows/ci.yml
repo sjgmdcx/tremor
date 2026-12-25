@@ -43,7 +43,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.27.x"
-          cache-dependency-path: runner-go/go.sum
+          cache-dependency-path: |
+            runner-go/go.sum
+            tests/actionkit/go.sum
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.13"
@@ -53,6 +55,8 @@ jobs:
       - run: uv sync --locked
       - run: make go-check
       - run: make go-parity
+      # The Steadybit extension against the vendor's own test client and schemas.
+      - run: make actionkit-check
 
   console:
     runs-on: ubuntu-24.04
