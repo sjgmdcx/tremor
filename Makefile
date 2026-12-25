@@ -13,7 +13,7 @@ NODES_CLUSTER ?= tremor-nodes
 .PHONY: check psa-check kind-up demo-up chaos-mesh-up experiment experiment-chaos-mesh abort-demo e2e e2e-chaos-mesh envoy-gateway-up e2e-envoy-gateway istio-up e2e-istio litmus-operator-up litmus-up e2e-litmus kind-down \
 	toxiproxy-up e2e-toxiproxy \
 	kind-nodes-up nodes-demo-up e2e-nodes e2e-runtime kind-nodes-down e2e-control-plane \
-	helm-lint helm-image helm-up e2e-helm e2e-steps crds console console-check go-check go-runner go-parity
+	helm-lint helm-image helm-up e2e-helm e2e-steps crds console console-check go-check go-runner go-parity actionkit actionkit-check
 
 check:
 	uv run ruff check .
@@ -46,6 +46,16 @@ go-runner:
 go-parity:
 	cd runner-go && go build -o bin/parity ./cmd/parity
 	TREMOR_GO_PARITY=$(CURDIR)/runner-go/bin/parity uv run pytest -q
+
+# A client made of Steadybit's published test kits, which stands in for its agent. Needs Go.
+ACTIONKIT := $(CURDIR)/tests/actionkit/bin/actionkit
+
+actionkit:
+	cd tests/actionkit && go build -o bin/actionkit .
+
+actionkit-check: actionkit
+	cd tests/actionkit && test -z "$$(gofmt -l .)" && go vet ./...
+	TREMOR_ACTIONKIT=$(ACTIONKIT) uv run pytest -q tests/unit/test_steadybit_kit.py
 
 kind-up:
 	kind create cluster --name $(CLUSTER) --image kindest/node:$(K8S_VERSION) \
@@ -246,8 +256,21 @@ helm-image:
 	openssl req -x509 -newkey rsa:2048 -nodes -days 7 -keyout .kind/mcp.key -out $@ \
 		-subj /CN=tremor-mcp -addext subjectAltName=DNS:tremor-mcp.$(HELM_NAMESPACE).svc
 
+# The Steadybit extension's certificate, and the one its caller proves itself with.
+.kind/steadybit.crt:
+	mkdir -p .kind
+	openssl req -x509 -newkey rsa:2048 -nodes -days 7 -keyout .kind/steadybit.key -out $@ \
+		-subj /CN=tremor-steadybit \
+		-addext subjectAltName=DNS:tremor-steadybit.$(HELM_NAMESPACE).svc.cluster.local
+
+.kind/steadybit-agent.crt:
+	mkdir -p .kind
+	openssl req -x509 -newkey rsa:2048 -nodes -days 7 -keyout .kind/steadybit-agent.key -out $@ \
+		-subj /CN=steadybit-agent
+
 # Installs into a namespace that enforces Pod Security "restricted", as a fork should.
-helm-up: demo-up toxiproxy-up .kind/approver .kind/verdict-token .kind/mcp-token .kind/mcp.crt
+helm-up: demo-up toxiproxy-up .kind/approver .kind/verdict-token .kind/mcp-token .kind/mcp.crt \
+		.kind/steadybit.crt .kind/steadybit-agent.crt
 	kubectl --context kind-$(CLUSTER) create namespace $(HELM_NAMESPACE) --dry-run=client -o yaml | \
 		kubectl --context kind-$(CLUSTER) apply -f -
 	kubectl --context kind-$(CLUSTER) create namespace litmus --dry-run=client -o yaml | \
@@ -264,6 +287,12 @@ helm-up: demo-up toxiproxy-up .kind/approver .kind/verdict-token .kind/mcp-token
 	kubectl --context kind-$(CLUSTER) -n $(HELM_NAMESPACE) create secret tls tremor-mcp-tls \
 		--cert=.kind/mcp.crt --key=.kind/mcp.key --dry-run=client -o yaml | \
 		kubectl --context kind-$(CLUSTER) apply -f -
+	kubectl --context kind-$(CLUSTER) -n $(HELM_NAMESPACE) create secret tls tremor-steadybit-tls \
+		--cert=.kind/steadybit.crt --key=.kind/steadybit.key --dry-run=client -o yaml | \
+		kubectl --context kind-$(CLUSTER) apply -f -
+	kubectl --context kind-$(CLUSTER) -n $(HELM_NAMESPACE) create secret generic steadybit-agent-ca \
+		--from-file=ca.crt=.kind/steadybit-agent.crt --dry-run=client -o yaml | \
+		kubectl --context kind-$(CLUSTER) apply -f -
 	sed "s|APPROVER_PUBLIC_KEY|$$(cat .kind/approver.pub)|" \
 		tests/integration/helm/tool-config.yaml > .kind/tool-config.yaml
 	helm upgrade --install tremor deploy/helm/tremor --kube-context kind-$(CLUSTER) \
@@ -271,8 +300,8 @@ helm-up: demo-up toxiproxy-up .kind/approver .kind/verdict-token .kind/mcp-token
 		--set-file config.toolConfig=.kind/tool-config.yaml \
 		--set runner.implementation=$(RUNNER) --set runner.goImage.tag=ci --wait --timeout 5m
 
-e2e-helm: helm-up
-	TREMOR_KIND_HELM=1 TREMOR_KIND_RUNNER=$(RUNNER) TREMOR_OWNER=tremor-ci uv run pytest -m kind_helm -v
+e2e-helm: helm-up actionkit
+	TREMOR_KIND_HELM=1 TREMOR_ACTIONKIT=$(ACTIONKIT) TREMOR_KIND_RUNNER=$(RUNNER) TREMOR_OWNER=tremor-ci uv run pytest -m kind_helm -v
 
 # Tremor runs as steps of a real Chaos Mesh Workflow and a real LitmusChaos ChaosEngine.
 e2e-steps: helm-up chaos-mesh-up litmus-operator-up

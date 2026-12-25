@@ -236,3 +236,6 @@ src/tremor/console/static/
 
 # Built by `make go-runner`
 runner-go/bin/
+
+# Built by `make actionkit`
+tests/actionkit/bin/

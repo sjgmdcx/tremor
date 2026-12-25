@@ -8,6 +8,12 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 
 - `tremor request` takes `--platform chaos-mesh` or `--platform litmus`, and `examples/steps` has the files to run it as a step of either. The step is the runner image. See [Steps](platform-steps.md). Nothing changes without them.
 
+## Tremor experiments as steps in Steadybit
+
+**New**
+
+- `tremor steadybit` serves an extension that lets Steadybit start experiments approved for runs on demand. The chart runs it with `steadybit.enabled`, off by default. It needs a certificate for the extension and one for Steadybit's agent. See [Steadybit](steadybit.md).
+
 ## The runner outlives an API server outage
 
 **Changed behaviour**

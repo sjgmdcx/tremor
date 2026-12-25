@@ -123,6 +123,18 @@ runRequests:
   #   name: tremor-step
   #   namespace: chaos-mesh
 
+# Lets Steadybit's agent start experiments approved for on-demand runs. See docs/steadybit.md.
+steadybit:
+  enabled: false
+  clusterName: ""                 # global.clusterName of the agent's chart
+  tls:
+    existingSecret: ""            # a kubernetes.io/tls Secret for the Service's name
+    clientCASecret: ""            # ca.crt of the authority behind the agent's certificate
+  allowFrom: []
+  # - namespaceSelector:
+  #     matchLabels:
+  #       kubernetes.io/metadata.name: steadybit-agent
+
 networkPolicy:
   job:
     # One rule per probe host, sink and tracker your experiments call.

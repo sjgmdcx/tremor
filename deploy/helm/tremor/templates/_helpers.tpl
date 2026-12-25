@@ -11,6 +11,7 @@
 {{- define "tremor.jobName" -}}{{ include "tremor.fullname" . }}-job{{- end -}}
 {{- define "tremor.consoleName" -}}{{ include "tremor.fullname" . }}-console{{- end -}}
 {{- define "tremor.mcpName" -}}{{ include "tremor.fullname" . }}-mcp{{- end -}}
+{{- define "tremor.steadybitName" -}}{{ include "tremor.fullname" . }}-steadybit{{- end -}}
 {{- define "tremor.configName" -}}{{ include "tremor.fullname" . }}-config{{- end -}}
 
 {{- define "tremor.labels" -}}
@@ -47,6 +48,11 @@ app.kubernetes.io/component: console
 {{- define "tremor.mcpSelector" -}}
 app.kubernetes.io/name: tremor
 app.kubernetes.io/component: mcp
+{{- end -}}
+
+{{- define "tremor.steadybitSelector" -}}
+app.kubernetes.io/name: tremor
+app.kubernetes.io/component: steadybit
 {{- end -}}
 
 {{/* The fork's tool config as a mapping, unvalidated (empty when none is given). */}}

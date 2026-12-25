@@ -117,4 +117,4 @@ The runner deletes a finished request after `runner.jobTtlSeconds`, a day by def
 - **Deleting and creating an approval again resets its count.** The count is in the status, not in the signature. Give few people the right to delete approvals. See [Approvals](approvals.md#limits).
 - **The Job notices silence, not the cause.** If it cannot read the request for `heartbeatSeconds`, because the API server is away, it stops as well.
 - **Stopping takes a moment.** The Job reads the request every 5 seconds during the fault, then restores. If the Job itself dies, `tremor recover` undoes its fault, as for any run.
-- **Few chaos platforms have been tried with it.** CI runs it as a step of Chaos Mesh and of LitmusChaos on kind, and kills one step without warning. See [what has been tested](platform-steps.md#what-has-been-tested).
+- **Few chaos platforms have been tried with it.** CI runs it as a step of Chaos Mesh and of LitmusChaos on kind, and kills one step without warning. The [Steadybit extension](steadybit.md) is tested with Steadybit's own test kit, not with its agent. See [what has been tested](platform-steps.md#what-has-been-tested).
