@@ -10,10 +10,10 @@ GATEWAY_API_VERSION ?= v1.6.1
 
 NODES_CLUSTER ?= tremor-nodes
 
-.PHONY: check psa-check kind-up demo-up chaos-mesh-up experiment experiment-chaos-mesh abort-demo e2e e2e-chaos-mesh envoy-gateway-up e2e-envoy-gateway istio-up e2e-istio litmus-up e2e-litmus kind-down \
+.PHONY: check psa-check kind-up demo-up chaos-mesh-up experiment experiment-chaos-mesh abort-demo e2e e2e-chaos-mesh envoy-gateway-up e2e-envoy-gateway istio-up e2e-istio litmus-operator-up litmus-up e2e-litmus kind-down \
 	toxiproxy-up e2e-toxiproxy \
 	kind-nodes-up nodes-demo-up e2e-nodes e2e-runtime kind-nodes-down e2e-control-plane \
-	helm-lint helm-image helm-up e2e-helm crds console console-check go-check go-runner go-parity
+	helm-lint helm-image helm-up e2e-helm e2e-steps crds console console-check go-check go-runner go-parity
 
 check:
 	uv run ruff check .
@@ -97,14 +97,16 @@ istio-up: $(ISTIOCTL)
 	kubectl --context kind-$(CLUSTER) -n tremor-mesh rollout status deploy/checkout --timeout=180s
 	kubectl --context kind-$(CLUSTER) -n tremor-mesh rollout status deploy/storefront --timeout=180s
 
-# Only needed for --engine litmus. Needs helm. The pods Litmus starts run as an account that
-# can look up pods in tremor-demo and no further.
-litmus-up: demo-up
+litmus-operator-up:
 	helm upgrade --install litmus litmus-core \
 		--repo https://litmuschaos.github.io/litmus-helm \
 		--kube-context kind-$(CLUSTER) --namespace litmus --create-namespace \
 		--version $(LITMUS_CORE_CHART_VERSION) \
 		--set policies.monitoring.disabled=true --wait --timeout 5m
+
+# Only needed for --engine litmus. Needs helm. The pods Litmus starts run as an account that
+# can look up pods in tremor-demo and no further.
+litmus-up: demo-up litmus-operator-up
 	helm upgrade --install litmus-experiments kubernetes-chaos \
 		--repo https://litmuschaos.github.io/litmus-helm \
 		--kube-context kind-$(CLUSTER) --namespace litmus \
@@ -271,6 +273,10 @@ helm-up: demo-up toxiproxy-up .kind/approver .kind/verdict-token .kind/mcp-token
 
 e2e-helm: helm-up
 	TREMOR_KIND_HELM=1 TREMOR_KIND_RUNNER=$(RUNNER) TREMOR_OWNER=tremor-ci uv run pytest -m kind_helm -v
+
+# Tremor runs as steps of a real Chaos Mesh Workflow and a real LitmusChaos ChaosEngine.
+e2e-steps: helm-up chaos-mesh-up litmus-operator-up
+	TREMOR_PLATFORM_STEPS=1 TREMOR_OWNER=tremor-ci uv run pytest -m platform_steps -v
 
 # Regenerate the CRDs from src/tremor/resources.py, for kubectl and for the chart.
 crds:
