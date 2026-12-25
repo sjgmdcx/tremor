@@ -10,6 +10,8 @@ long as it lives, and ends with the run:
 
 Stopped by SIGTERM or Ctrl-C, it cancels the request and waits a little for the restore. Killed
 outright, it stops beating, and the run stops by itself.
+
+``--platform`` adds what one particular chaos platform needs, see :mod:`tremor.platform_step`.
 """
 
 from __future__ import annotations
@@ -23,11 +25,18 @@ from typing import Any, Protocol
 
 from tremor.controller import REQUEST_START_SECONDS, TERMINAL_PHASES
 from tremor.engines.base import EngineError
+from tremor.platform_step import (
+    PLATFORMS,
+    AlreadyAsked,
+    Outcome,
+    Platform,
+    PlatformError,
+    build_platform,
+)
 from tremor.resources import (
     DEFAULT_HEARTBEAT_SECONDS,
     RUN_REQUEST_PLURAL,
     VERSION,
-    ResourceError,
     api_group,
     run_request_manifest,
 )
@@ -100,8 +109,12 @@ class _GaveUp(Exception):
         self.code = code
 
 
-def _say(text: str) -> None:
+def say(text: str) -> None:
     print(text, file=sys.stderr, flush=True)
+
+
+class _StopAsked(Exception):
+    """The platform no longer wants the run. The message says how that is known."""
 
 
 def _reason(exc: Exception) -> str:
@@ -116,13 +129,16 @@ def _reason(exc: Exception) -> str:
 class _Step:
     """One request, from its creation to its answer."""
 
-    def __init__(self, api: RequestsApi, namespace: str, name: str, window: int) -> None:
+    def __init__(
+        self, api: RequestsApi, namespace: str, name: str, window: int, platform: Platform
+    ) -> None:
         from tremor import cli
 
         self._api = api
         self._namespace = namespace
         self._name = name
         self._window = window
+        self._platform = platform
         self._every = min(BEAT_SECONDS, window / 4)
         self._sleep = cli._sleep
         self._clock = cli._clock
@@ -148,20 +164,25 @@ class _Step:
                     f"stop and how it ended is not known here: {_reason(exc)}",
                     EXIT_NOT_PASSED,
                 ) from exc
-            _say(f"cannot reach the run request, trying again: {_reason(exc)}")
+            say(f"cannot reach the run request, trying again: {_reason(exc)}")
             return False
         self._heard_at = self._clock()
         self.status = request.get("status") or {}
         phase = self.status.get("phase")
         if phase != self._phase:
             self._phase = phase
-            _say(f"{self._name}: {phase}")
+            say(f"{self._name}: {phase}")
         return phase in TERMINAL_PHASES
 
     def follow(self) -> None:
-        """Keep the request alive until it is answered. Raises :class:`_GaveUp`."""
+        """Keep the request alive until it is answered.
+
+        Raises :class:`_GaveUp`, or :class:`_StopAsked` if the platform wants it to stop.
+        """
         asked_at = self._clock()
         while not self._beat():
+            if reason := self._platform.stop_reason():
+                raise _StopAsked(reason)
             waited = self._clock() - asked_at
             if self._phase is None and waited > REQUEST_START_SECONDS + ANSWER_GRACE_SECONDS:
                 self.cancel(wait=0)
@@ -186,40 +207,74 @@ def cmd_request(args: argparse.Namespace) -> int:
     from tremor.runner import handle_sigterm
     from tremor.toolconfig import ToolConfigError, load_tool_config
 
-    name = args.name or f"{args.experiment[:40].rstrip('-')}-{uuid.uuid4().hex[:10]}"
     try:
         namespace = args.namespace or cli.default_ledger_namespace(load_tool_config())
+        with handle_sigterm():
+            platform = build_platform(
+                args.platform,
+                args.context,
+                window=args.heartbeat_seconds,
+                clock=cli._clock,
+                sleep=cli._sleep,
+            )
+            platform.prepare()
+            name = (
+                args.name
+                or platform.request_name
+                or f"{args.experiment[:40].rstrip('-')}-{uuid.uuid4().hex[:10]}"
+            )
+            outcome, code = _ask(args, platform, namespace, name)
+            try:
+                return platform.finish(outcome, code)
+            except KeyboardInterrupt:  # The run is over; only the telling was cut short.
+                return platform.finish(outcome, code)
+    except AlreadyAsked as exc:
+        say(f"not requested: {exc}")
+        return 0
+    except (ToolConfigError, EngineError, PlatformError) as exc:
+        say(f"not requested: {exc}")
+        return EXIT_REFUSED
+    except KeyboardInterrupt:
+        say("stopped. If a run was asked for already, it notices the silence and does not inject")
+        return EXIT_NOT_PASSED
+
+
+def _ask(
+    args: argparse.Namespace, platform: Platform, namespace: str, name: str
+) -> tuple[Outcome, int]:
+    """Make the request and see it through. Returns how it ended and the exit code for that."""
+    try:
         body = run_request_manifest(
             args.experiment,
             name=name,
             namespace=namespace,
-            requested_by=args.requested_by,
+            requested_by=args.requested_by or platform.requested_by,
             heartbeat_seconds=args.heartbeat_seconds,
         )
         api = build_api(args.context)
-    except (ToolConfigError, ResourceError, EngineError) as exc:
-        _say(f"not requested: {exc}")
-        return EXIT_REFUSED
-    with handle_sigterm():
+        api.create(namespace, body)
+    except Exception as exc:
+        say(f"not requested: {_reason(exc)}")
+        return Outcome(f"not requested: {_reason(exc)}"), EXIT_REFUSED
+    say(f"asked for a run of {args.experiment}: {namespace}/{name}")
+    step = _Step(api, namespace, name, args.heartbeat_seconds, platform)
+    stopped = False
+    try:
         try:
-            api.create(namespace, body)
-        except Exception as exc:
-            _say(f"not requested: {_reason(exc)}")
-            return EXIT_REFUSED
-        _say(f"asked for a run of {args.experiment}: {namespace}/{name}")
-        step = _Step(api, namespace, name, args.heartbeat_seconds)
-        try:
-            try:
-                step.follow()
-            except KeyboardInterrupt:
-                _say("stopped: cancelling the run")
-                if not step.cancel():
-                    _say(f"the run is still stopping; its report and {name} will say how it went")
-                    return EXIT_NOT_PASSED
-        except _GaveUp as exc:
-            _say(str(exc))
-            return exc.code
-    return _finish(args, namespace, name, step.status)
+            step.follow()
+        except (KeyboardInterrupt, _StopAsked) as exc:
+            stopped = True
+            why = f"{exc}: " if isinstance(exc, _StopAsked) else "stopped: "
+            say(f"{why}cancelling the run")
+            if not step.cancel():
+                message = f"the run is still stopping; its report and {name} will say how it went"
+                say(message)
+                return Outcome(message, step.status, stopped), EXIT_NOT_PASSED
+    except _GaveUp as exc:
+        say(str(exc))
+        return Outcome(str(exc), step.status, stopped), exc.code
+    code = _finish(args, namespace, name, step.status)
+    return Outcome(str(step.status.get("message")), step.status, stopped), code
 
 
 def _finish(args: argparse.Namespace, namespace: str, name: str, status: dict[str, Any]) -> int:
@@ -250,6 +305,12 @@ def add_parser(sub: Any) -> None:
         type=int,
         default=DEFAULT_HEARTBEAT_SECONDS,
         help="stop the run when this command has been silent for so long (default: %(default)s)",
+    )
+    p.add_argument(
+        "--platform",
+        choices=PLATFORMS,
+        help="run as a step of this chaos platform, and do what it needs besides an exit code: "
+        "stop with a Chaos Mesh Workflow, or write a LitmusChaos ChaosResult",
     )
     p.add_argument("--json", action="store_true", help="print the run request's status as JSON")
     p.set_defaults(func=cmd_request)

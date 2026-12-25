@@ -378,3 +378,21 @@ def test_litmus_mode_outside_litmus_is_refused(
     assert _step("litmus") == 2
     assert runner.request is None
     assert "CHAOSENGINE" in capsys.readouterr().err
+
+
+def test_a_signal_while_the_result_is_written_does_not_lose_it(
+    monkeypatch: pytest.MonkeyPatch, clock: FakeClock, litmus: FakeCluster
+) -> None:
+    _use(monkeypatch, clock, (0, HELD))
+    replace = litmus.replace
+    calls: list[Any] = []
+
+    def interrupted(*args: Any) -> None:
+        calls.append(args)
+        if len(calls) == 1:
+            raise KeyboardInterrupt
+        replace(*args)
+
+    monkeypatch.setattr(litmus, "replace", interrupted)
+    assert _step("litmus") == 0
+    assert litmus.written[-1]["status"]["experimentStatus"]["verdict"] == "Pass"
