@@ -2,6 +2,12 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## Steps for Harness, Chaos Mesh and LitmusChaos
+
+**New**
+
+- `tremor request` takes `--platform chaos-mesh` or `--platform litmus`, and `examples/steps` has the files to run it as a step of either. The step is the runner image. See [Steps](platform-steps.md). Nothing changes without them.
+
 ## A runner in Go
 
 **New**

@@ -4,7 +4,7 @@
 
 Tremor uses only Litmus's operator and its `ChaosExperiment` definitions. It needs no ChaosCenter, workflow or Litmus probe. For each fault it creates a `ChaosEngine` that names the pods it chose, waits until Litmus reports every one of them hit, and deletes it afterwards.
 
-To have Litmus start Tremor instead, see [Run requests](run-requests.md).
+To have Litmus start Tremor instead, see [Steps](platform-steps.md#litmuschaos).
 
 ## Faults
 
