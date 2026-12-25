@@ -1,0 +1,22 @@
+# Runs one Experiment. Litmus shows the verdict in the ChaosEngine's status and in the
+# ChaosResult release-check-tremor-step.
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosEngine
+metadata:
+  name: release-check
+  namespace: litmus
+spec:
+  engineState: active
+  chaosServiceAccount: tremor-step
+  # Time for the run to stop and restore when the ChaosEngine is stopped.
+  terminationGracePeriodSeconds: 30
+  jobCleanUpPolicy: retain
+  # Tremor picks the target and has its own probes. Litmus's do not run in this step.
+  defaultHealthCheck: false
+  experiments:
+    - name: tremor-step
+      spec:
+        components:
+          env:
+            - name: TREMOR_EXPERIMENT
+              value: checkout-survives-pod-loss

@@ -1,0 +1,59 @@
+# A Chaos Mesh Workflow with a Tremor run as one of its steps. See docs/platform-steps.md.
+#
+# A Workflow does not fail when a Task does: whatever follows in a Serial runs anyway. So what
+# should depend on the verdict belongs in conditionalBranches, as here.
+apiVersion: chaos-mesh.org/v1alpha1
+kind: Workflow
+metadata:
+  name: release-check
+  namespace: chaos-steps
+spec:
+  entry: tremor
+  templates:
+    - name: tremor
+      templateType: Task
+      # Longer than the run and its restore. The run is stopped when it passes.
+      deadline: 15m
+      task:
+        serviceAccountName: tremor-step
+        container:
+          name: tremor
+          image: ghcr.io/your-owner/tremor-runner:main
+          args:
+            - request
+            - checkout-survives-pod-loss   # the Experiment
+            - --namespace=tremor-system    # where Tremor's runner is
+            - --platform=chaos-mesh
+          env:
+            - name: TREMOR_OWNER
+              value: your-owner
+            - name: WORKFLOW_NODE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['chaos-mesh.org/controlled-by']
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 256Mi
+      conditionalBranches:
+        - target: held
+          expression: exitCode == 0
+        - target: not-held
+          expression: exitCode != 0
+    # Put your own steps in place of these two.
+    - name: held
+      templateType: Suspend
+      deadline: 1s
+    - name: not-held
+      templateType: Suspend
+      deadline: 1s
