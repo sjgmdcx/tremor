@@ -1,0 +1,77 @@
+name: Bug report
+description: Something did not work, or did not do what the documentation says
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This tracker is public. Remove tokens, account IDs, cluster addresses and internal hostnames before you paste anything.
+
+        **A security problem?** Do not open an issue. Report it privately, as SECURITY.md describes.
+
+        **A fault still in place?** `tremor recover --context CONTEXT --dry-run` shows what Tremor can undo. Without `--dry-run` it undoes it.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: Include the command you ran and any error it printed.
+    validations:
+      required: true
+  - type: dropdown
+    id: restored
+    attributes:
+      label: Was the target back to normal afterwards?
+      options:
+        - "Yes, Tremor restored it"
+        - "Yes, after tremor recover"
+        - "Only after I fixed it by hand"
+        - "No"
+        - "No fault was injected"
+    validations:
+      required: true
+  - type: textarea
+    id: experiment
+    attributes:
+      label: Experiment file
+      description: The smallest one that shows the problem. Change names you would rather not share.
+      render: yaml
+  - type: input
+    id: version
+    attributes:
+      label: Tremor version
+      description: The commit from `git rev-parse --short HEAD`, or the image digest.
+    validations:
+      required: true
+  - type: input
+    id: cluster
+    attributes:
+      label: Cluster
+      description: Kubernetes version, and where it runs.
+      placeholder: 1.37 on kind
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: How do you run Tremor?
+      options:
+        - Command line
+        - In-cluster runner, Python
+        - In-cluster runner, Go
+        - Console
+        - Another way
+    validations:
+      required: true
+  - type: input
+    id: engine
+    attributes:
+      label: Engine and its version
+      description: Leave empty for Tremor's own engine.
+      placeholder: Chaos Mesh 2.8.10
+  - type: textarea
+    id: report
+    attributes:
+      label: Run report
+      description: >-
+        The status, verdict, symptoms and restore parts of report.md, if there is one. A full report
+        holds the context name, the cluster's UID and probe URLs, so check it before pasting.
