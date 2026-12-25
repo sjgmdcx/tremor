@@ -52,7 +52,9 @@ WORKFLOWS, LITMUS = "chaos-steps", "litmus"
 
 
 @pytest.fixture(autouse=True)
-def _labelled() -> None:
+def _ready() -> None:
+    """The runs that an earlier test's approval has left would answer this one's request."""
+    kubectl("-n", NS, "delete", f"{APPROVAL_PLURAL}.{api_group()}", "--all")
     kubectl("label", "namespace", DEMO, chaos_label(), "--overwrite")
 
 
@@ -153,7 +155,9 @@ def _branches() -> dict[str, str]:
     """Which way the Workflow went after the step, once it has."""
     for node in _get(WORKFLOWS, "workflownodes")["items"]:
         if node["spec"]["templateName"] == "tremor":
-            listed = (node["status"].get("conditionalBranchesStatus") or {}).get("branches") or []
+            listed = ((node.get("status") or {}).get("conditionalBranchesStatus") or {}).get(
+                "branches"
+            ) or []
             if listed and all(b["evaluationResult"] != "Unknown" for b in listed):
                 return {b["target"]: b["evaluationResult"] for b in listed}
     return {}
