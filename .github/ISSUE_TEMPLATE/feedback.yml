@@ -1,0 +1,38 @@
+name: Feedback
+description: First impressions, missing features, questions, or how it went on your cluster
+labels: [feedback]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Short and blunt is fine. Only the first question is required. This tracker is public, so leave out anything about your systems that should not be.
+  - type: textarea
+    id: feedback
+    attributes:
+      label: What would you like to tell us?
+      description: What you tried, what got in the way, or what you expected to find and did not.
+    validations:
+      required: true
+  - type: dropdown
+    id: got
+    attributes:
+      label: How far did you get?
+      options:
+        - Read the README
+        - Ran the quickstart on kind
+        - Ran an experiment on my own workload
+        - Installed the in-cluster runner
+  - type: input
+    id: setup
+    attributes:
+      label: Where did you try it?
+      placeholder: Kubernetes 1.36 on Talos, with Chaos Mesh
+  - type: input
+    id: tools
+    attributes:
+      label: What do you use for this today?
+      description: Another chaos tool, scripts, or nothing yet.
+  - type: textarea
+    id: change
+    attributes:
+      label: What one change would make you use it, or use it more?
