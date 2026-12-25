@@ -71,6 +71,7 @@ jobs:
           kubectl --context kind-tremor -n tremor-system logs deploy/tremor-runner --tail=200 || true
           kubectl --context kind-tremor -n tremor-system logs deploy/tremor-console --tail=200 || true
           kubectl --context kind-tremor -n tremor-system logs deploy/tremor-steadybit --tail=200 || true
+          kubectl --context kind-tremor -n tremor-demo get pods,events -o wide || true
           kubectl --context kind-tremor -n tremor-tcp get all -o wide || true
           kubectl --context kind-tremor -n default get jobs,pods,configmaps,events || true
           kubectl --context kind-tremor -n tremor-system get events --sort-by=.lastTimestamp || true

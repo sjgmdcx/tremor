@@ -1855,7 +1855,12 @@ def _ask(kubeconfig: Path, *extra: str) -> subprocess.Popen[str]:
 
 
 def _on_demand(tmp_path: Path, runs: int, duration: str = "20s") -> str:
-    """An approval of the demo experiment that waits to be asked."""
+    """The only approval of the demo experiment that waits to be asked."""
+    # The runner uses the oldest that fits, and an earlier test may have left one with runs.
+    plural = f"{APPROVAL_PLURAL}.{api_group()}"
+    for approval in json.loads(kubectl("-n", NS, "get", plural, "-o", "json"))["items"]:
+        if "onDemand" in approval["spec"]:
+            kubectl("-n", NS, "delete", plural, approval["metadata"]["name"])
     first = _start(tmp_path, duration=duration, signed=False)
     kubectl("-n", NS, "delete", f"{APPROVAL_PLURAL}.{api_group()}", first)
     until = (datetime.now(timezone.utc) + timedelta(days=1)).date().isoformat()
