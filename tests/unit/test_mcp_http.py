@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from tremor import cli, mcp_http
+from tremor import cli, https, mcp_http
 from tremor.mcp_http import (
     MIN_TOKEN_LENGTH,
     TOKEN_ENV,
@@ -533,7 +533,7 @@ def test_tls_serves_https(mcp: MCPServer, tmp_path: Path) -> None:
 def test_a_renewed_certificate_is_served_without_a_restart(
     mcp: MCPServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(mcp_http, "CERT_CHECK_SECONDS", 0.0)
+    monkeypatch.setattr(https, "CERT_CHECK_SECONDS", 0.0)
     cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
     _make_cert(cert, key)
 
