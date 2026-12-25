@@ -119,7 +119,7 @@ A health check with `require=steady`, which Krkn-AI turns into part of each scen
 
 ### Steadybit
 
-The [HTTP check](https://hub.steadybit.com/action/com.steadybit.extension_http.check.periodically): the URL, an `Authorization` header, status codes `200` and a required success rate of 100. The rate is evaluated at the end of the check's duration, so keep that short or repeat the step if a refutation should stop the experiment early.
+To start experiments from Steadybit, use the [extension](steadybit.md). To poll a run that something else started, use the [HTTP check](https://hub.steadybit.com/action/com.steadybit.extension_http.check.periodically) with the URL, an `Authorization` header, status codes `200` and a required success rate of 100. The rate is evaluated at the end of the check's duration, so keep that short or repeat the step if a refutation should stop the experiment early.
 
 ### Harness
 

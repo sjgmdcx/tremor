@@ -17,6 +17,8 @@ Everything passes Pod Security `restricted`: non-root, no capabilities, no privi
 
 `mcp.enabled` adds a pod that serves stored runs and findings to incident and SRE tools over MCP, read-only, with TLS and a bearer token. It needs `mcp.credentials.existingSecret`, `mcp.tls.existingSecret` and, for anyone to reach it, `mcp.allowFrom`. See [Resolve AI](../../../docs/resolve-ai.md).
 
+`steadybit.enabled` adds a pod through which Steadybit's agent can start experiments that are approved for runs on demand. It needs `steadybit.clusterName`, `steadybit.tls.existingSecret`, `steadybit.tls.clientCASecret` and, for the agent to reach it, `steadybit.allowFrom`. See [Steadybit](../../../docs/steadybit.md).
+
 **Nothing runs until an approver can sign.** Give at least one person in `approvals.approvers` an SSH public key, or sign-in. See [Approvals](../../../docs/approvals.md).
 
 ## Install from a fork
@@ -62,6 +64,7 @@ Run `TREMOR_CONFIG=config/tremor.yaml uv run tremor manifests` as well, so `depl
 | `tremor-runner` | Release namespace | Read Experiments, approvals and run requests, patch their status, delete finished run requests, create Jobs, read pods (Job results), Leases, ledger ConfigMaps | Delete or create pods, read Secrets, touch any other namespace |
 | `tremor-job` | Release namespace | Read Experiments, approvals and run requests, Leases, ledger ConfigMaps | Change Experiments, approvals or run requests, read Secrets |
 | Accounts in `runRequests.requesters` | Release namespace | Create and read run requests, send their heartbeat, cancel them | Approve, change or read an Experiment, write a request's status, start a Job, touch a workload |
+| `tremor-steadybit`, with `steadybit.enabled` | Release namespace | The same as a requester, and read Experiments | Approve or change an Experiment, write a request's status, start a Job, touch a workload |
 | `tremor-console`, by default | Nowhere | Read the report volume or bucket. It gets no token | Anything in the cluster |
 | `tremor-console`, with `console.approvals.enabled` | Release namespace | Read Experiments, list approvals, create them and add signatures | Change an Experiment, an approval's status or a stored signature, create Jobs, read Secrets |
 | `tremor-mcp` | Nowhere | Read the report volume or bucket. It gets no token | Anything in the cluster |
@@ -176,7 +179,7 @@ A run Job's report goes with its pod unless `reports` in the tool config names a
 
 ## Network policy
 
-No pod accepts any ingress, except the runner's metrics port from the peers in `metrics.scrapeFrom`, its verdict port from those in `verdictEndpoint.allowFrom`, a published console from those in `console.allowFrom` and the MCP pod from those in `mcp.allowFrom`. The console may reach nothing, or DNS and port 443 if it reads a bucket or has sign-in, and the Kubernetes API if it takes approvals. The MCP pod may reach nothing, or DNS and port 443 if it reads a bucket. The runner and run Jobs may reach DNS on port 53 and the Kubernetes API on ports 443 and 6443 (`networkPolicy.apiServer`). Run Jobs need more: the hosts their probes call, sinks, trackers, a reports bucket, an OpenTelemetry collector and chaosd. Add one rule per destination in `networkPolicy.job.extraEgress`. The Job that clears a TCP fault may reach only the namespaces in `faults.toxiproxy.namespaces`, on any TCP port. Nothing else is allowed by default, so a probe that times out after install usually means a missing rule.
+No pod accepts any ingress, except the runner's metrics port from the peers in `metrics.scrapeFrom`, its verdict port from those in `verdictEndpoint.allowFrom`, a published console from those in `console.allowFrom`, the MCP pod from those in `mcp.allowFrom` and the Steadybit extension from those in `steadybit.allowFrom`. The console may reach nothing, or DNS and port 443 if it reads a bucket or has sign-in, and the Kubernetes API if it takes approvals. The MCP pod may reach nothing, or DNS and port 443 if it reads a bucket. The runner, run Jobs and the Steadybit extension may reach DNS on port 53 and the Kubernetes API on ports 443 and 6443 (`networkPolicy.apiServer`). Run Jobs need more: the hosts their probes call, sinks, trackers, a reports bucket, an OpenTelemetry collector and chaosd. Add one rule per destination in `networkPolicy.job.extraEgress`. The Job that clears a TCP fault may reach only the namespaces in `faults.toxiproxy.namespaces`, on any TCP port. Nothing else is allowed by default, so a probe that times out after install usually means a missing rule.
 
 Policies only work where the CNI enforces them. kind's default CNI, Calico, Cilium and the managed CNIs on EKS (with network policy enabled), GKE Dataplane V2 and AKS do.
 
