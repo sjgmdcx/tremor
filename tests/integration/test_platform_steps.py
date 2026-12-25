@@ -81,16 +81,26 @@ def _wait(done: Callable[[], Any], seconds: int, what: Callable[[], object]) -> 
     return value
 
 
-def _wait_for_the_fault(approval: str) -> None:
-    _wait(
-        lambda: "tremor-fault-" in kubectl("-n", NS, "get", "configmaps", "-o", "name"),
-        180,
-        lambda: _approval_status(approval),
-    )
+def _faults() -> set[str]:
+    names = kubectl("-n", NS, "get", "configmaps", "-o", "name").split()
+    return {name for name in names if "tremor-fault-" in name}
+
+
+def _long_run(tmp_path: Path) -> tuple[str, Callable[[], None]]:
+    """An approval to stop a run of, and a wait until that run has injected its fault."""
+    approval = _on_demand(tmp_path, runs=2, duration="240s")
+    # The entries of earlier runs stay for a while.
+    before = _faults()
+
+    def injected() -> None:
+        _wait_for(approval, {"Running", *FINISHED}, seconds=120)
+        _wait(lambda: _faults() - before, 120, lambda: _approval_status(approval))
+
+    return approval, injected
 
 
 def _was_stopped(approval: str, within: float) -> None:
-    """The run ended early, soon after ``now``, and put everything back."""
+    """The run ended early, soon after this is called, and put everything back."""
     since = time.monotonic()
     status = _wait_for(approval, {"Ready", *FINISHED}, seconds=150)
     detail = f"{status}\n{_logs(status.get('job'))}"
@@ -174,9 +184,9 @@ def test_a_workflow_goes_on_as_the_verdict_says(
 def test_stopping_the_workflow_stops_the_run(
     tmp_path: Path, workflow: Callable[..., None], how: str
 ) -> None:
-    approval = _on_demand(tmp_path, runs=2, duration="240s")
-    workflow(deadline="60s" if how == "deadline" else "10m")
-    _wait_for_the_fault(approval)
+    approval, injected = _long_run(tmp_path)
+    workflow(deadline="90s" if how == "deadline" else "10m")
+    injected()
     if how == "abort":
         abort = "workflow.chaos-mesh.org/abort=true"
         kubectl("-n", WORKFLOWS, "annotate", "workflow", "release-check", abort)
@@ -258,9 +268,9 @@ def test_litmus_shows_a_refuted_hypothesis_as_a_failure(
 def test_stopping_the_chaos_engine_stops_the_run(
     tmp_path: Path, engine: Callable[[], None]
 ) -> None:
-    approval = _on_demand(tmp_path, runs=2, duration="240s")
+    approval, injected = _long_run(tmp_path)
     engine()
-    _wait_for_the_fault(approval)
+    injected()
     stop = '{"spec": {"engineState": "stop"}}'
     kubectl("-n", LITMUS, "patch", "chaosengine", "release-check", "--type=merge", "-p", stop)
     _was_stopped(approval, within=60)
@@ -321,9 +331,9 @@ def test_the_command_for_harness_and_the_probe_that_judges_it(
 def test_deleting_the_pod_of_a_harness_step_stops_the_run(
     tmp_path: Path, byoc: Callable[[], None]
 ) -> None:
-    approval = _on_demand(tmp_path, runs=2, duration="240s")
+    approval, injected = _long_run(tmp_path)
     byoc()
-    _wait_for_the_fault(approval)
+    injected()
     kubectl("-n", DEMO, "delete", "pod", "byoc", "--wait=false")
     _was_stopped(approval, within=60)
     assert _poll_verdict("?require=held&maxAge=120")[0] == 503
