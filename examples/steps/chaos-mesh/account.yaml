@@ -1,0 +1,37 @@
+# What the step in workflow.yaml runs as. It may read this namespace's WorkflowNodes, so that
+# aborting the Workflow stops the Tremor run too. The right to ask for runs comes from the
+# Helm chart: add this account to runRequests.requesters.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: chaos-steps
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tremor-step
+  namespace: chaos-steps
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: tremor-step
+  namespace: chaos-steps
+rules:
+  - apiGroups: ["chaos-mesh.org"]
+    resources: ["workflownodes"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tremor-step
+  namespace: chaos-steps
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: tremor-step
+subjects:
+  - kind: ServiceAccount
+    name: tremor-step
+    namespace: chaos-steps

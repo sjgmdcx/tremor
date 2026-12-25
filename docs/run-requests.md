@@ -52,7 +52,7 @@ It gets the Role `tremor-requester` in the release namespace: create, get, list,
 tremor request checkout-survives-pod-loss --namespace tremor-system --requested-by "release 42"
 ```
 
-It creates the request, keeps in touch while the run lasts, and prints the outcome. The runner image has it, so it can be the container of another tool's step. It uses the pod's service account, or your kubeconfig with `--context`. `--json` prints the outcome as JSON.
+It creates the request, keeps in touch while the run lasts, and prints the outcome. The runner image has it, so it can be the container of another tool's step: see [Steps for Harness, Chaos Mesh and LitmusChaos](platform-steps.md). It uses the pod's service account, or your kubeconfig with `--context`. `--json` prints the outcome as JSON.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -61,6 +61,8 @@ It creates the request, keeps in touch while the run lasts, and prints the outco
 | 2 | Nothing was started: refused, not permitted, or no runner answered within 3 minutes |
 
 Ctrl-C or SIGTERM cancels the request and waits up to 20 seconds for the run to end. Give the step a termination grace period of 30 seconds or more. If the step is killed outright, the run notices the silence and stops by itself.
+
+`--platform chaos-mesh` and `--platform litmus` add what those two need besides an exit code. With `litmus` the exit code is 0 once the verdict is in the `ChaosResult`.
 
 ## The resource
 
@@ -115,4 +117,4 @@ The runner deletes a finished request after `runner.jobTtlSeconds`, a day by def
 - **Deleting and creating an approval again resets its count.** The count is in the status, not in the signature. Give few people the right to delete approvals. See [Approvals](approvals.md#limits).
 - **The Job notices silence, not the cause.** If it cannot read the request for `heartbeatSeconds`, because the API server is away, it stops as well.
 - **Stopping takes a moment.** The Job reads the request every 5 seconds during the fault, then restores. If the Job itself dies, `tremor recover` undoes its fault, as for any run.
-- **No chaos platform has been tried with it yet.** The [Steadybit extension](steadybit.md) is tested with Steadybit's own test kit, not with its agent. CI asks for runs on kind with a service account that has only this Role, and kills one step without warning.
+- **Few chaos platforms have been tried with it.** CI runs it as a step of Chaos Mesh and of LitmusChaos on kind, and kills one step without warning. The [Steadybit extension](steadybit.md) is tested with Steadybit's own test kit, not with its agent. See [what has been tested](platform-steps.md#what-has-been-tested).

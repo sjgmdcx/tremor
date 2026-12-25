@@ -78,6 +78,7 @@ markers = [
     "kind_nodes: needs the two-worker kind cluster (set TREMOR_KIND_NODES=1 to enable)",
     "kind_runtime: stops containerd on a kind worker (set TREMOR_KIND_RUNTIME=1 to enable)",
     "kind_helm: needs kind with the Helm chart installed by make helm-up (set TREMOR_KIND_HELM=1)",
+    "platform_steps: needs kind with the Helm chart, Chaos Mesh and LitmusChaos (set TREMOR_PLATFORM_STEPS=1)",
     "kind_control_plane: stops kind control-plane components (set TREMOR_KIND_CONTROL_PLANE=1)",
     "live_github: calls the real GitHub API on a private throwaway repository (set TREMOR_LIVE_GITHUB_TOKEN and TREMOR_LIVE_GITHUB_REPO)",
     "live_eks: runs against a real EKS cluster (name eks in TREMOR_LIVE_SUITES, see docs/live-tests.md)",

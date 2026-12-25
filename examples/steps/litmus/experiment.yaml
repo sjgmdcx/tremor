@@ -1,0 +1,33 @@
+# A LitmusChaos fault that is a Tremor run. Install it once; each ChaosEngine says which
+# Experiment to run. See docs/platform-steps.md.
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosExperiment
+metadata:
+  name: tremor-step
+  namespace: litmus
+description:
+  message: Asks Tremor for a run of an approved Experiment and passes only if its hypothesis held.
+spec:
+  definition:
+    scope: Namespaced
+    # Litmus only documents what the account needs here. See account.yaml.
+    permissions: []
+    image: ghcr.io/your-owner/tremor-runner:main
+    imagePullPolicy: IfNotPresent
+    command: ["python3.13", "-m", "tremor"]
+    args:
+      - request
+      - $(TREMOR_EXPERIMENT)
+      - --namespace=$(TREMOR_NAMESPACE)
+      - --platform=litmus
+    env:
+      - name: TREMOR_OWNER
+        value: your-owner
+      - name: TREMOR_NAMESPACE
+        value: tremor-system
+      - name: TREMOR_EXPERIMENT
+        value: ""
+    labels:
+      name: tremor-step
+      app.kubernetes.io/part-of: litmus
+      app.kubernetes.io/component: experiment-job
