@@ -8,7 +8,7 @@ Every path is owned by one side. A fork that edits only its own paths can merge 
 
 | Path | Owner | What goes there |
 | --- | --- | --- |
-| `src/`, `tests/`, `schemas/`, `console/`, `examples/`, `docs/`, `image/`, `deploy/`, `runner-go/`, `Makefile`, `pyproject.toml`, `uv.lock`, `.github/workflows/ci.yml`, `.github/workflows/image.yml`, `.github/workflows/chart-kind.yml` | Upstream | Tremor itself. Do not edit in a fork. Send a pull request upstream instead |
+| `src/`, `tests/`, `schemas/`, `console/`, `examples/`, `docs/`, `image/`, `deploy/`, `runner-go/`, `Makefile`, `pyproject.toml`, `uv.lock`, `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `.github/ISSUE_TEMPLATE/`, `.github/workflows/ci.yml`, `.github/workflows/image.yml`, `.github/workflows/chart-kind.yml` | Upstream | Tremor itself. Do not edit in a fork. Send a pull request upstream instead |
 | `config/tremor.example.yaml`, `config/helm-values.example.yaml` | Upstream | Templates. Read them, do not edit them |
 | `config/tremor.yaml` | Fork | The organisation's tool config. Upstream never ships this file |
 | `config/helm-values.yaml` | Fork | The organisation's Helm values: image, fault namespaces, network policy. Upstream never ships this file |

@@ -4,7 +4,7 @@
 
 > **Run Tremor only against clusters you own or are explicitly authorised to test.** It deletes real pods, drains real nodes and can stop real virtual machines.
 
-**Status: pre-alpha.** Pod delete, scale-down, rollout restart, node cordon and drain, and the control-plane faults run end to end in CI on kind with Kubernetes 1.35, 1.36 and 1.37. Host stress and a containerd runtime outage run end to end in CI on kind with Kubernetes 1.37. VM stop, CRI-O outages and the integrations with outside services are tested against fakes only. [Live suites](docs/live-tests.md) for managed clusters, AWS and Komodor exist but have not been run yet.
+**Status: early release, for feedback.** Tremor is pre-alpha and not ready for production. Every fault but VM stop and TCP bandwidth runs end to end in CI on [kind](https://kind.sigs.k8s.io/). No managed cluster, cloud account or outside service has been tried yet. See [What has been tested](#what-has-been-tested). File formats, settings and the API group can still change, and the [upgrade notes](docs/upgrade-notes.md) say when they do. [Tell us how it went](https://github.com/sjgmdcx/tremor/issues/new/choose), good or bad.
 
 ## What Tremor is
 
@@ -32,7 +32,7 @@ Tremor then checks the system is healthy, injects the fault, watches the probes,
 | `pod-stress` | Uses up CPU or memory inside one container of a pod | Chaos Mesh or [LitmusChaos](docs/litmus.md) | On kind |
 | `container-kill` | Kills one container and leaves the pod in place | Chaos Mesh or [LitmusChaos](docs/litmus.md) | On kind |
 | `http-delay`, `http-abort` | Holds back, or answers with an error, a share of the HTTP requests to a route or a Service | [Envoy Gateway](#through-envoy-gateway) or [Istio](#through-istio) | On kind |
-| `tcp-latency`, `tcp-bandwidth`, `tcp-timeout`, `tcp-reset` | Slows, caps, hangs or resets a share of the TCP connections to something the application calls, such as Redis | [Toxiproxy](#tcp-faults) | On kind |
+| `tcp-latency`, `tcp-bandwidth`, `tcp-timeout`, `tcp-reset` | Slows, caps, hangs or resets a share of the TCP connections to something the application calls, such as Redis | [Toxiproxy](#tcp-faults) | On kind. `tcp-bandwidth` by hand only |
 | `node-cordon` | Marks nodes unschedulable | Tremor | On kind |
 | `node-drain` | Cordons nodes and evicts their pods | Tremor | On kind |
 | `node-stop` | Stops the VM behind a node (AWS EC2 only) | Tremor, through the EC2 API | Against a fake only |
@@ -52,7 +52,7 @@ A platform engineer or SRE on a small team that wants repeatable resilience chec
 Tremor does not try to out-feature Chaos Mesh, LitmusChaos, Gremlin or the cloud providers' fault injection services. Those tools are good at injecting faults. Tremor owns the part around the fault: the experiment definition, the safety limits, the steady-state checks, abort and restore, and the evidence.
 
 - **Bring your own fault injection tool.** The experiment file describes the fault, not the tool that injects it. Tremor injects through its own engines, Chaos Mesh, LitmusChaos, Envoy Gateway, Istio or chaosd. For tools it does not drive, such as Gremlin, AWS Fault Injection Service or Azure Chaos Studio, observe mode applies the same probes and verdict while the tool injects, but Tremor then cannot enforce the blast radius or restore.
-- **Safe by construction.** System namespaces are refused, a label selector is mandatory, pod counts, node counts and durations are capped, and the run always tries to restore before it reports. If the run itself is killed, `tremor recover` undoes what it left behind. One [kill switch](#kill-switch) stops every run in a cluster, and in a cluster the API server itself refuses deletes outside namespaces labelled for chaos.
+- **Safe by construction.** System namespaces are refused, a label selector or a named workload is mandatory, pod counts, node counts and durations are capped, and the run always tries to restore before it reports. If the run itself is killed, `tremor recover` undoes what it left behind. One [kill switch](#kill-switch) stops every run in a cluster, and in a cluster the API server itself refuses the runner's deletes outside namespaces labelled for chaos.
 - **A named person signs off.** An approval is bound to the exact bytes of the experiment, and `--approved` refuses to run anything else. In the cluster the approval must be [signed](docs/approvals.md) with the approver's SSH key or after signing in to the console, and can need two people. An AI agent can read, plan and request a run, but cannot approve one through Tremor's tools.
 - **Evidence as a first-class output.** Every run, including aborted and failed ones, leaves a report. Findings from those reports can become tracked work.
 - **Testable abort paths.** `--expect aborted` passes only if an abort condition tripped and the cluster recovered, which suits a CI gate.
@@ -68,6 +68,25 @@ Whether this gap matters to enough teams is an open question we are testing, not
 - **Results:** [findings](#findings), a signed [webhook](#webhook-sink), [incident.io, PagerDuty and Komodor](#platform-sinks), [GitHub and Jira issues](#trackers), and [draft pull requests](#remediation-proposals-and-draft-prs) that propose a fix for a person to review.
 - **Console:** a [web page](docs/console.md) of stored experiments, runs, findings and insights, with a PDF report of each run, on your machine or as an optional pod. With sign-in, approvers can approve experiments there.
 - **Agents and other tools:** an [MCP server](#mcp-server-read-tools) that incident tools such as [Resolve AI](docs/resolve-ai.md) can read runs and findings from, [GitHub-hosted runs](#github-hosted-runs), observe mode, an [AWS FIS](#aws-fis-integration) trigger, an [Azure Chaos Studio](docs/azure-chaos-studio.md) watch, and a [verdict endpoint](docs/verdict-endpoint.md) that other chaos tools, such as [Gremlin](docs/gremlin.md) and [Krkn-AI](docs/krkn-ai.md), can poll during an in-cluster run, including one that only watches. A Krkn-AI search can be recorded scenario by scenario.
+
+### What has been tested
+
+CI runs on every pull request, on kind with Kubernetes 1.35 to 1.37 unless a row says otherwise. "Fake" means a stand-in written from the vendor's documentation or source, which can be wrong in the same way as the code it checks.
+
+| Part | Tested on kind in CI | Not tested for real |
+| --- | --- | --- |
+| Faults from the command line | Every type but `node-stop` and `tcp-bandwidth`, as the [table above](#faults) says. TCP faults on 1.35 and 1.37, host stress and containerd outages on 1.37 only | `node-stop` and CRI-O outages, against fakes only. Any cluster that is not kind |
+| Abort, restore and `tremor recover` after a killed run | Yes | A runner pod lost in the middle of a run |
+| In-cluster runner and Helm chart, on 1.35 and 1.37 | `pod-delete`, `scale-down`, `rollout-restart`, `tcp-latency`, watch-only runs, the kill switch and the admission policies, with both the Python and the [Go](docs/go-runner.md) runner | The other faults from the runner. Installing on EKS, GKE, AKS, OpenShift or Talos |
+| Probes | HTTP and Kubernetes | Prometheus is checked by unit tests, and range queries by hand against Prometheus 3.5 |
+| Steps in other platforms, on 1.37 | [Chaos Mesh and LitmusChaos](docs/platform-steps.md). [Steadybit](docs/steadybit.md), with its own test kit in place of its agent | Steadybit's and Harness's platforms |
+| Tools that Tremor watches | A watch-only run, with `kubectl` as the other tool | AWS FIS, Azure Chaos Studio and [Gremlin](docs/gremlin.md). [Krkn-AI](docs/krkn-ai.md) was run by hand with a stand-in for its faults |
+| Sinks and trackers | No, fakes only | incident.io, PagerDuty, Komodor, GitHub Issues and Jira |
+| GitHub-hosted runs and draft pull requests | No, fakes only | GitHub itself |
+| Reports | Handing one to a volume | An S3 bucket, tested against a fake |
+| Console sign-in | No, against a stand-in identity provider | Entra ID, Okta, Google and others |
+
+The checks that need a real account or cluster are tracked as [issues labelled "live check"](https://github.com/sjgmdcx/tremor/issues?q=is%3Aissue+label%3A%22live+check%22). If you can run one, please say how it went.
 
 ### Where it is going
 
@@ -86,6 +105,7 @@ Whether this gap matters to enough teams is an open question we are testing, not
 Needs Python 3.10+, [uv](https://docs.astral.sh/uv/), Docker, [kind](https://kind.sigs.k8s.io/) v0.33+ and kubectl, on a host with cgroup v2.
 
 ```sh
+git clone https://github.com/sjgmdcx/tremor && cd tremor
 uv sync
 make kind-up            # kind cluster "tremor", Kubernetes v1.37.0, NodePorts 30080 to 30084 on localhost
 make experiment         # 3-replica app loses a pod; the hypothesis should hold
@@ -295,7 +315,7 @@ kubectl -n tremor-system delete configmap tremor-halt
 
 The runner is a Deployment that watches for `Experiment` and `ExperimentApproval` resources, which Flux, Argo CD or `kubectl` can deliver. For each approved experiment it starts one Job. The Job checks the approval against the experiment's current spec, takes a Lease on the blast radius so two runs do not overlap there, injects, restores and records the outcome. Each approval runs once, unless the experiment has a schedule or the approval is for runs on demand. The runner itself never injects.
 
-`tremor approve FILE --by NAME --as-resource --sign-with KEY` prints the approval, signed with your SSH key. The runner refuses one that nobody on `approvals.approvers` signed. See [Approvals](docs/approvals.md). The Helm chart gives the Job no fault permissions until you list the namespaces, or enable the node faults, that it may act on. The namespaces must also carry a label that allows chaos, which the API server enforces with [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces). Control-plane faults cannot run from a pod. CI installs the chart on kind, checks the policies refuse what they should, runs `pod-delete`, `scale-down` and `rollout-restart` experiments through it and stops another with the kill switch. The other faults have not been run from the runner on a real cluster.
+`tremor approve FILE --by NAME --as-resource --sign-with KEY` prints the approval, signed with your SSH key. The runner refuses one that nobody on `approvals.approvers` signed. See [Approvals](docs/approvals.md). The Helm chart gives the Job no fault permissions until you list the namespaces, or enable the node faults, that it may act on. The namespaces must also carry a label that allows chaos, which the API server enforces with [admission policies](deploy/helm/tremor/README.md#guard-rails-the-cluster-enforces). Control-plane faults cannot run from a pod. CI installs the chart on kind, checks the policies refuse what they should, runs `pod-delete`, `scale-down`, `rollout-restart` and `tcp-latency` experiments through it and stops another with the kill switch. The other faults have not been run from the runner.
 
 A Job's disk goes with its pod, so set `reports` in the [tool config](#tool-config) to hand each full report to [a volume or an S3-compatible bucket](docs/runner.md#reports). A run is refused before its fault starts if the report would have nowhere to go.
 
@@ -1257,7 +1277,7 @@ Read a cluster's UID with `kubectl get namespace kube-system -o jsonpath='{.meta
 
 ## Runner image
 
-Tremor runs in a cluster from a distroless container image: the Wolfi Python 3.13 runtime and Tremor, with no shell, no package manager and a numeric non-root user (65532). It is built with [melange](https://github.com/chainguard-dev/melange) and [apko](https://github.com/chainguard-dev/apko) on [Wolfi](https://github.com/wolfi-dev). No container daemon is involved at any step: melange builds packages in bubblewrap, apko assembles the image from them, skopeo pushes it and cosign signs it. Images are built for `linux/amd64` and `linux/arm64`, about 37 MB compressed and 141 MB on disk, more than a third of it the Kubernetes client.
+Tremor runs in a cluster from a distroless container image: the Wolfi Python 3.13 runtime and Tremor, with no shell, no package manager and a numeric non-root user (65532). It is built with [melange](https://github.com/chainguard-dev/melange) and [apko](https://github.com/chainguard-dev/apko) on [Wolfi](https://github.com/wolfi-dev). No container daemon is involved at any step: melange builds packages in bubblewrap, apko assembles the image from them, skopeo pushes it and cosign signs it. Images are built for `linux/amd64` and `linux/arm64`, about 41 MB compressed and 154 MB on disk, more than a third of it the Kubernetes client.
 
 | File | What it is |
 | --- | --- |
@@ -1439,6 +1459,10 @@ Opt-in suites run Tremor against EKS, GKE, AKS and OpenShift clusters, a real EC
 - Node faults: cordon, drain, chaosd host stress and containerd outages are tested against a kind cluster. VM stop (AWS only) and CRI-O outages are tested against fakes. See [Node faults](#node-faults).
 - Control-plane faults run on kind only, and only stop the scheduler or controller manager. See [Control-plane faults](#control-plane-faults). On a managed control plane, [cut chosen pods off from the API server](docs/api-server-loss.md) instead.
 - GitHub-hosted runs are tested against a fake GitHub API only. See [GitHub-hosted runs](#github-hosted-runs).
+
+## Feedback and contributing
+
+Bug reports and first impressions are both welcome as [issues](https://github.com/sjgmdcx/tremor/issues/new/choose). [CONTRIBUTING.md](CONTRIBUTING.md) says how to set up, test and propose a change. Report security problems privately, as [SECURITY.md](SECURITY.md) describes.
 
 ## Licence
 
