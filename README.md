@@ -1470,4 +1470,4 @@ Tremor is released under the [Apache License 2.0](LICENSE).
 
 ## AI assistance
 
-Tremor is human designed and AI assisted. The maintainer designs the architecture, is responsible for its security, and authors and reviews the critical code: the safety guard rails, fault injection, and abort and restore paths. AI tools help write the rest of the code, the tests and the documentation under that direction. The maintainer reviews and merges every change.
+Tremor is human designed and AI assisted. The maintainer designs the architecture and is responsible for its security. AI tools help write the code, the tests and the documentation under that direction. The maintainer reviews the critical parts, which are the safety guard rails, fault injection, and the abort and restore paths, and approves every change before it is merged.
