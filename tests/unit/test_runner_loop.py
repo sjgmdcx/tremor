@@ -329,6 +329,7 @@ def test_an_outage_does_not_end_the_runner(
     metrics = RunnerMetrics()
     leading: list[bool] = []
     monkeypatch.setattr(metrics, "set_leading", leading.append)
+    monkeypatch.setattr(metrics, "observe", lambda result: None)
     _serve(cluster, 5, metrics=metrics)
     # A run may have died while nobody could look, so recovery comes before the next run.
     assert calls == ["recover", "reconcile", "recover", "reconcile"]

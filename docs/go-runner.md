@@ -30,7 +30,6 @@ Experiments, approvals, run requests, the tool config, the metrics, the verdict 
 | Contents | Python, Tremor and 21 packages | One static binary and the certificate bundle |
 | Memory, idle leader | About 100 MiB | About 20 MiB |
 | Time to start serving | 1.2 s | 0.05 s |
-| API server unreachable | The process exits with an error and Kubernetes restarts it | Logs the error and tries again at the next poll |
 | Undoing what a dead run left behind | In the runner's own process | In a Job that runs `tremor recover` on the Python image, under the runner's account |
 | A fault whose run died less than 90 s ago | Undone at the next periodic recovery (`runner.recoverEverySeconds`, 5 minutes) | Undone as soon as its heartbeat is 90 s old |
 
