@@ -3,7 +3,9 @@
 Each replica tries to hold the leader Lease. Only the holder reconciles, so a
 rollout cannot start two Jobs for one approval. On start-up the leader runs
 ``tremor recover`` to undo faults left open by an earlier pod, then reconciles
-every ``pollSeconds``. It recovers again every ``recoverEverySeconds`` if set.
+every ``pollSeconds``. It recovers again every ``recoverEverySeconds`` if set. A pass
+that fails, because the API server is away for example, is logged and tried again, with a
+recovery before the next run starts.
 """
 
 from __future__ import annotations
@@ -69,12 +71,15 @@ def serve(
     elapsed = 0.0
     next_recover = float(settings.recover_every_seconds) or float("inf")
     leading = False
-    try:
-        while not should_stop():
-            now = clock()
-            if recover_due:
-                _recover(namespace)
-                recover_due = False
+    failed = False
+
+    def one_pass(now: datetime) -> bool:
+        """Do what is due now. True if a recovery has to come first, without a wait."""
+        nonlocal recover_due, leading, failed
+        if recover_due:
+            _recover(namespace)
+            recover_due = False
+        try:
             held = try_acquire(
                 leases,
                 namespace,
@@ -83,30 +88,52 @@ def serve(
                 duration_seconds=LEASE_SECONDS,
                 now=now,
             )
+        except Exception:
             if metrics is not None:
-                metrics.set_leading(held.acquired)
-            if held.acquired:
-                if not leading:
-                    log.info("leading as %s", holder)
-                leading = True
-                result = reconcile_once(api, leases, ctx, now=now)
-                if result.needs_recover:
-                    recover_due = True
-                if metrics is not None:
-                    metrics.observe(result)
-                    if ledger is not None:
-                        metrics.read_ledger(ledger, now)
-            else:
-                if leading:
-                    log.warning("lost the leader Lease to %s", held.holder)
-                leading = False
+                metrics.set_leading(False)
+            raise
+        if metrics is not None:
+            metrics.set_leading(held.acquired)
+        if not held.acquired:
+            if leading:
+                log.warning("lost the leader Lease to %s", held.holder)
+            leading = False
+            return False
+        if not leading:
+            log.info("leading as %s", holder)
+        leading = True
+        if failed:
+            # A run may have died while the API server could not be reached.
+            failed, recover_due = False, True
+            return True
+        result = reconcile_once(api, leases, ctx, now=now)
+        if result.needs_recover:
+            recover_due = True
+        if metrics is not None:
+            metrics.observe(result)
+            if ledger is not None:
+                metrics.read_ledger(ledger, now)
+        return False
+
+    try:
+        while not should_stop():
+            try:
+                if one_pass(clock()):
+                    continue
+            except Exception as exc:
+                # The traceback once is enough: an outage repeats the same error every poll.
+                log.error("this pass failed; trying again: %s", exc, exc_info=not failed)
+                failed = True
             if elapsed >= next_recover:
                 recover_due = True
                 next_recover = elapsed + settings.recover_every_seconds
             sleep(settings.poll_seconds)
             elapsed += settings.poll_seconds
     finally:
-        release(leases, namespace, LEADER_LEASE, holder=holder)
+        try:
+            release(leases, namespace, LEADER_LEASE, holder=holder)
+        except Exception as exc:
+            log.warning("cannot give up the leader Lease; it expires on its own: %s", exc)
 
 
 def start_metrics(config: ToolConfig) -> tuple[RunnerMetrics | None, ThreadingHTTPServer | None]:
