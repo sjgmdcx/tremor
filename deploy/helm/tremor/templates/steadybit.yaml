@@ -1,0 +1,236 @@
+{{- if .Values.steadybit.enabled }}
+{{- $s := .Values.steadybit }}
+{{- $name := include "tremor.steadybitName" . }}
+{{- $group := include "tremor.apiGroup" . }}
+{{- $cluster := required "steadybit.enabled needs steadybit.clusterName: this cluster's name in Steadybit" $s.clusterName }}
+{{- $tls := required "steadybit.enabled needs steadybit.tls.existingSecret: a kubernetes.io/tls Secret for the extension" $s.tls.existingSecret }}
+{{- $ca := required "steadybit.enabled needs steadybit.tls.clientCASecret: a Secret whose ca.crt signed the agent's client certificate, as whoever reaches the extension can start approved runs" $s.tls.clientCASecret }}
+# The Steadybit agent calls it to list Experiments and to ask for the runs that their
+# approvals allow. It has the rights of any other requester, and may read Experiments.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    app.kubernetes.io/component: steadybit
+spec:
+  # It keeps no state, so an update starts the new pod before it stops the old one.
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "tremor.steadybitSelector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "tremor.steadybitSelector" . | nindent 8 }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- with $s.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include "tremor.toolConfig" . | sha256sum }}
+        {{- with $s.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: steadybit
+          image: {{ include "tremor.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - steadybit
+            - {{ printf "--cluster-name=%s" $cluster | quote }}
+            - --namespace={{ .Release.Namespace }}
+            - "--host=::"
+            - --port=8443
+            - --health-port=8766
+            - --tls-cert=/etc/tremor-tls/tls.crt
+            - --tls-key=/etc/tremor-tls/tls.key
+            - --client-ca=/etc/tremor-client-ca/ca.crt
+          env:
+            - name: TREMOR_CONFIG
+              value: /etc/tremor/config.yaml
+            - name: TREMOR_API_GROUP
+              value: {{ $group | quote }}
+          ports:
+            - name: https
+              containerPort: 8443
+            - name: health
+              containerPort: 8766
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: health
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+          volumeMounts:
+            - name: config
+              mountPath: /etc/tremor
+              readOnly: true
+            - name: tls
+              mountPath: /etc/tremor-tls
+              readOnly: true
+            - name: client-ca
+              mountPath: /etc/tremor-client-ca
+              readOnly: true
+          resources:
+            {{- toYaml $s.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "tremor.configName" . }}
+        - name: tls
+          secret:
+            secretName: {{ $tls }}
+        # Only the certificate: the Secret may hold the authority's key as well.
+        - name: client-ca
+          secret:
+            secretName: {{ $ca }}
+            items:
+              - key: ca.crt
+                path: ca.crt
+      {{- with $s.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $s.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $s.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    app.kubernetes.io/component: steadybit
+automountServiceAccountToken: false
+---
+# What it needs beyond a requester: which Experiments there are and whether they may run.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [{{ $group | quote }}]
+    resources: ["experiments"]
+    verbs: ["get", "list"]
+{{- range $role := list $name (printf "%s-requester" (include "tremor.fullname" .)) }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}{{ if ne $role $name }}-requester{{ end }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "tremor.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $role }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+    app.kubernetes.io/component: steadybit
+  annotations:
+    # How the agent finds it, at https://<this Service>.<namespace>.svc.cluster.local:443.
+    steadybit.com/extension-auto-registration: {{ dict "extensions" (list (dict "protocol" "https" "port" 443)) | toJson | quote }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "tremor.steadybitSelector" . | nindent 4 }}
+  ports:
+    - name: https
+      port: 443
+      targetPort: https
+      protocol: TCP
+{{- if .Values.networkPolicy.enabled }}
+{{- $np := .Values.networkPolicy }}
+---
+# Ingress from steadybit.allowFrom only. Egress to DNS and the Kubernetes API only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tremor.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "tremor.steadybitSelector" . | nindent 6 }}
+  policyTypes: ["Ingress", "Egress"]
+  {{- if $s.allowFrom }}
+  ingress:
+    - from:
+        {{- toYaml $s.allowFrom | nindent 8 }}
+      ports:
+        - port: 8443
+          protocol: TCP
+  {{- else }}
+  ingress: []
+  {{- end }}
+  egress:
+    {{- if $np.dns.enabled }}
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    {{- end }}
+    - to:
+        {{- range $np.apiServer.cidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        {{- range $np.apiServer.ports }}
+        - port: {{ . }}
+          protocol: TCP
+        {{- end }}
+{{- end }}
+{{- end }}

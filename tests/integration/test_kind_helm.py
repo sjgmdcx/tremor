@@ -28,6 +28,7 @@ from typing import Any
 import pytest
 import yaml
 
+from tests.unit import actionkit
 from tremor import cli
 from tremor.engines.workloads import RESTART_ANNOTATION
 from tremor.killswitch import KILL_SWITCH_NAME
@@ -1920,3 +1921,69 @@ def test_a_step_that_is_killed_leaves_no_fault_behind(
     assert run["runStatus"] == "aborted", detail
     assert run["restoreOk"] is True, detail
     assert "no heartbeat" in run["message"], detail
+
+
+# --- runs that Steadybit asks for -------------------------------------------------------
+
+STEADYBIT = f"system:serviceaccount:{NS}:tremor-steadybit"
+
+
+@contextlib.contextmanager
+def _steadybit() -> Iterator[Callable[..., subprocess.Popen[str]]]:
+    """Calls the extension as the agent would: over mutual TLS, with Steadybit's own client."""
+    kubectl("-n", NS, "rollout", "status", "deploy/tremor-steadybit", "--timeout=120s")
+    kind = MCP_CERT.parent
+    env = {
+        "EXTENSION_CA": str(kind / "steadybit.crt"),
+        "EXTENSION_NAME": f"tremor-steadybit.{NS}.svc.cluster.local",
+        "CLIENT_CERT": str(kind / "steadybit-agent.crt"),
+        "CLIENT_KEY": str(kind / "steadybit-agent.key"),
+    }
+    with _port_forward("service/tremor-steadybit", 443) as base:
+        url = base.replace("http://", "https://")
+        yield lambda *args: actionkit.start(url, *args, env=env)
+
+
+def test_the_steadybit_extension_may_ask_and_nothing_else() -> None:
+    requests = f"experimentrunrequests.{api_group()}"
+    assert can_i(STEADYBIT, "create", requests, NS)
+    assert can_i(STEADYBIT, "list", f"experiments.{api_group()}", NS)
+    assert not can_i(STEADYBIT, "patch", f"experiments.{api_group()}", NS)
+    assert not can_i(STEADYBIT, "create", f"{APPROVAL_PLURAL}.{api_group()}", NS)
+    assert not can_i(STEADYBIT, "get", "secrets", NS)
+    assert not can_i(STEADYBIT, "delete", "pods", "tremor-demo")
+
+
+def test_a_steadybit_step_runs_what_was_approved(tmp_path: Path, demo_labelled: None) -> None:
+    approval = _on_demand(tmp_path, runs=1)
+    with _steadybit() as call:
+        deadline = time.monotonic() + 60
+        while "demo-in-cluster" not in (offer := actionkit.finish(call("check"))).get(
+            "targets", {}
+        ):
+            assert offer["passed"], offer
+            assert time.monotonic() < deadline, offer
+            time.sleep(2)
+        assert offer["targets"]["demo-in-cluster"]["k8s.namespace"] == ["tremor-demo"]
+
+        result = actionkit.finish(call("run", "demo-in-cluster"))
+    status = _approval_status(approval)
+    assert result["passed"], f"{result}\n{status}"
+    assert status["runs"][0]["request"]["requestedBy"] == "steadybit ADM-1/7"
+    assert status["runs"][0]["verdict"] == "held"
+
+
+def test_a_cancelled_steadybit_step_restores_the_target(
+    tmp_path: Path, demo_labelled: None
+) -> None:
+    approval = _on_demand(tmp_path, runs=2, duration="180s")
+    with _steadybit() as call:
+        step = call("run", "demo-in-cluster", "15m", "60s")
+        result = actionkit.finish(step)
+    # The restore may outlast the one stop call this client makes. The agent makes several.
+    assert result["passed"] or "still stopping" in result["error"], result
+    status = _wait_for(approval, {"Ready", *FINISHED}, seconds=120)
+    run = status["runs"][0]
+    assert run["runStatus"] == "aborted", status
+    assert run["restoreOk"] is True, status
+    assert "cancelled" in run["message"], status
