@@ -8,6 +8,12 @@ What a fork needs to know when it merges a newer upstream. Newest first. After e
 
 - `tremor request` takes `--platform chaos-mesh` or `--platform litmus`, and `examples/steps` has the files to run it as a step of either. The step is the runner image. See [Steps](platform-steps.md). Nothing changes without them.
 
+## The runner outlives an API server outage
+
+**Changed behaviour**
+
+- When the API server cannot be reached, the Python runner logs the error and tries again at the next poll. It used to exit, and Kubernetes restarted it. If you alert on restarts of the runner, alert on the metric `tremor_runner_leader` instead: it is 0 on every replica while none can lead.
+
 ## A runner in Go
 
 **New**

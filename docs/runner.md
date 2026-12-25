@@ -112,6 +112,7 @@ Outside the cluster, `tremor observe` watches the same file. `tremor run` refuse
 - While the [kill switch](../README.md#kill-switch) is on, running Jobs stop and restore, and approvals wait with the reason in their status. They start when it is turned off.
 - `tremor recover` runs on start-up, so a fault left open by a killed pod is undone before new runs.
 - Replicas elect a leader with a Lease. Only the leader starts Jobs.
+- If the API server cannot be reached, the runner logs the error, keeps running and tries again at the next poll. It looks for faults that a dead run left behind before it starts another run.
 - Job pods are checked statically against Pod Security `restricted` (non-root, no capabilities, RuntimeDefault seccomp, read-only root filesystem). CI also installs the chart on kind in a namespace enforcing `restricted` and runs experiments there.
 
 ## Sinks
