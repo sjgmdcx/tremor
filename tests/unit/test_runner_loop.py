@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from tremor import runner_loop
-from tremor.lease import try_acquire
+from tremor.lease import LeaseError, try_acquire
 from tremor.metrics import RunnerMetrics
 from tremor.toolconfig import ToolConfig, default_image_from_env
 
@@ -305,3 +305,63 @@ def test_a_standby_reports_only_that_it_is_not_leading(monkeypatch: pytest.Monke
     text = metrics.render()
     assert "tremor_runner_leader 0" in text
     assert "tremor_orphaned_faults 0" not in text
+
+
+# --- API server outages -----------------------------------------------------------------
+
+
+def test_an_outage_does_not_end_the_runner(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(runner_loop, "_recover", lambda ns: _rec(calls, "recover"))
+    monkeypatch.setattr(runner_loop, "reconcile_once", lambda *a, **k: _note(calls, "reconcile"))
+    cluster = FakeCluster()
+    read, reads = cluster.leases.read, {"n": 0}
+
+    def flaky(namespace: str, name: str) -> dict[str, Any] | None:
+        reads["n"] += 1
+        if reads["n"] in (2, 3):
+            raise LeaseError("cannot read Lease: connection refused")
+        return read(namespace, name)
+
+    monkeypatch.setattr(cluster.leases, "read", flaky)
+    metrics = RunnerMetrics()
+    leading: list[bool] = []
+    monkeypatch.setattr(metrics, "set_leading", leading.append)
+    monkeypatch.setattr(metrics, "observe", lambda result: None)
+    _serve(cluster, 5, metrics=metrics)
+    # A run may have died while nobody could look, so recovery comes before the next run.
+    assert calls == ["recover", "reconcile", "recover", "reconcile"]
+    assert leading[:3] == [True, False, False]
+    assert leading[-1] is True
+    assert caplog.text.count("trying again") == 2
+
+
+def test_a_failed_pass_is_tried_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(runner_loop, "_recover", lambda ns: 0)
+
+    def reconcile(*args: Any, **kwargs: Any) -> Any:
+        if not calls:
+            calls.append("failed")
+            raise ConnectionError("reset by peer")
+        return _note(calls, "reconcile")
+
+    monkeypatch.setattr(runner_loop, "reconcile_once", reconcile)
+    _serve(FakeCluster(), 3)
+    assert calls == ["failed", "reconcile"]
+
+
+def test_stopping_during_an_outage_is_not_an_error(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(runner_loop, "_recover", lambda ns: 0)
+    cluster = FakeCluster()
+
+    def down(namespace: str, name: str) -> None:
+        raise LeaseError("cannot read Lease: connection refused")
+
+    monkeypatch.setattr(cluster.leases, "read", down)
+    _serve(cluster, 1)
+    assert "cannot give up the leader Lease" in caplog.text

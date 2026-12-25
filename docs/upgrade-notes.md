@@ -2,6 +2,12 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## The runner outlives an API server outage
+
+**Changed behaviour**
+
+- When the API server cannot be reached, the Python runner logs the error and tries again at the next poll. It used to exit, and Kubernetes restarted it. If you alert on restarts of the runner, alert on the metric `tremor_runner_leader` instead: it is 0 on every replica while none can lead.
+
 ## A runner in Go
 
 **New**
