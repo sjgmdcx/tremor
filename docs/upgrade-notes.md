@@ -2,6 +2,12 @@
 
 What a fork needs to know when it merges a newer upstream. Newest first. After each merge, run `tremor config check` on the fork's config: it names any key that has become unknown or invalid.
 
+## Tremor experiments as steps in Steadybit
+
+**New**
+
+- `tremor steadybit` serves an extension that lets Steadybit start experiments approved for runs on demand. The chart runs it with `steadybit.enabled`, off by default. It needs a certificate for the extension and one for Steadybit's agent. See [Steadybit](steadybit.md).
+
 ## The runner outlives an API server outage
 
 **Changed behaviour**

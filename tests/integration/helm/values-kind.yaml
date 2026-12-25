@@ -47,6 +47,14 @@ runRequests:
       name: chaos-step
       namespace: tremor-demo
 
+# The certificates are made by make helm-up. A client made of Steadybit's test kits calls it.
+steadybit:
+  enabled: true
+  clusterName: kind-ci
+  tls:
+    existingSecret: tremor-steadybit-tls
+    clientCASecret: steadybit-agent-ca
+
 # The token is made by make helm-up. The demo app's pods do the polling.
 verdictEndpoint:
   credentials:

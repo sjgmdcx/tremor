@@ -315,6 +315,40 @@ runRequests:
   #   name: tremor-step
   #   namespace: chaos-mesh
 
+# An optional pod that lets Steadybit run Experiments that have a signed approval for
+# on-demand runs, as a step of its own experiments. It needs no entry in
+# runRequests.requesters. See docs/steadybit.md.
+steadybit:
+  enabled: false
+  # This cluster's name in Steadybit: global.clusterName of its agent's chart. Required.
+  clusterName: ""
+  # Both are required. Whoever reaches the extension can start approved runs, so it answers
+  # only the agent, which proves who it is with a client certificate.
+  tls:
+    # A Secret of type kubernetes.io/tls whose certificate names
+    # <release>-steadybit.<namespace>.svc.cluster.local. A renewed one is picked up without a
+    # restart.
+    existingSecret: ""
+    # A Secret with the key ca.crt: the authority that signed the agent's client certificate.
+    # Everyone with a certificate from it gets in, so use one made for this.
+    clientCASecret: ""
+  # NetworkPolicy peers that may reach it: the Steadybit agent. Empty means nobody.
+  allowFrom: []
+  # - namespaceSelector:
+  #     matchLabels:
+  #       kubernetes.io/metadata.name: steadybit-agent
+  resources:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
 networkPolicy:
   enabled: true
   # Where the Kubernetes API server is. The defaults cover kind, EKS, GKE and AKS;
