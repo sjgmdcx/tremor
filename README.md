@@ -4,7 +4,7 @@
 
 > **Run Tremor only against clusters you own or are explicitly authorised to test.** It deletes real pods, drains real nodes and can stop real virtual machines.
 
-**Status: early release, for feedback.** Tremor is pre-alpha and not ready for production. Every fault but VM stop and TCP bandwidth runs end to end in CI on [kind](https://kind.sigs.k8s.io/). No managed cluster, cloud account or outside service has been tried yet. See [What has been tested](#what-has-been-tested). File formats, settings and the API group can still change, and the [upgrade notes](docs/upgrade-notes.md) say when they do. [Tell us how it went](https://github.com/sjgmdcx/tremor/issues/new/choose), good or bad.
+**Status: early release, for feedback.** Tremor is pre-alpha and not ready for production. Every fault but VM stop and TCP bandwidth runs end to end in CI on [kind](https://kind.sigs.k8s.io/), and the maintainer has run some of them once on their own machine. No managed cluster, cloud account or outside service has been tried yet. See [What has been tested](#what-has-been-tested). File formats, settings and the API group can still change, and the [upgrade notes](docs/upgrade-notes.md) say when they do. [Tell us how it went](https://github.com/sjgmdcx/tremor/issues/new/choose), good or bad.
 
 ## What Tremor is
 
@@ -85,6 +85,19 @@ CI runs on every pull request, on kind with Kubernetes 1.35 to 1.37 unless a row
 | GitHub-hosted runs and draft pull requests | No, fakes only | GitHub itself |
 | Reports | Handing one to a volume | An S3 bucket, tested against a fake |
 | Console sign-in | No, against a stand-in identity provider | Entra ID, Okta, Google and others |
+
+**Outside CI**, the maintainer has run part of this once, on 26 December 2026: one Alpine Linux machine with Docker, and kind with Kubernetes 1.37.
+
+| Part | Result on that machine |
+| --- | --- |
+| `pod-delete`, `scale-down` and `rollout-restart`, with probes, targeting, aborts and `tremor recover` | Passed, 18 tests |
+| `control-plane-stop` | Passed, 5 tests |
+| `runtime-outage` | Failed. containerd stopped and started again, but the node did not become Ready, and Tremor reported the failed restore. The node's log points to the host's inotify limit. Not rerun with a higher one yet, see [#97](https://github.com/sjgmdcx/tremor/issues/97) |
+| `host-stress` | Not reached, because its tests need the node that `runtime-outage` left NotReady |
+| Console | Built, and showed the reports of four demo runs |
+| Unit tests, with the Python and Go runners compared | Passed, except one [Steadybit](docs/steadybit.md) server test that crashes Python 3.14 on that machine. The cause is not known. CI covers Python 3.10 to 3.13 |
+
+No other fault was run there.
 
 The checks that need a real account or cluster are tracked as [issues labelled "live check"](https://github.com/sjgmdcx/tremor/issues?q=is%3Aissue+label%3A%22live+check%22). If you can run one, please say how it went.
 
@@ -1033,7 +1046,7 @@ Node faults act on whole nodes rather than pods. They are the riskiest thing Tre
 | `node-drain` | Cordons, then evicts pods through the Eviction API, so PodDisruptionBudgets are respected. | Uncordon. Evicted pods are not moved back; their controllers have already rescheduled them. | End to end on kind |
 | `node-stop` | Stops the cloud VM behind each node (`provider: aws`, EC2 only). | Start the VM, wait for the node to be Ready. | Unit tests against a fake EC2 client. **Not verified against a real AWS account.** An opt-in [live suite](docs/live-tests.md) exists. |
 | `host-stress` | CPU or memory stress on the host through chaosd's HTTPS API. | Recover the chaosd attack. | End to end on kind, with a real chaosd. Not run on a cloud node image. |
-| `runtime-outage` | Stops or freezes containerd or CRI-O on the host. See [Runtime outage](#runtime-outage). | A timer on the node, and Tremor's recover. | containerd end to end on kind. CRI-O by unit tests only. |
+| `runtime-outage` | Stops or freezes containerd or CRI-O on the host. See [Runtime outage](#runtime-outage). | A timer on the node, and Tremor's recover. | containerd end to end on kind in CI. A run on one local machine failed to restore the node, see [#97](https://github.com/sjgmdcx/tremor/issues/97). CRI-O by unit tests only. |
 
 ```yaml
 fault:
@@ -1113,7 +1126,7 @@ What this cannot guarantee:
 
 - Cordon and drain run end to end on a two-worker kind cluster in CI, including the allowlist refusal, the last-ready-node refusal, the control-plane refusal and `tremor recover` after Tremor is killed with SIGKILL mid-fault.
 - `node-stop` follows the EC2 `DescribeInstances`, `StopInstances` and `StartInstances` APIs and the `aws:///<zone>/<instance-id>` providerID format. It has only been run against a fake EC2 client; the `aws-vm` [live suite](docs/live-tests.md) has not been run. GCP and Azure have no adapter yet.
-- `runtime-outage` runs end to end in CI (`kind-runtime`): a real chaosd 1.7.0 on a kind worker stops and freezes its containerd, and one test kills Tremor and chaosd and waits for the node's timer. It has not been run against CRI-O, a cloud node image or systemd outside a kind node.
+- `runtime-outage` runs end to end in CI (`kind-runtime`): a real chaosd 1.7.0 on a kind worker stops and freezes its containerd, and one test kills Tremor and chaosd and waits for the node's timer. The one run outside CI failed: containerd started again without its CRI plugin and the node stayed NotReady ([#97](https://github.com/sjgmdcx/tremor/issues/97)). It has not been run against CRI-O, a cloud node image or systemd outside a kind node.
 - `host-stress` follows the chaosd HTTP API as written in the chaosd source (`POST /api/attack/stress`, `DELETE /api/attack/{uid}`, a caller-supplied `uid`) and Chaos Mesh's documented HTTPS setup (port 31768, certificates issued for `chaosd.chaos-mesh.org`). The API paths and the `uid` field were read from the source, not from published API docs. CI (`kind-runtime`) runs CPU and memory stress through a real chaosd 1.7.0 on a kind worker, checks that the kubelet sees the load arrive and go, and recovers the stress of a killed run. It has not been run on a cloud node image; the `chaosd` [live suite](docs/live-tests.md) is for that.
 
 ## Control-plane faults
@@ -1254,6 +1267,8 @@ uv run tremor run examples/kind/nodes/drain-worker.tremor.yaml --context kind-tr
 make e2e-nodes                           # the end-to-end tests
 make e2e-runtime                         # runtime outage; builds chaosd, needs Go
 ```
+
+If a node stays NotReady and its containerd log says `too many open files`, the host may be out of inotify instances, which is more likely with two kind clusters up at once. kind's [known issues](https://kind.sigs.k8s.io/docs/user/known-issues/#pod-errors-due-to-too-many-open-files) say which limits to raise.
 
 ### Naming a cluster by its UID
 
