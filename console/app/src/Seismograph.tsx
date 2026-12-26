@@ -2,6 +2,7 @@ import Box from "@mui/material/Box";
 import Typography from "@mui/material/Typography";
 import { Fragment } from "react";
 import type { Check, Lane, Phase, Story } from "./api";
+import { seconds } from "./format";
 
 const TONES: Record<Phase["name"], string> = {
   Before: "neutral",
@@ -106,7 +107,7 @@ export function Seismograph({ story, checks }: { story: Story; checks: Check[] }
               transform: `translateX(${stopped.seconds < total * 0.1 ? 0 : stopped.seconds > total * 0.9 ? -100 : -50}%)`,
             }}
           >
-            {`${stopped.text} ${stopped.seconds}s`}
+            {`${stopped.text} ${seconds(stopped.seconds)}`}
           </Box>
         )}
       </Box>
