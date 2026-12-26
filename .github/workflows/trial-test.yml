@@ -8,6 +8,10 @@ jobs:
   trial:
     runs-on: ubuntu-24.04
     timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        order: ["python go", "go python", "suite"]
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
@@ -26,11 +30,12 @@ jobs:
           echo "$PWD/bb" >> "$GITHUB_PATH"
       - run: sh tests/trial/runner-trial.sh check
       - run: sh tests/trial/runner-trial.sh up
-      - run: sh tests/trial/runner-trial.sh python
-      - run: sh tests/trial/runner-trial.sh go
+      - run: for r in ${{ matrix.order }}; do sh tests/trial/runner-trial.sh $r; done
+        if: matrix.order != 'suite'
       - run: sh tests/trial/runner-trial.sh results
         if: always()
       - run: sh tests/trial/runner-trial.sh suite go
+        if: matrix.order == 'suite'
       - run: sh tests/trial/runner-trial.sh down
       - run: |
           tail -n 60 ~/tremor-runner-trial/*.log || true
