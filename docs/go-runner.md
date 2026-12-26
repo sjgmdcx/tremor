@@ -48,6 +48,21 @@ Memory and start-up times were measured with one leader polling every 2 seconds 
 
 So a change to the Python scheduler, or a new fault type with rules of its own, needs the same change in Go, or CI fails. That is the price of having both.
 
+## Trial on a real cluster
+
+Both runners were run side by side on a kind cluster with Kubernetes 1.37, using the images CI built and published for commit `76e8bbc`. The steps are in `tests/trial/runner-trial.sh`, and run in CI and by hand on one Alpine Linux machine.
+
+| | Python | Go |
+| --- | --- | --- |
+| Pod delete and scale-down | Held, and restored by the run | Held, and restored by the run |
+| Fault undone after the run's Job was killed | 193 to 195 s (GitHub Actions) and 194 s (Alpine machine) | 93 to 94 s (GitHub Actions) and 95 s (Alpine machine) |
+| Memory of the active runner, idle for 2 minutes | 77 MiB | 10 to 11 MiB (GitHub Actions), 17 MiB (Alpine machine) |
+| Restarts and error lines in the runner's log | 0 and 0 | 0 and 0 |
+
+Each figure is from one run, not an average. The Python undo time depends on when its 5-minute recovery check falls, so it can take anywhere from about 90 seconds to 6.5 minutes. The idle figures cover 2 minutes, not a day.
+
+The trial found that a killed run keeps its blast radius locked until the run's deadline passes, which is about 14 minutes here, with either runner. The fault is undone sooner, but nothing else can use the target meanwhile. The trial script clears the lock once the fault is undone. This is not yet a change to the runners.
+
 ## Working on it
 
 It needs Go 1.27. The code is in `runner-go/`:

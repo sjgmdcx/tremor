@@ -95,6 +95,7 @@ CI runs on every pull request, on kind with Kubernetes 1.35 to 1.37 unless a row
 | `runtime-outage` (containerd) and `host-stress` | Passed, 8 tests, once the host's inotify limits were raised. Before that, containerd came back without its Kubernetes plugin and the node stayed NotReady, see [#97](https://github.com/sjgmdcx/tremor/issues/97) |
 | Console | Built, and showed the reports of four demo runs, [pictured below](#the-console-after-that-run) |
 | Unit tests, with the Python and Go runners compared | Passed, except one [Steadybit](docs/steadybit.md) server test that crashes Python 3.14 on that machine. The cause is not known. CI covers Python 3.10 to 3.13 |
+| Go runner and Python runner, one killed run and one undo each, on kind 1.37 | Passed on a second Alpine machine, once, against the same published images. The figures are in [the Go runner page](docs/go-runner.md#trial-on-a-real-cluster) |
 
 No other fault was run there. `node-stop` needs a cloud VM, so kind cannot test it.
 
