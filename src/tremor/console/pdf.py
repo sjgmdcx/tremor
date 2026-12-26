@@ -13,7 +13,7 @@ from typing import Any
 
 from tremor.console.describe import RecordError, as_yaml, plural
 from tremor.console.pdfwriter import PAGE_HEIGHT, PAGE_WIDTH, Document, wrap
-from tremor.console.story import tell
+from tremor.console.story import rounded, tell
 
 MARGIN = 48.0
 RIGHT = PAGE_WIDTH - MARGIN
@@ -158,7 +158,7 @@ def _summary(report: _Report, record: dict[str, Any], summary: dict[str, Any]) -
         ("Fault", plural(summary["targets"], "target"), summary["faultType"], False),
         (
             "Restore",
-            f"{restore['waitedSeconds']:g}s" if restore else "-",
+            rounded(restore["waitedSeconds"]) if restore else "-",
             f"limit {most}s" if most else "",
             restore is not None and not restore["ok"],
         ),
@@ -244,7 +244,8 @@ def _chart(report: _Report, record: dict[str, Any], story: dict[str, Any]) -> No
     report.y += 14
     key = "A short mark is a check that passed. A tall one failed."
     if stopped:
-        key += f" The line through every probe is when the run stopped, at {stopped['seconds']:g}s."
+        at = rounded(stopped["seconds"])
+        key += f" The line through every probe is when the run stopped, at {at}."
     report.lines(key, size=7.5, colour=MUTED)
 
 
