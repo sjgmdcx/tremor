@@ -169,7 +169,7 @@ kill_test() {
   record "Undone after a killed run" "$(($(date +%s) - killed)) s"
   k -n $DEMO rollout status deploy/demo --timeout=120s >/dev/null
   # With either runner, a dead run keeps its target locked until the run would have timed
-  # out, here for up to 9 minutes. The fault is undone, so do not make the next runner wait.
+  # out, here for up to 14 minutes. The fault is undone, so do not make the next runner wait.
   for lease in $(k -n $NS get leases -o "jsonpath={.items[?(@.spec.holderIdentity=='$(status job)')].metadata.name}"); do
     k -n $NS delete lease "$lease" >/dev/null
   done
