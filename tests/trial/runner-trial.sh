@@ -129,7 +129,8 @@ finish() {
     i=$((i + 1)); [ $i -lt 150 ] || die "$approval did not finish. See: kubectl -n $NS describe experimentapprovals.$GROUP $approval"
     sleep 2
   done
-  record "$1" "$(status phase), verdict $(status verdict), restored $(status restoreOk)"
+  verdict=$(status verdict) restored=$(status restoreOk)
+  record "$1" "$(status phase), verdict ${verdict:-none}, restored by the run: ${restored:-no}"
 }
 
 POD_DELETE="  fault: {type: pod-delete, gracePeriodSeconds: 0}
@@ -167,6 +168,11 @@ kill_test() {
   done
   record "Undone after a killed run" "$(($(date +%s) - killed)) s"
   k -n $DEMO rollout status deploy/demo --timeout=120s >/dev/null
+  # With either runner, a dead run keeps its target locked until the run would have timed
+  # out, here for up to 9 minutes. The fault is undone, so do not make the next runner wait.
+  for lease in $(k -n $NS get leases -o "jsonpath={.items[?(@.spec.holderIdentity=='$(status job)')].metadata.name}"); do
+    k -n $NS delete lease "$lease" >/dev/null
+  done
 }
 
 SELECT=app.kubernetes.io/name=tremor,app.kubernetes.io/component=runner
