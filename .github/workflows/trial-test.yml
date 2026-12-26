@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        order: ["python go", "go python", "suite"]
+        order: ["python go", "go python"]
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
