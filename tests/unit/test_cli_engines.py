@@ -136,7 +136,9 @@ def test_a_run_uses_an_engine_from_outside_and_records_why(
     _use(tmp_path, monkeypatch, config)
     monkeypatch.setattr(cli, "build_prober", lambda *_: FakeProber())
     path = _file(tmp_path, valid_yaml, LATENCY)
-    code = cli.main(["run", path, "--yes", "--context", "kind-x", "--json", "--dry-run"])
+    out = str(tmp_path / "reports")
+    args = ["run", path, "--yes", "--context", "kind-x", "--json", "--dry-run"]
+    code = cli.main([*args, "--report-dir", out])
     captured = capsys.readouterr()
     assert code == 0, captured.err
     report = json.loads(Path(json.loads(captured.out)["reportJson"]).read_text(encoding="utf-8"))
