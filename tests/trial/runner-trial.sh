@@ -83,7 +83,7 @@ up() {
 
 record() { printf '%s\t%s\n' "$1" "$2" >>"$OUT/$impl.tsv"; say "     $1: $2"; }
 
-# experiment NAME DURATION, with the fault on stdin
+# experiment NAME DURATION FAULT. Not to be used in a pipeline, which would lose $approval.
 experiment() {
   cat >"$OUT/$1.yaml" <<END
 apiVersion: $GROUP/v1alpha1
@@ -108,12 +108,13 @@ spec:
     - {probe: demo-responds, consecutiveFailures: 3}
   duration: $2
   restore: {timeoutSeconds: 90}
-$(cat)
+$3
 END
   k apply -f "$OUT/$1.yaml" >/dev/null
   approval=$1-$(date +%s)
   uv run --locked --quiet tremor approve "$OUT/$1.yaml" --as-resource --by ci --sign-with .kind/approver \
-    --approval-name "$approval" --namespace $NS >"$OUT/approval.yaml"
+    --approval-name "$approval" --namespace $NS >"$OUT/approval.yaml" 2>"$OUT/approve.log" ||
+    { cat "$OUT/approve.log"; die "could not approve $1"; }
   k apply -f "$OUT/approval.yaml" >/dev/null
 }
 
@@ -131,23 +132,21 @@ finish() {
   record "$1" "$(status phase), verdict $(status verdict), restored $(status restoreOk)"
 }
 
-scale_down() {
-  cat <<END
-  fault:
+POD_DELETE="  fault: {type: pod-delete, gracePeriodSeconds: 0}
+  blastRadius: {namespace: $DEMO, labelSelector: app=demo, maxPods: 1}"
+SCALE_DOWN="  fault:
     type: scale-down
     workload: {kind: Deployment, name: demo}
     replicas: 2
   blastRadius:
     namespace: $DEMO
     workloadRef: {kind: Deployment, name: demo}
-    maxPods: 1
-END
-}
+    maxPods: 1"
 
 # Kill the run's process with no warning, while the fault is in place. Deleting the pod
 # would not do: the kubelet sends SIGTERM first, and Tremor uses it to restore.
 kill_test() {
-  scale_down | experiment trial-killed 120s
+  experiment trial-killed 120s "$SCALE_DOWN"
   i=0
   until [ "$(replicas)" = 2 ]; do
     i=$((i + 1)); [ $i -lt 90 ] || die "the fault never started: $(status phase) $(status message)"
@@ -155,8 +154,10 @@ kill_test() {
   done
   sleep 5
   pod=$(k -n $NS get pods -l "job-name=$(status job)" -o 'jsonpath={.items[0].metadata.name}')
+  [ -n "$pod" ] || die "cannot find the run's pod"
   container=$(docker exec $NODE crictl ps -q --label "io.kubernetes.pod.name=$pod")
   pid=$(docker exec $NODE crictl inspect -o go-template --template '{{.info.pid}}' "$container")
+  [ "$(replicas)" = 2 ] || die "the run ended before it could be killed"
   docker exec $NODE kill -9 "$pid"
   killed=$(date +%s)
   say "     killed the run. Waiting for the runner to undo its fault, 10 minutes at most"
@@ -201,13 +202,10 @@ measure() {
   record "Runner image" "$(k -n $NS get deploy/tremor-runner -o 'jsonpath={.spec.template.spec.containers[0].image}')"
 
   say "Running pod-delete"
-  experiment trial-pod-delete 20s <<END
-  fault: {type: pod-delete, gracePeriodSeconds: 0}
-  blastRadius: {namespace: $DEMO, labelSelector: app=demo, maxPods: 1}
-END
+  experiment trial-pod-delete 20s "$POD_DELETE"
   finish pod-delete
   say "Running scale-down"
-  scale_down | experiment trial-scale-down 20s
+  experiment trial-scale-down 20s "$SCALE_DOWN"
   finish scale-down
   say "Running scale-down again, to kill it halfway"
   kill_test
