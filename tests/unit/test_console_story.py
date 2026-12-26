@@ -79,6 +79,13 @@ def test_the_headline_states_the_finding(changes: dict[str, Any], says: str) -> 
     assert _tell(**changes)["headline"] == says
 
 
+def test_the_restore_time_is_rounded_as_the_tiles_round_it() -> None:
+    restore = RestoreResult(ok=True, detail="2 ready pods", waited_seconds=8.4691573)
+    story = _tell(restore=restore)
+    assert story["headline"].endswith("was back in 8.5s")
+    assert "Restored after 8.5s: 2 ready pods" in [e["text"] for e in story["events"]]
+
+
 def test_events_are_in_order_and_group_repeated_failures() -> None:
     events = _tell(refuted=True, halt_note="cannot recall a deleted pod")["events"]
     assert [e["kind"] for e in events] == ["check", "fault", "failure", "abort", "restore", "check"]
