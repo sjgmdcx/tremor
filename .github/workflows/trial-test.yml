@@ -1,0 +1,39 @@
+name: Trial script test
+on:
+  push:
+    branches: [claude/project-thread-bud6cb]
+permissions:
+  contents: read
+jobs:
+  trial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: astral-sh/setup-uv@v6
+        with: {python-version: "3.13"}
+      - uses: azure/setup-helm@v4
+        with: {version: v4.3.3}
+      - run: |
+          curl -fsSLo kind https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          sudo install kind /usr/local/bin/kind
+          sudo sysctl fs.inotify.max_user_instances=512
+          sudo apt-get install -y -q busybox-static
+      # Alpine's shell and tools are BusyBox.
+      - run: |
+          mkdir bb && for t in $(busybox --list); do case $t in sh|awk|sed|grep|df|date|tail|head|cut|sort|tr) ln -s "$(command -v busybox)" bb/$t;; esac; done
+          echo "$PWD/bb" >> "$GITHUB_PATH"
+      - run: sh tests/trial/runner-trial.sh check
+      - run: sh tests/trial/runner-trial.sh up
+      - run: sh tests/trial/runner-trial.sh python
+      - run: sh tests/trial/runner-trial.sh go
+      - run: sh tests/trial/runner-trial.sh results
+        if: always()
+      - run: sh tests/trial/runner-trial.sh suite go
+      - run: sh tests/trial/runner-trial.sh down
+      - run: |
+          tail -n 60 ~/tremor-runner-trial/*.log || true
+          kubectl --context kind-tremor-trial -n tremor-system get all,leases,configmaps || true
+          kubectl --context kind-tremor-trial -n tremor-system get experimentapprovals.tremor.tremor-ci.github.io -o yaml || true
+        if: failure()
