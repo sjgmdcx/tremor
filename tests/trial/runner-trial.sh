@@ -59,8 +59,9 @@ check() {
   else say "NO   inotify instances: $inotify. Run: sudo sysctl fs.inotify.max_user_instances=512"; bad=1; fi
   others=$(kind get clusters 2>/dev/null | grep -vx "$CLUSTER" | tr '\n' ' ' || true)
   if [ -n "$others" ]; then say "note other kind clusters: $others"; fi
-  if ! exists && docker ps --format '{{.Names}} {{.Ports}}' 2>/dev/null | grep -E ':3008[0-4]->' ; then
-    say "NO   the container above holds ports the trial cluster needs"; bad=1
+  holder=$(docker ps --filter publish=30080-30084 --format '{{.Names}}' 2>/dev/null | tr '\n' ' ')
+  if ! exists && [ -n "$holder" ]; then
+    say "NO   ports 30080 to 30084 are in use by: $holder. To free them for now: docker stop $holder"; bad=1
   fi
   if git diff --quiet "$COMMIT" HEAD -- src deploy 2>/dev/null; then say "ok   the chart matches the images"
   else say "note could not confirm that the chart matches the images' commit $COMMIT"; fi
