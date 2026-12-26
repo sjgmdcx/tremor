@@ -15,8 +15,10 @@ cd "$(dirname "$0")/../.."
 
 # Both images are of this commit, so are the chart and the command line used here.
 COMMIT=76e8bbcdd9e9
-PY_IMAGE=ghcr.io/sjgmdcx/tremor-runner@sha256:aed54c82dd49a493ac86cc3de8d5394344664fc3b22018ea3dec9c7cae30f3fa
-GO_IMAGE=ghcr.io/sjgmdcx/tremor-runner-go@sha256:88cfb68e6e40e53bddd40dab125b79f5cdf5530c55159caa6d45c1124a3e109f
+# The images are published under this clone's GitHub owner, from its origin remote.
+REGISTRY=ghcr.io/$(git remote get-url origin | sed -n 's#.*github\.com[:/]\([^/]*\)/.*#\1#p' | tr 'A-Z' 'a-z')
+PY_IMAGE=$REGISTRY/tremor-runner@sha256:aed54c82dd49a493ac86cc3de8d5394344664fc3b22018ea3dec9c7cae30f3fa
+GO_IMAGE=$REGISTRY/tremor-runner-go@sha256:88cfb68e6e40e53bddd40dab125b79f5cdf5530c55159caa6d45c1124a3e109f
 
 CLUSTER=tremor-trial
 NODE=$CLUSTER-control-plane
@@ -24,8 +26,9 @@ NS=tremor-system
 DEMO=tremor-demo
 OUT=${TRIAL_RESULTS:-$HOME/tremor-runner-trial}
 IDLE_SECONDS=${TRIAL_IDLE_SECONDS:-120}
-# The owner in tests/integration/helm/values-kind.yaml, which names the API group.
-export TREMOR_OWNER=tremor-ci
+# Read from the chart's values, which make helm-up installs with.
+TREMOR_OWNER=$(sed -n 's/^owner: *//p' tests/integration/helm/values-kind.yaml)
+export TREMOR_OWNER
 GROUP=tremor.$TREMOR_OWNER.github.io
 # Some distributions pin Go to its installed version. Only the suite needs Go.
 export GOTOOLCHAIN=auto
