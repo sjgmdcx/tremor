@@ -22,6 +22,48 @@
       "title": "AbortCondition",
       "type": "object"
     },
+    "AttackStepFault": {
+      "additionalProperties": false,
+      "description": "Run one built-in attack step, as a decoy account, in a labelled decoy namespace.\n\nOnly the step names above are accepted, so no command or script can be written\ninto an experiment. The step runs only after the isolation and decoy checks in\n:mod:`tremor.attack_guard` pass.",
+      "properties": {
+        "engine": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Engine"
+        },
+        "type": {
+          "const": "attack-step",
+          "title": "Type",
+          "type": "string"
+        },
+        "step": {
+          "enum": [
+            "check-own-permissions",
+            "list-secrets",
+            "request-other-token",
+            "shell-in-pod",
+            "privileged-pod-dry-run",
+            "privileged-pod-refused"
+          ],
+          "title": "Step",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "step"
+      ],
+      "title": "AttackStepFault",
+      "type": "object"
+    },
     "BlastRadius": {
       "additionalProperties": false,
       "description": "Which pods the experiment is about, and how many of them it may hit.",
@@ -226,6 +268,7 @@
         "fault": {
           "discriminator": {
             "mapping": {
+              "attack-step": "#/$defs/AttackStepFault",
               "container-kill": "#/$defs/ContainerKillFault",
               "control-plane-stop": "#/$defs/ControlPlaneStopFault",
               "external": "#/$defs/ExternalFault",
@@ -317,6 +360,9 @@
             },
             {
               "$ref": "#/$defs/ExternalFault"
+            },
+            {
+              "$ref": "#/$defs/AttackStepFault"
             }
           ],
           "title": "Fault"
@@ -2486,6 +2532,18 @@
       "additionalProperties": false,
       "description": "Reset a connection as soon as data arrives on it.",
       "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "After"
+        },
         "engine": {
           "anyOf": [
             {
@@ -2521,18 +2579,6 @@
           "const": "tcp-reset",
           "title": "Type",
           "type": "string"
-        },
-        "after": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "After"
         }
       },
       "required": [
@@ -2547,6 +2593,18 @@
       "additionalProperties": false,
       "description": "Stop all data on a connection, and leave it open.\n\nEvery connection hit is closed when the fault ends, because its data is lost.",
       "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "After"
+        },
         "engine": {
           "anyOf": [
             {
@@ -2582,18 +2640,6 @@
           "const": "tcp-timeout",
           "title": "Type",
           "type": "string"
-        },
-        "after": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "After"
         }
       },
       "required": [

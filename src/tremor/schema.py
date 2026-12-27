@@ -301,6 +301,30 @@ class _Fault(_Model):
     engine: EngineName | None = None
 
 
+#: The built-in attack steps. Each is a fixed sequence the engine knows, never free text.
+AttackStepName = Literal[
+    "check-own-permissions",
+    "list-secrets",
+    "request-other-token",
+    "shell-in-pod",
+    "privileged-pod-dry-run",
+    "privileged-pod-refused",
+]
+ATTACK_STEPS: tuple[str, ...] = get_args(AttackStepName)
+
+
+class AttackStepFault(_Fault):
+    """Run one built-in attack step, as a decoy account, in a labelled decoy namespace.
+
+    Only the step names above are accepted, so no command or script can be written
+    into an experiment. The step runs only after the isolation and decoy checks in
+    :mod:`tremor.attack_guard` pass.
+    """
+
+    type: Literal["attack-step"]
+    step: AttackStepName
+
+
 class PodDeleteFault(_Fault):
     """Delete pods and let their controller replace them."""
 
@@ -919,7 +943,8 @@ Fault = Annotated[
     | TcpBandwidthFault
     | TcpTimeoutFault
     | TcpResetFault
-    | ExternalFault,
+    | ExternalFault
+    | AttackStepFault,
     Field(discriminator="type"),
 ]
 

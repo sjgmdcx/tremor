@@ -18,6 +18,40 @@
    ],
    "type": "object"
   },
+  "AttackStepFault": {
+   "additionalProperties": false,
+   "properties": {
+    "engine": {
+     "else": {
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "type": "string"
+     },
+     "if": {
+      "type": "null"
+     }
+    },
+    "step": {
+     "enum": [
+      "check-own-permissions",
+      "list-secrets",
+      "request-other-token",
+      "shell-in-pod",
+      "privileged-pod-dry-run",
+      "privileged-pod-refused"
+     ],
+     "type": "string"
+    },
+    "type": {
+     "const": "attack-step",
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "step"
+   ],
+   "type": "object"
+  },
   "BlastRadius": {
    "additionalProperties": false,
    "properties": {
@@ -1540,6 +1574,21 @@
      "if": {
       "properties": {
        "type": {
+        "const": "attack-step"
+       }
+      },
+      "required": [
+       "type"
+      ]
+     },
+     "then": {
+      "$ref": "#/$defs/AttackStepFault"
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "type": {
         "const": "container-kill"
        }
       },
@@ -1870,6 +1919,7 @@
    "properties": {
     "type": {
      "enum": [
+      "attack-step",
       "container-kill",
       "control-plane-stop",
       "external",
