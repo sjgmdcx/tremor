@@ -6,8 +6,8 @@ only publishable fields (see tremor.attack_backlog). Items on neither list are
 flagged in one Tremor review issue, and nothing is synced from them until a person
 adds them to the in-scope list. The script never writes to ARTEXXETRA.
 
-Needs: ARTEX_READ_TOKEN (read access to sjgmdcx/artexxetra issues) and GH_TOKEN
-(issue write access to sjgmdcx/tremor).
+Needs: GH_TOKEN with issue write access to sjgmdcx/tremor. Both repositories are public,
+so the same token can read ARTEXXETRA issues.
 """
 
 from __future__ import annotations
@@ -49,8 +49,8 @@ def main() -> int:
     scope = yaml.safe_load(Path("attack-backlog-scope.yaml").read_text(encoding="utf-8"))
     in_scope = {int(n) for n in scope["artexxetra_issues"]}
     reviewed_out = {int(n) for n in scope["reviewed_out"]}
-    read_token = os.environ["ARTEX_READ_TOKEN"]
-    write_token = os.environ["GH_TOKEN"]
+    # Both repositories are public, so reading their issues needs no extra token.
+    token = os.environ["GH_TOKEN"]
 
     live = json.loads(
         gh(
@@ -61,7 +61,7 @@ def main() -> int:
                 "--jq",
                 "[.[] | select(.pull_request | not)]",
             ],
-            read_token,
+            token,
         ).replace("][", ",")
         or "[]"
     )
@@ -78,7 +78,7 @@ def main() -> int:
             "--jq",
             ".[].title",
         ],
-        write_token,
+        token,
     )
     titles = {line for line in listing.splitlines() if line}
     created = 0
@@ -101,7 +101,7 @@ def main() -> int:
                 "-f",
                 f"body={body}",
             ],
-            write_token,
+            token,
         )
         created += 1
 
@@ -123,7 +123,7 @@ def main() -> int:
                 "-f",
                 f"body={body}",
             ],
-            write_token,
+            token,
         )
 
     print(f"in scope {len(entries)}, created {created}, unreviewed {len(unreviewed)}")

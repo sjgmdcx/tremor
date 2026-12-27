@@ -18,6 +18,5 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - name: Sync in-scope ARTEXXETRA items into Tremor issues
         env:
-          ARTEX_READ_TOKEN: ${{ secrets.ARTEX_READ_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: uv run --with pyyaml python scripts/sync_attack_backlog.py
