@@ -63,6 +63,22 @@ Each figure is from one run, not an average. The Python undo time depends on whe
 
 The trial found that a killed run keeps its blast radius locked until the run's deadline passes, which is about 14 minutes here, with either runner. The fault is undone sooner, but nothing else can use the target meanwhile. The trial script clears the lock once the fault is undone. This is not yet a change to the runners.
 
+### What the trial did not settle
+
+- **The killed-run lock.** A run that dies keeps its blast radius's Lease for its duration plus its restore timeout plus 10 minutes, which is about 14 minutes here. Both runners behave the same, so this is a shared gap, not a Go one. The trial script releases the Lease once the fault is undone. A fix needs its design in the runners, and is not yet done.
+- **Undo timing for Python.** It depends on when its periodic recovery check falls. Go undoes as soon as the heartbeat is 90 s old. A shorter Python check would narrow the gap, at the cost of more API calls.
+- **Load.** Nothing here measured CPU under load, many experiments at once, or a day of idle running. Those would decide whether the memory gap matters in practice.
+- **Faults themselves.** The trial did not time pod deletes or scale-downs under either runner, so any delay the runner adds to them is unknown.
+- **Real-world use.** Go has only CI runs and these two trials. Python has been used longer.
+
+### Why both are kept for now
+
+Both runners stay, with Python as the default, while they are compared in use. Every scheduler change must go into both, and CI checks that they match. This is the cost of keeping both. The decision can be revisited once there is more evidence from people who run Tremor.
+
+### Reproducing the trial
+
+`tests/trial/runner-trial.sh` runs the trial on a kind cluster. Run `check` first, then `up`, then `python` and `go`, and `results` to compare. It uses the images named by the commit at the top of the script, and it does not change the runners. `down` deletes the cluster. Please post your figures on [issue 94](https://github.com/sjgmdcx/tremor/issues/94) with your cluster's Kubernetes version and platform.
+
 ## Working on it
 
 It needs Go 1.27. The code is in `runner-go/`:
