@@ -64,3 +64,24 @@ def test_the_issue_title_has_the_attack_prefix() -> None:
     assert (
         issue_title(BacklogEntry(number=1, title="Detect x", techniques=())) == "Attack: Detect x"
     )
+
+
+def test_split_separates_in_scope_from_new_items() -> None:
+    from tremor.attack_backlog import split_backlog
+
+    issues = [
+        _issue(1, "a", "", []),
+        _issue(2, "b", "", []),
+        _issue(3, "c", "", []),
+    ]
+    in_scope, unreviewed = split_backlog(issues, in_scope={1}, reviewed_out={2})
+    assert [i["number"] for i in in_scope] == [1]
+    assert unreviewed == [3]
+
+
+def test_a_reviewed_out_item_is_not_flagged_again() -> None:
+    from tremor.attack_backlog import split_backlog
+
+    issues = [_issue(2, "b", "", [])]
+    _, unreviewed = split_backlog(issues, in_scope=set(), reviewed_out={2})
+    assert unreviewed == []
