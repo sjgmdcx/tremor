@@ -63,3 +63,25 @@ def plan_new_issues(
 ) -> list[BacklogEntry]:
     """The entries that have no Tremor issue yet, so a sync never duplicates one."""
     return [e for e in entries if issue_title(e) not in existing_titles]
+
+
+def split_backlog(
+    issues: Iterable[Mapping[str, object]],
+    *,
+    in_scope: set[int],
+    reviewed_out: set[int],
+) -> tuple[list[Mapping[str, object]], list[int]]:
+    """Split the live backlog into in-scope items and new items that need a review.
+
+    An item already reviewed out is never flagged again. A new item is listed, not
+    synced, until a person adds it to the in-scope list.
+    """
+    matched: list[Mapping[str, object]] = []
+    unreviewed: list[int] = []
+    for issue in issues:
+        number = int(str(issue["number"]))
+        if number in in_scope:
+            matched.append(issue)
+        elif number not in reviewed_out:
+            unreviewed.append(number)
+    return matched, sorted(unreviewed)

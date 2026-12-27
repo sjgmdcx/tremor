@@ -1,9 +1,10 @@
-"""Sync in-scope ARTEXXETRA backlog items into Tremor issues, without duplicates.
+"""Read the live ARTEXXETRA backlog, sync in-scope items, and flag new ones for review.
 
-Reads the numbers in attack-backlog-scope.yaml, fetches each ARTEXXETRA issue with a
-read-only token, keeps only publishable fields (see tremor.attack_backlog), and
-creates a Tremor issue for each entry that has none yet. It never writes to
-ARTEXXETRA.
+Every run reads all open ARTEXXETRA issues, because that backlog keeps changing.
+Items on the in-scope list in attack-backlog-scope.yaml become Tremor issues, with
+only publishable fields (see tremor.attack_backlog). Items on neither list are
+flagged in one Tremor review issue, and nothing is synced from them until a person
+adds them to the in-scope list. The script never writes to ARTEXXETRA.
 
 Needs: ARTEX_READ_TOKEN (read access to sjgmdcx/artexxetra issues) and GH_TOKEN
 (issue write access to sjgmdcx/tremor).
@@ -18,11 +19,17 @@ from pathlib import Path
 
 import yaml
 
-from tremor.attack_backlog import issue_title, plan_new_issues, sanitise_issues
+from tremor.attack_backlog import (
+    issue_title,
+    plan_new_issues,
+    sanitise_issues,
+    split_backlog,
+)
 
 ARTEX_REPO = "sjgmdcx/artexxetra"
 TREMOR_REPO = "sjgmdcx/tremor"
 LABEL = "tremor-scope"
+REVIEW_TITLE = "Review new ARTEXXETRA backlog items"
 
 
 def gh(args: list[str], token: str) -> str:
@@ -40,16 +47,28 @@ def gh(args: list[str], token: str) -> str:
 
 def main() -> int:
     scope = yaml.safe_load(Path("attack-backlog-scope.yaml").read_text(encoding="utf-8"))
-    numbers = [int(n) for n in scope["artexxetra_issues"]]
+    in_scope = {int(n) for n in scope["artexxetra_issues"]}
+    reviewed_out = {int(n) for n in scope["reviewed_out"]}
     read_token = os.environ["ARTEX_READ_TOKEN"]
     write_token = os.environ["GH_TOKEN"]
 
-    issues = []
-    for n in numbers:
-        issue = json.loads(gh(["api", f"repos/{ARTEX_REPO}/issues/{n}"], read_token))
-        issue["labels"] = [{"name": LABEL}]  # in scope by the reviewed list above
-        issues.append(issue)
-    entries = sanitise_issues(issues, label=LABEL)
+    live = json.loads(
+        gh(
+            [
+                "api",
+                f"repos/{ARTEX_REPO}/issues?state=open&per_page=100",
+                "--paginate",
+                "--jq",
+                "[.[] | select(.pull_request | not)]",
+            ],
+            read_token,
+        ).replace("][", ",")
+        or "[]"
+    )
+    matched, unreviewed = split_backlog(live, in_scope=in_scope, reviewed_out=reviewed_out)
+    # Every matched item is in scope by the reviewed list, so tag it with the label.
+    tagged = [{**issue, "labels": [{"name": LABEL}]} for issue in matched]
+    entries = sanitise_issues(tagged, label=LABEL)
 
     listing = gh(
         [
@@ -85,7 +104,29 @@ def main() -> int:
             write_token,
         )
         created += 1
-    print(f"checked {len(entries)} in-scope items, created {created}")
+
+    if unreviewed and REVIEW_TITLE not in titles:
+        listed = ", ".join(f"#{n}" for n in unreviewed)
+        body = (
+            f"New open ARTEXXETRA backlog items, not yet reviewed: {listed}.\n\n"
+            "Review each one. Add it to the in-scope list, or to the reviewed-out list, "
+            "in attack-backlog-scope.yaml, by a reviewed PR."
+        )
+        gh(
+            [
+                "api",
+                "-X",
+                "POST",
+                f"repos/{TREMOR_REPO}/issues",
+                "-f",
+                f"title={REVIEW_TITLE}",
+                "-f",
+                f"body={body}",
+            ],
+            write_token,
+        )
+
+    print(f"in scope {len(entries)}, created {created}, unreviewed {len(unreviewed)}")
     return 0
 
 
