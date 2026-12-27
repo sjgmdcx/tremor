@@ -44,3 +44,21 @@ def test_nothing_in_the_output_is_a_url() -> None:
         [_issue(5, "Check https://example.test", body, [LABEL])], label=LABEL
     )
     assert "http" not in repr(entry)
+
+
+def test_only_entries_without_an_existing_issue_are_planned() -> None:
+    from tremor.attack_backlog import BacklogEntry, plan_new_issues
+
+    entries = [
+        BacklogEntry(number=27, title="Detect path guessing", techniques=("T1595.003",)),
+        BacklogEntry(number=38, title="Detect unexpected outbound calls", techniques=()),
+    ]
+    existing = {"Attack: Detect path guessing"}
+    planned = plan_new_issues(entries, existing_titles=existing)
+    assert [e.number for e in planned] == [38]
+
+
+def test_the_issue_title_has_the_attack_prefix() -> None:
+    from tremor.attack_backlog import BacklogEntry, issue_title
+
+    assert issue_title(BacklogEntry(number=1, title="Detect x", techniques=())) == "Attack: Detect x"
