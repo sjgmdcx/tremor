@@ -1,0 +1,24 @@
+# ARTEXXETRA backlog items reviewed as in scope for Tremor: attacks an attacker could
+# run from a pod or with cluster access. The sync reads only these numbers.
+# Change this list in a reviewed PR. Remove a number to stop it syncing.
+artexxetra_issues:
+  - 27
+  - 38
+  - 39
+  - 42
+  - 43
+  - 44
+  - 45
+  - 101
+  - 105
+  - 106
+  - 115
+  - 123
+  - 124
+  - 125
+  - 126
+  - 127
+  - 136
+  - 137
+  - 138
+  - 140

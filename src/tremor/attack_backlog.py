@@ -48,3 +48,18 @@ def sanitise_issues(issues: Iterable[Mapping[str, object]], *, label: str) -> li
             )
         )
     return sorted(entries, key=lambda e: e.number)
+
+
+TITLE_PREFIX = "Attack: "
+
+
+def issue_title(entry: BacklogEntry) -> str:
+    """The title of the Tremor issue for one backlog entry."""
+    return f"{TITLE_PREFIX}{entry.title}"
+
+
+def plan_new_issues(
+    entries: Iterable[BacklogEntry], *, existing_titles: set[str]
+) -> list[BacklogEntry]:
+    """The entries that have no Tremor issue yet, so a sync never duplicates one."""
+    return [e for e in entries if issue_title(e) not in existing_titles]

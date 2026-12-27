@@ -61,4 +61,6 @@ def test_only_entries_without_an_existing_issue_are_planned() -> None:
 def test_the_issue_title_has_the_attack_prefix() -> None:
     from tremor.attack_backlog import BacklogEntry, issue_title
 
-    assert issue_title(BacklogEntry(number=1, title="Detect x", techniques=())) == "Attack: Detect x"
+    assert (
+        issue_title(BacklogEntry(number=1, title="Detect x", techniques=())) == "Attack: Detect x"
+    )
