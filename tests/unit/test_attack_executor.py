@@ -102,3 +102,45 @@ def test_shell_in_pod_is_skipped_and_said_so() -> None:
     result = run_steps(api, "range", DECOY_LABELS, api_group=GROUP, probes=PROBES)
     assert "shell-in-pod" in result.skipped
     assert all("exec" not in path for _m, path, _b in api.calls)
+
+
+class FakeResponse:
+    def __init__(self, status: int, data: bytes = b"{}") -> None:
+        self.status = status
+        self.data = data
+
+
+class FakeRest:
+    """Stands in for the Kubernetes client's REST client. Raises like it does for non-2xx."""
+
+    def __init__(self, status: int = 200) -> None:
+        self.status = status
+        self.requests: list[dict[str, object]] = []
+
+    def request(self, method, url, headers=None, body=None, _preload_content=True, **_kw):  # type: ignore[no-untyped-def]
+        from kubernetes.client.exceptions import ApiException
+
+        self.requests.append({"method": method, "url": url, "headers": headers, "body": body})
+        if not 200 <= self.status <= 299:
+            raise ApiException(status=self.status, reason="Forbidden")
+        return FakeResponse(self.status)
+
+
+def test_live_send_uses_the_decoy_token_and_the_host() -> None:
+    from tremor.attack_executor import live_send
+
+    rest = FakeRest(status=200)
+    send = live_send(rest, "https://cluster.example:6443", "decoy-token")
+    status, _ = send("GET", "/api/v1/namespaces/range/secrets", None)
+    assert status == 200
+    request = rest.requests[0]
+    assert request["url"] == "https://cluster.example:6443/api/v1/namespaces/range/secrets"
+    assert request["headers"]["Authorization"] == "Bearer decoy-token"  # type: ignore[index]
+
+
+def test_live_send_reports_a_refusal_as_a_status_not_an_error() -> None:
+    from tremor.attack_executor import live_send
+
+    send = live_send(FakeRest(status=403), "https://cluster.example:6443", "decoy-token")
+    status, _ = send("GET", "/api/v1/namespaces/range/secrets", None)
+    assert status == 403
