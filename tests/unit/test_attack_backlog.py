@@ -1,0 +1,44 @@
+"""The ARTEXXETRA feed sync keeps only what Tremor can test, and nothing sensitive."""
+
+from __future__ import annotations
+
+from tremor.attack_backlog import BacklogEntry, sanitise_issues
+
+LABEL = "tremor-scope"
+
+
+def _issue(number: int, title: str, body: str, labels: list[str]) -> dict[str, object]:
+    return {"number": number, "title": title, "body": body, "labels": [{"name": n} for n in labels]}
+
+
+def test_only_issues_with_the_scope_label_are_kept() -> None:
+    issues = [
+        _issue(1, "Detect port scanning", "T1046", [LABEL]),
+        _issue(2, "Watch Azure activity", "T1078", []),
+    ]
+    assert [e.number for e in sanitise_issues(issues, label=LABEL)] == [1]
+
+
+def test_the_body_is_never_passed_on() -> None:
+    secret = "http://callback.example.test/payload and password=hunter2"
+    entries = sanitise_issues([_issue(1, "Detect shells", secret, [LABEL])], label=LABEL)
+    assert entries == [BacklogEntry(number=1, title="Detect shells", techniques=())]
+
+
+def test_attack_technique_ids_are_taken_from_the_body_only() -> None:
+    body = "ATT&CK: T1059.004 Unix Shell; T1505.003; T1046. Also see T1046."
+    (entry,) = sanitise_issues([_issue(3, "Server takeover", body, [LABEL])], label=LABEL)
+    assert entry.techniques == ("T1046", "T1059.004", "T1505.003")
+
+
+def test_titles_are_cut_and_stripped_of_control_characters() -> None:
+    title = "Detect\x00 " + "x" * 300
+    (entry,) = sanitise_issues([_issue(4, title, "", [LABEL])], label=LABEL)
+    assert "\x00" not in entry.title
+    assert len(entry.title) <= 120
+
+
+def test_nothing_in_the_output_is_a_url() -> None:
+    body = "see https://example.test/attack and http://10.0.0.1/x"
+    (entry,) = sanitise_issues([_issue(5, "Check https://example.test", body, [LABEL])], label=LABEL)
+    assert "http" not in repr(entry)
