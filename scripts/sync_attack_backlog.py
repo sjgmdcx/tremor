@@ -6,8 +6,8 @@ only publishable fields (see tremor.attack_backlog). Items on neither list are
 flagged in one Tremor review issue, and nothing is synced from them until a person
 adds them to the in-scope list. The script never writes to ARTEXXETRA.
 
-Needs: GH_TOKEN with issue write access to sjgmdcx/tremor. Both repositories are public,
-so the same token can read ARTEXXETRA issues.
+Needs: GH_TOKEN with issue write access to this repository. Both repositories are public,
+so the same token can read ARTEXXETRA issues. The owner comes from the workflow context.
 """
 
 from __future__ import annotations
@@ -26,8 +26,9 @@ from tremor.attack_backlog import (
     split_backlog,
 )
 
-ARTEX_REPO = "sjgmdcx/artexxetra"
-TREMOR_REPO = "sjgmdcx/tremor"
+OWNER = os.environ["GITHUB_REPOSITORY_OWNER"]
+ARTEX_REPO = f"{OWNER}/artexxetra"
+TREMOR_REPO = os.environ["GITHUB_REPOSITORY"]
 LABEL = "tremor-scope"
 REVIEW_TITLE = "Review new ARTEXXETRA backlog items"
 
