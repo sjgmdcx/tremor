@@ -20,7 +20,7 @@ def test_only_issues_with_the_scope_label_are_kept() -> None:
 
 
 def test_the_body_is_never_passed_on() -> None:
-    secret = "http://callback.example.test/payload and password=hunter2"
+    secret = "http://callback.example.test/payload and token=redacted-for-test"
     entries = sanitise_issues([_issue(1, "Detect shells", secret, [LABEL])], label=LABEL)
     assert entries == [BacklogEntry(number=1, title="Detect shells", techniques=())]
 
@@ -40,5 +40,7 @@ def test_titles_are_cut_and_stripped_of_control_characters() -> None:
 
 def test_nothing_in_the_output_is_a_url() -> None:
     body = "see https://example.test/attack and http://10.0.0.1/x"
-    (entry,) = sanitise_issues([_issue(5, "Check https://example.test", body, [LABEL])], label=LABEL)
+    (entry,) = sanitise_issues(
+        [_issue(5, "Check https://example.test", body, [LABEL])], label=LABEL
+    )
     assert "http" not in repr(entry)
