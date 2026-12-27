@@ -20,8 +20,8 @@ def test_only_issues_with_the_scope_label_are_kept() -> None:
 
 
 def test_the_body_is_never_passed_on() -> None:
-    secret = "http://callback.example.test/payload and token=redacted-for-test"
-    entries = sanitise_issues([_issue(1, "Detect shells", secret, [LABEL])], label=LABEL)
+    body = "http://callback.example.test/payload and a pasted credential"
+    entries = sanitise_issues([_issue(1, "Detect shells", body, [LABEL])], label=LABEL)
     assert entries == [BacklogEntry(number=1, title="Detect shells", techniques=())]
 
 
