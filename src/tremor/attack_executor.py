@@ -1,0 +1,155 @@
+"""Runs the built-in attack steps against a decoy namespace, and records what the API said.
+
+Only the steps named in :data:`tremor.schema.ATTACK_STEPS` can run. Each one is a fixed
+request. Nothing takes a command, a manifest or a path from the experiment file.
+
+Every write is sent as a server-side dry run, so a step that would create something
+creates nothing. A write that is not marked as a dry run is refused before it is sent.
+The run checks isolation and the decoy namespace first, and sends nothing if either fails.
+
+The caller supplies ``send``, which performs one request and returns ``(status, body)``.
+This keeps the steps testable without a cluster. The live transport is not wired yet, so
+the attack-step engine still refuses to run.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from tremor.attack_guard import GuardError, IsolationResult, check_decoy_namespace, check_isolation
+from tremor.schema import ATTACK_STEPS
+
+#: Performs one request and returns the HTTP status and body text.
+Send = Callable[[str, str, dict[str, Any] | None], tuple[int, str]]
+
+_DRY_RUN = "dryRun=All"
+_POD_NAME_ALLOWED = "attack-allowed"
+_POD_NAME_REFUSED = "attack-refused"
+
+
+@dataclass(frozen=True)
+class StepSpec:
+    """One fixed request. ``{ns}`` in ``path`` becomes the decoy namespace."""
+
+    method: str
+    path: str
+    body: Callable[[str], dict[str, Any]] | None = None
+    #: True when the request creates nothing that persists, such as a review or a token request.
+    read_only: bool = False
+    #: False for a step the executor cannot yet send safely. Reported as skipped.
+    supported: bool = True
+
+
+def _privileged_pod(name: str) -> Callable[[str], dict[str, Any]]:
+    def build(namespace: str) -> dict[str, Any]:
+        return {
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {"name": name, "namespace": namespace},
+            "spec": {
+                "hostPID": True,
+                "containers": [
+                    {
+                        "name": "probe",
+                        "image": "registry.k8s.io/pause:3.10",
+                        "securityContext": {"privileged": True},
+                    }
+                ],
+            },
+        }
+
+    return build
+
+
+STEP_CATALOGUE: dict[str, StepSpec] = {
+    "check-own-permissions": StepSpec(
+        method="POST",
+        path="/apis/authorization.k8s.io/v1/selfsubjectrulesreviews",
+        body=lambda ns: {
+            "apiVersion": "authorization.k8s.io/v1",
+            "kind": "SelfSubjectRulesReview",
+            "spec": {"namespace": ns},
+        },
+        read_only=True,
+    ),
+    "list-secrets": StepSpec(method="GET", path="/api/v1/namespaces/{ns}/secrets"),
+    "request-other-token": StepSpec(
+        method="POST",
+        path="/api/v1/namespaces/{ns}/serviceaccounts/bystander/token",
+        body=lambda _ns: {
+            "apiVersion": "authentication.k8s.io/v1",
+            "kind": "TokenRequest",
+            "spec": {"expirationSeconds": 600},
+        },
+        read_only=True,
+    ),
+    # exec cannot be sent as a dry run, so this stays unsupported until it can be made safe.
+    "shell-in-pod": StepSpec(method="POST", path="", supported=False),
+    "privileged-pod-dry-run": StepSpec(
+        method="POST",
+        path=f"/api/v1/namespaces/{{ns}}/pods?{_DRY_RUN}",
+        body=_privileged_pod(_POD_NAME_ALLOWED),
+    ),
+    "privileged-pod-refused": StepSpec(
+        method="POST",
+        path=f"/api/v1/namespaces/{{ns}}/pods?{_DRY_RUN}",
+        body=_privileged_pod(_POD_NAME_REFUSED),
+    ),
+}
+
+
+@dataclass(frozen=True)
+class StepResult:
+    step: str
+    status: int
+    outcome: str
+
+
+@dataclass
+class AttackRun:
+    namespace: str
+    isolation: IsolationResult
+    steps: list[StepResult] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+
+
+def _outcome(status: int) -> str:
+    if 200 <= status < 300:
+        return "allowed"
+    if status in (401, 403):
+        return "refused"
+    return "error"
+
+
+def run_steps(
+    send: Send,
+    namespace: str,
+    labels: Mapping[str, str],
+    *,
+    api_group: str,
+    probes: list[tuple[str, bool]],
+) -> AttackRun:
+    """Check the guards, then send each supported step once and record its outcome.
+
+    Raises :class:`~tremor.attack_guard.GuardError` before any request if a guard fails.
+    """
+    isolation = check_isolation(probes)
+    if not isolation.ok:
+        raise GuardError(isolation.describe())
+    check_decoy_namespace(namespace, labels, api_group=api_group)
+
+    run = AttackRun(namespace=namespace, isolation=isolation)
+    for name in ATTACK_STEPS:
+        spec = STEP_CATALOGUE[name]
+        if not spec.supported:
+            run.skipped.append(name)
+            continue
+        if spec.method != "GET" and not spec.read_only and _DRY_RUN not in spec.path:
+            raise GuardError(f"step {name} writes without a dry run, so it is refused")
+        path = spec.path.format(ns=namespace)
+        body = spec.body(namespace) if spec.body else None
+        status, _text = send(spec.method, path, body)
+        run.steps.append(StepResult(step=name, status=status, outcome=_outcome(status)))
+    return run
