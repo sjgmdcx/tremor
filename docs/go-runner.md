@@ -65,7 +65,7 @@ The trial found that a killed run keeps its blast radius locked until the run's 
 
 ### What the trial did not settle
 
-- **The killed-run lock.** A run that dies keeps its blast radius's Lease for its duration plus its restore timeout plus 10 minutes, which is about 14 minutes here. Both runners behave the same, so this is a shared gap, not a Go one. The trial script releases the Lease once the fault is undone. A fix in the runners would need the Lease released when the fault is undone, which is their job, not the Job's. Not yet done.
+- **The killed-run lock.** A run that dies keeps its blast radius's Lease for its duration plus its restore timeout plus 10 minutes, which is about 14 minutes here. Both runners behave the same, so this is a shared gap, not a Go one. The trial script releases the Lease once the fault is undone. A fix needs its design in the runners, and is not yet done.
 - **Undo timing for Python.** It depends on when its periodic recovery check falls. Go undoes as soon as the heartbeat is 90 s old. A shorter Python check would narrow the gap, at the cost of more API calls.
 - **Load.** Nothing here measured CPU under load, many experiments at once, or a day of idle running. Those would decide whether the memory gap matters in practice.
 - **Faults themselves.** The trial did not time pod deletes or scale-downs under either runner, so any delay the runner adds to them is unknown.
