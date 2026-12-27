@@ -115,6 +115,35 @@ class AttackRun:
     skipped: list[str] = field(default_factory=list)
 
 
+def live_send(rest_client: Any, host: str, token: str) -> Send:
+    """A :data:`Send` that makes each request as the decoy service account.
+
+    ``rest_client`` is the Kubernetes client's REST client. It raises for a non-2xx
+    answer, and that answer is returned as a status, because a refusal is a result.
+    """
+    from kubernetes.client.exceptions import ApiException
+
+    base = host.rstrip("/")
+
+    def send(method: str, path: str, body: dict[str, Any] | None) -> tuple[int, str]:
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        }
+        try:
+            response = rest_client.request(
+                method, base + path, headers=headers, body=body, _preload_content=False
+            )
+        except ApiException as exc:
+            return int(exc.status or 0), str(exc.reason or "")
+        data = response.data
+        text = data.decode("utf-8", "replace") if isinstance(data, bytes) else str(data)
+        return int(response.status), text
+
+    return send
+
+
 def _outcome(status: int) -> str:
     if 200 <= status < 300:
         return "allowed"
