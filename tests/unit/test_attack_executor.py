@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from tremor.attack_executor import (
@@ -22,9 +24,9 @@ class FakeApi:
 
     def __init__(self, status: int = 403) -> None:
         self.status = status
-        self.calls: list[tuple[str, str, dict | None]] = []
+        self.calls: list[tuple[str, str, dict[str, Any] | None]] = []
 
-    def __call__(self, method: str, path: str, body: dict | None) -> tuple[int, str]:
+    def __call__(self, method: str, path: str, body: dict[str, Any] | None) -> tuple[int, str]:
         self.calls.append((method, path, body))
         return self.status, ""
 
@@ -193,3 +195,41 @@ def test_run_attack_step_refuses_a_step_outside_the_catalogue() -> None:
     with pytest.raises(ValueError, match="not a built-in attack step"):
         run_attack_step("rm-rf", api, "range", DECOY_LABELS, api_group=GROUP, probes=PROBES)
     assert api.calls == []
+
+
+class LazyResponse:
+    """Like the Kubernetes client's response: the body is only there after read()."""
+
+    def __init__(self, status: int, body: bytes) -> None:
+        self.status = status
+        self.data = None
+        self._body = body
+
+    def read(self) -> bytes:
+        self.data = self._body
+        return self._body
+
+
+class LazyRest:
+    def request(self, method, url, headers=None, body=None, **_kw):  # type: ignore[no-untyped-def]
+        return LazyResponse(200, b'{"metadata": {"labels": {"a": "b"}}}')
+
+
+def test_live_send_reads_a_body_that_is_only_there_after_read() -> None:
+    from tremor.attack_executor import live_send
+
+    status, text = live_send(LazyRest(), "https://cluster.example:6443", "t")("GET", "/x", None)
+    assert status == 200
+    assert text == '{"metadata": {"labels": {"a": "b"}}}'
+
+
+def test_the_decoy_client_carries_no_client_certificate_or_key() -> None:
+    # A client certificate from the runner's kubeconfig would authenticate every request as
+    # the runner, whatever Authorization header the decoy sends. The decoy client must not have one.
+    from tremor.attack_executor import decoy_configuration
+
+    configuration = decoy_configuration("https://cluster.example:6443", ca_file=None)
+    assert configuration.host == "https://cluster.example:6443"
+    assert configuration.cert_file is None
+    assert configuration.key_file is None
+    assert not configuration.api_key
