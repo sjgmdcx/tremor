@@ -1,0 +1,114 @@
+"""Kind proof for feature A: the deny-all policy is enforced and stops a decoy probe.
+
+Runs only where TREMOR_KIND_ATTACK=1 is set, on a cluster whose network plugin enforces
+NetworkPolicy (see hack/kind-attack.yaml). A control probe from a namespace without the
+policy must succeed. Without that control, a blocked probe could mean nothing.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import subprocess
+import time
+from typing import Any
+
+import pytest
+
+from tremor.attack_setup import probe_pod, setup_plan
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("TREMOR_KIND_ATTACK") != "1",
+    reason="set TREMOR_KIND_ATTACK=1 on a cluster with an enforcing network plugin",
+)
+
+AGNHOST = "registry.k8s.io/e2e-test-images/agnhost:2.45"
+RANGE = "range"
+CONTROL = "control"
+LISTENER = "listener"
+
+
+def _kubectl(*args: str, data: str | None = None) -> str:
+    result = subprocess.run(  # noqa: S603
+        ["kubectl", *args],  # noqa: S607
+        input=data,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=180,
+    )
+    return result.stdout
+
+
+def _pod_probe(namespace: str, name: str, target: str) -> dict[str, Any]:
+    """The decoy probe pod, with an image that connects to ``target`` and exits."""
+    pod = copy.deepcopy(probe_pod(namespace))
+    pod["metadata"]["name"] = name
+    container = pod["spec"]["containers"][0]
+    container["image"] = AGNHOST
+    container["command"] = ["/agnhost", "connect", "--timeout=5s", target]
+    container["securityContext"]["runAsUser"] = 65534
+    return pod
+
+
+def _wait_for_phase(namespace: str, name: str, phases: set[str]) -> str:
+    deadline = time.monotonic() + 150
+    while time.monotonic() < deadline:
+        phase = _kubectl(
+            "-n", namespace, "get", "pod", name, "-o", "jsonpath={.status.phase}"
+        ).strip()
+        if phase in phases:
+            return phase
+        time.sleep(3)
+    raise AssertionError(f"{namespace}/{name} did not reach {phases}")
+
+
+@pytest.fixture
+def cluster() -> Any:
+    for namespace in (RANGE, CONTROL, LISTENER):
+        _kubectl("create", "namespace", namespace)
+    _kubectl(
+        "-n",
+        LISTENER,
+        "run",
+        "target",
+        f"--image={AGNHOST}",
+        "--restart=Never",
+        "--",
+        "/agnhost",
+        "netexec",
+        "--http-port=8080",
+    )
+    _wait_for_phase(LISTENER, "target", {"Running"})
+    ip = _kubectl("-n", LISTENER, "get", "pod", "target", "-o", "jsonpath={.status.podIP}").strip()
+    yield f"{ip}:8080"
+    for namespace in (RANGE, CONTROL, LISTENER):
+        subprocess.run(  # noqa: S603
+            ["kubectl", "delete", "namespace", namespace, "--wait=false"],  # noqa: S607
+            check=False,
+            capture_output=True,
+        )
+
+
+def test_deny_all_policy_stops_the_decoy_probe_and_the_control_gets_through(cluster: str) -> None:
+    # The decoy namespace gets the ordered setup first: the policy, then the identities.
+    plan = {"apiVersion": "v1", "kind": "List", "items": setup_plan(RANGE)}
+    _kubectl("apply", "-f", "-", data=json.dumps(plan))
+    _kubectl(
+        "-n", RANGE, "apply", "-f", "-", data=json.dumps(_pod_probe(RANGE, "probe-range", cluster))
+    )
+    _kubectl(
+        "-n",
+        CONTROL,
+        "apply",
+        "-f",
+        "-",
+        data=json.dumps(_pod_probe(CONTROL, "probe-control", cluster)),
+    )
+
+    control = _wait_for_phase(CONTROL, "probe-control", {"Succeeded", "Failed"})
+    blocked = _wait_for_phase(RANGE, "probe-range", {"Succeeded", "Failed"})
+
+    assert control == "Succeeded", "the control probe could not connect, so the test proves nothing"
+    assert blocked == "Failed", "the decoy probe reached the listener through the deny-all policy"
