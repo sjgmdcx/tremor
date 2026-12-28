@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from tremor.attack_executor import (
@@ -22,9 +24,9 @@ class FakeApi:
 
     def __init__(self, status: int = 403) -> None:
         self.status = status
-        self.calls: list[tuple[str, str, dict | None]] = []
+        self.calls: list[tuple[str, str, dict[str, Any] | None]] = []
 
-    def __call__(self, method: str, path: str, body: dict | None) -> tuple[int, str]:
+    def __call__(self, method: str, path: str, body: dict[str, Any] | None) -> tuple[int, str]:
         self.calls.append((method, path, body))
         return self.status, ""
 

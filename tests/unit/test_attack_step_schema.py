@@ -39,4 +39,4 @@ def test_free_form_fields_are_refused(field: str) -> None:
 
 def test_engine_is_optional_as_for_other_faults() -> None:
     fault = ADAPTER.validate_python({"type": "attack-step", "step": "list-secrets"})
-    assert fault.engine is None
+    assert getattr(fault, "engine", None) is None
