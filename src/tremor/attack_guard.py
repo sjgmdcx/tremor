@@ -15,7 +15,8 @@ so they can be tested without a cluster or a network.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import socket
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 #: Namespaces a decoy must never be, whatever their labels say.
@@ -54,6 +55,40 @@ def check_isolation(probes: Sequence[tuple[str, bool]]) -> IsolationResult:
         return IsolationResult(ok=False)
     reached = [target for target, reachable in probes if reachable]
     return IsolationResult(ok=not reached, reached=reached)
+
+
+#: Opens a TCP connection and reports whether it succeeded, within ``timeout`` seconds.
+Connect = Callable[[str, int, float], bool]
+
+
+def tcp_connect(host: str, port: int, timeout: float) -> bool:
+    """True if a TCP connection to ``host:port`` succeeds. Any failure means unreachable."""
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def probe_targets(
+    targets: Sequence[tuple[str, str, int]],
+    connect: Connect = tcp_connect,
+    *,
+    timeout: float = 3.0,
+) -> list[tuple[str, bool]]:
+    """Try each ``(name, host, port)`` from where the steps will run.
+
+    Returns ``(name, reachable)`` pairs for :func:`check_isolation`. A connect that
+    raises is treated as unreachable, so a probe that cannot run never passes isolation.
+    """
+    results: list[tuple[str, bool]] = []
+    for name, host, port in targets:
+        try:
+            reachable = bool(connect(host, port, timeout))
+        except OSError:
+            reachable = False
+        results.append((name, reachable))
+    return results
 
 
 def check_decoy_namespace(name: str, labels: Mapping[str, str], *, api_group: str) -> None:
