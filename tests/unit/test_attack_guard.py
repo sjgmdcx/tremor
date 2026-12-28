@@ -1,8 +1,9 @@
 """Checks that must pass before an attack-step experiment may run."""
-import json
-from pathlib import Path
 
 from __future__ import annotations
+
+import json
+from pathlib import Path
 
 import pytest
 
