@@ -13,7 +13,7 @@ from typing import Any
 
 SCHEMA_VERSION = 1
 _NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
-_FORBIDDEN_KEYS = ("token", "secret", "password", "credential", "authorization")
+_FORBIDDEN_KEYS = ("token", "secret", "password", "credential", "authorization", "bearer")
 
 
 def _refuse_credentials(value: Any, path: str = "") -> None:
