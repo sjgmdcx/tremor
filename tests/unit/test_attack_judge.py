@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from tremor.attack_judge import RULE_FOR_STEP, judge
 
 
@@ -41,3 +43,19 @@ def test_judge_does_not_change_the_record_it_was_given() -> None:
     record = _record()
     judge(record, ["kube-privileged"])
     assert "noticedBy" not in record["steps"][0]  # type: ignore[index]
+
+
+def test_setup_is_applied_in_plan_order_and_stops_at_the_first_failure() -> None:
+    from tremor.decoy_setup import apply_setup
+
+    plan = [{"kind": "NetworkPolicy"}, {"kind": "Role"}, {"kind": "RoleBinding"}]
+    applied: list[str] = []
+
+    def apply(obj: dict[str, object]) -> None:
+        applied.append(str(obj["kind"]))
+        if obj["kind"] == "Role":
+            raise RuntimeError("forbidden")
+
+    with pytest.raises(RuntimeError, match="forbidden"):
+        apply_setup(plan, apply)  # type: ignore[arg-type]
+    assert applied == ["NetworkPolicy", "Role"]
