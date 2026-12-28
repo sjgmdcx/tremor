@@ -29,8 +29,8 @@ pytestmark = pytest.mark.skipif(
 )
 
 AGNHOST = "registry.k8s.io/e2e-test-images/agnhost:2.45"
-RANGE = "range"
-LISTENER = "listener"
+RANGE = "range-run"
+LISTENER = "listener-run"
 
 
 def _kubectl(*args: str, data: str | None = None) -> str:
