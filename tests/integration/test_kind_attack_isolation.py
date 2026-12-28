@@ -99,14 +99,13 @@ def cluster() -> Any:
         f"--image={AGNHOST}",
         "--restart=Never",
         "--",
-        "/agnhost",
         "netexec",
         "--http-port=8080",
     )
     # Wait until the listener answers, not just until its container runs, or the control
     # would be refused for the wrong reason.
     _kubectl("-n", LISTENER, "wait", "--for=condition=Ready", "pod/target", "--timeout=150s")
-    # No readiness probe is set, so Ready only means the container started. Give netexec time to bind.
+    # No readiness probe is set, so Ready only means the container started. Let netexec bind.
     time.sleep(20)
     ip = _kubectl("-n", LISTENER, "get", "pod", "target", "-o", "jsonpath={.status.podIP}").strip()
     yield f"{ip}:8080"
