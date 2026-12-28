@@ -173,3 +173,23 @@ def test_a_run_record_has_one_entry_per_step_and_no_token() -> None:
     assert record["isolation"] == "nothing reachable"
     assert record["steps"] == [{"step": "list-secrets", "status": 403, "outcome": "refused"}]
     assert "token" not in str(record).lower()
+
+
+def test_run_attack_step_returns_the_record_for_the_named_step() -> None:
+    from tremor.attack_executor import run_attack_step
+
+    api = FakeApi(status=403)
+    record = run_attack_step(
+        "list-secrets", api, "range", DECOY_LABELS, api_group=GROUP, probes=PROBES
+    )
+    assert record["steps"] == [{"step": "list-secrets", "status": 403, "outcome": "refused"}]
+    assert [m for m, _p, _b in api.calls] == ["GET"]
+
+
+def test_run_attack_step_refuses_a_step_outside_the_catalogue() -> None:
+    from tremor.attack_executor import run_attack_step
+
+    api = FakeApi()
+    with pytest.raises(ValueError, match="not a built-in attack step"):
+        run_attack_step("rm-rf", api, "range", DECOY_LABELS, api_group=GROUP, probes=PROBES)
+    assert api.calls == []
