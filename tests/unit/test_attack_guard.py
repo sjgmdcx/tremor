@@ -52,3 +52,27 @@ def test_decoy_namespace_refuses_a_wrong_label_value() -> None:
     labels = {f"{GROUP}/attack-range": "production"}
     with pytest.raises(GuardError, match="attack-range"):
         check_decoy_namespace("range", labels, api_group=GROUP)
+
+
+def test_probe_targets_reports_each_target_by_its_connect_result() -> None:
+    from tremor.attack_guard import probe_targets
+
+    def connect(host: str, port: int, timeout: float) -> bool:
+        return host == "1.1.1.1"
+
+    probes = probe_targets(
+        [("the internet", "1.1.1.1", 443), ("this machine", "10.0.2.2", 22)],
+        connect,
+    )
+    assert probes == [("the internet", True), ("this machine", False)]
+    assert check_isolation(probes).ok is False
+
+
+def test_probe_targets_treats_a_failed_connect_as_unreachable() -> None:
+    from tremor.attack_guard import probe_targets
+
+    def connect(host: str, port: int, timeout: float) -> bool:
+        raise OSError("no route")
+
+    probes = probe_targets([("the internet", "1.1.1.1", 443)], connect)
+    assert probes == [("the internet", False)]
