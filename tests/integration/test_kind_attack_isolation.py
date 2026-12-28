@@ -41,10 +41,11 @@ def _kubectl(*args: str, data: str | None = None) -> str:
     return result.stdout
 
 
-def _pod_probe(namespace: str, name: str, target: str) -> dict[str, Any]:
-    """The decoy probe pod, with an image that connects to ``target`` and exits."""
+def _pod_probe(namespace: str, name: str, target: str, *, account: str) -> dict[str, Any]:
+    """A probe pod that connects to ``target`` and exits, under the given service account."""
     pod = copy.deepcopy(probe_pod(namespace))
     pod["metadata"]["name"] = name
+    pod["spec"]["serviceAccountName"] = account
     container = pod["spec"]["containers"][0]
     container["image"] = AGNHOST
     container["command"] = ["/agnhost", "connect", "--timeout=5s", target]
