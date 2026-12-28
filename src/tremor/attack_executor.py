@@ -146,8 +146,10 @@ def live_send(rest_client: Any, host: str, token: str) -> Send:
             response = rest_client.request(method, base + path, headers=headers, body=body)
         except ApiException as exc:
             return int(exc.status or 0), str(exc.reason or "")
-        data = response.data
-        text = data.decode("utf-8", "replace") if isinstance(data, bytes) else str(data)
+        # The Kubernetes client only holds the body once read() is called.
+        read = getattr(response, "read", None)
+        data = read() if callable(read) else response.data
+        text = data.decode("utf-8", "replace") if isinstance(data, bytes) else str(data or "")
         return int(response.status), text
 
     return send
