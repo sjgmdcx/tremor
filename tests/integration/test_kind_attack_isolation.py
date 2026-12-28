@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from tremor.attack_setup import probe_pod, setup_plan
+from tremor.attack_setup import PROBE_SA, probe_pod, setup_plan
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("TREMOR_KIND_ATTACK") != "1",
