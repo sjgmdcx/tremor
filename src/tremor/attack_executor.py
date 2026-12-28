@@ -199,3 +199,21 @@ def run_steps(
         status, _text = send(spec.method, path, body)
         run.steps.append(StepResult(step=name, status=status, outcome=_outcome(status)))
     return run
+
+
+def run_attack_step(
+    step: str,
+    send: Send,
+    namespace: str,
+    labels: Mapping[str, str],
+    *,
+    api_group: str,
+    probes: list[tuple[str, bool]],
+) -> dict[str, Any]:
+    """Run one named step and return its record. This is the entry point a run uses.
+
+    The step must be one the catalogue holds. The guards run before any request.
+    """
+    return run_steps(
+        send, namespace, labels, api_group=api_group, probes=probes, steps=[step]
+    ).to_record()
