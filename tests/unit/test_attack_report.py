@@ -32,11 +32,11 @@ def test_the_report_is_written_with_schema_version_and_the_record(tmp_path: Path
 
 def test_the_report_never_holds_a_token(tmp_path: Path) -> None:
     record = _record()
-    record["token"] = "secret-value"
-    with pytest.raises(ValueError, match="credential"):
+    record["bearer"] = "x"  # a credential-like key, refused whatever its value
+    with pytest.raises(ValueError, match="credential-like"):
         write_attack_report(record, tmp_path, experiment="x", network_log=tmp_path / "n.jsonl")
 
 
 def test_the_experiment_name_must_be_a_plain_file_name(tmp_path: Path) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="plain lowercase name"):
         write_attack_report(_record(), tmp_path, experiment="../escape", network_log=tmp_path / "n")
