@@ -48,3 +48,25 @@ def write_attack_report(
     path = report_dir / f"attack-{experiment}.json"
     path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return path
+
+
+def run_and_report(
+    step: str,
+    send: Any,
+    namespace: str,
+    labels: Any,
+    *,
+    api_group: str,
+    probes: list[tuple[str, bool]],
+    experiment: str,
+    report_dir: Path,
+    network_log: Path,
+) -> Path:
+    """Run one named step through the executor and write its report. Returns the report path.
+
+    Guards run inside the executor, so a refused run writes no report and sends nothing.
+    """
+    from tremor.attack_executor import run_attack_step
+
+    record = run_attack_step(step, send, namespace, labels, api_group=api_group, probes=probes)
+    return write_attack_report(record, report_dir, experiment=experiment, network_log=network_log)
