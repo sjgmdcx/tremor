@@ -18,6 +18,7 @@ from __future__ import annotations
 import socket
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 #: Namespaces a decoy must never be, whatever their labels say.
 PROTECTED_NAMESPACES = frozenset({"default", "kube-system", "kube-public", "kube-node-lease"})
@@ -75,6 +76,7 @@ def probe_targets(
     connect: Connect = tcp_connect,
     *,
     timeout: float = 3.0,
+    log: Any = None,
 ) -> list[tuple[str, bool]]:
     """Try each ``(name, host, port)`` from where the steps will run.
 
@@ -87,6 +89,13 @@ def probe_targets(
             reachable = bool(connect(host, port, timeout))
         except OSError:
             reachable = False
+        if log is not None:
+            log.record(
+                source="probe",
+                destination=host,
+                port=port,
+                result="reachable" if reachable else "unreachable",
+            )
         results.append((name, reachable))
     return results
 
