@@ -860,6 +860,63 @@ def sink_problem(args: argparse.Namespace, tool_config: ToolConfig) -> str | Non
     return _check_platforms(args)
 
 
+def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
+    """Run one built-in attack step. Only an approved run goes ahead, and nothing else changes.
+
+    The decoy token and the probe targets come from the environment, not the experiment:
+    TREMOR_DECOY_TOKEN_FILE and TREMOR_ATTACK_PROBES (name=host:port, comma separated).
+    """
+    import os
+
+    from tremor.apigroup import api_group
+    from tremor.attack_executor import live_send
+    from tremor.attack_guard import GuardError
+    from tremor.attack_run import parse_probe_targets, run_attack_experiment
+    from tremor.engines.base import EngineError
+    from tremor.kube import api_client
+    from tremor.schema import AttackStepFault
+
+    if not args.approved:
+        print("refused: an attack-step run needs --approved; nothing was run", file=sys.stderr)
+        return EXIT_USAGE
+    token_file = os.environ.get("TREMOR_DECOY_TOKEN_FILE", "")
+    if not token_file or not Path(token_file).is_file():
+        print(
+            "refused: TREMOR_DECOY_TOKEN_FILE must name the decoy token; nothing was run",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    try:
+        targets = parse_probe_targets(os.environ.get("TREMOR_ATTACK_PROBES", ""))
+        client = api_client(getattr(args, "context", None))
+    except (ValueError, EngineError) as exc:
+        print(f"refused: {exc}; nothing was run", file=sys.stderr)
+        return EXIT_USAGE
+    token = Path(token_file).read_text(encoding="utf-8").strip()
+    send = live_send(client.rest_client, client.configuration.host, token)
+    stem = Path(args.file).stem
+    report_dir = Path(args.report_dir)
+    if not isinstance(exp.fault, AttackStepFault):
+        print("refused: not an attack-step experiment", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        path = run_attack_experiment(
+            exp.fault.step,
+            exp.blast_radius.namespace,
+            send=send,
+            api_group=api_group(),
+            targets=targets,
+            experiment=stem,
+            report_dir=report_dir,
+            network_log=report_dir / f"network-{stem}.jsonl",
+        )
+    except GuardError as exc:
+        print(f"refused: {exc}; nothing was run", file=sys.stderr)
+        return EXIT_USAGE
+    print(f"attack report written: {path}")
+    return 0
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     exp = _load(args.file)
     if exp is None:
@@ -871,6 +928,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return EXIT_USAGE
+    if exp.fault.type == "attack-step":
+        return _run_attack_step(exp, args)
     tool_config = _tool_config_or_none()
     if tool_config is None:
         return EXIT_USAGE
