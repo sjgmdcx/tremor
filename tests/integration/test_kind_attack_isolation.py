@@ -53,6 +53,28 @@ def _pod_probe(namespace: str, name: str, target: str, *, account: str) -> dict[
     return pod
 
 
+def _logs(namespace: str, name: str) -> str:
+    result = subprocess.run(  # noqa: S603
+        ["kubectl", "-n", namespace, "logs", name, "--all-containers=true"],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    return (result.stdout + result.stderr).strip()[-1500:]
+
+
+def _events(namespace: str) -> str:
+    result = subprocess.run(  # noqa: S603
+        ["kubectl", "-n", namespace, "get", "events", "--sort-by=.lastTimestamp"],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    return result.stdout.strip()[-1500:]
+
+
 def _wait_for_phase(namespace: str, name: str, phases: set[str]) -> str:
     deadline = time.monotonic() + 150
     while time.monotonic() < deadline:
@@ -116,5 +138,10 @@ def test_deny_all_policy_stops_the_decoy_probe_and_the_control_gets_through(clus
     control = _wait_for_phase(CONTROL, "probe-control", {"Succeeded", "Failed"})
     blocked = _wait_for_phase(RANGE, "probe-range", {"Succeeded", "Failed"})
 
-    assert control == "Succeeded", "the control probe could not connect, so the test proves nothing"
+    if control != "Succeeded":
+        raise AssertionError(
+            f"control probe ended {control}, so the test proves nothing. "
+            f"logs: {_logs(CONTROL, 'probe-control')} "
+            f"events: {_events(CONTROL)}"
+        )
     assert blocked == "Failed", "the decoy probe reached the listener through the deny-all policy"
