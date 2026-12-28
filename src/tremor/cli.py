@@ -893,7 +893,13 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
         print(f"refused: {exc}; nothing was run", file=sys.stderr)
         return EXIT_USAGE
     token = Path(token_file).read_text(encoding="utf-8").strip()
-    send = live_send(client.rest_client, client.configuration.host, token)
+    from kubernetes.client import ApiClient
+
+    from tremor.attack_executor import decoy_configuration
+
+    host = client.configuration.host
+    decoy = ApiClient(decoy_configuration(host, ca_file=client.configuration.ssl_ca_cert))
+    send = live_send(decoy.rest_client, host, token)
     stem = Path(args.file).stem
     report_dir = Path(args.report_dir)
     if not isinstance(exp.fault, AttackStepFault):
