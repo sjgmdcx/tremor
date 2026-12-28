@@ -1,4 +1,6 @@
 """Checks that must pass before an attack-step experiment may run."""
+import json
+from pathlib import Path
 
 from __future__ import annotations
 
@@ -76,3 +78,21 @@ def test_probe_targets_treats_a_failed_connect_as_unreachable() -> None:
 
     probes = probe_targets([("the internet", "1.1.1.1", 443)], connect)
     assert probes == [("the internet", False)]
+
+
+def test_probe_targets_logs_every_attempt(tmp_path: Path) -> None:
+    from tremor.attack_guard import probe_targets
+    from tremor.attack_setup import NetworkLog
+
+    log = NetworkLog(tmp_path / "network.jsonl")
+
+    def connect(host: str, port: int, timeout: float) -> bool:
+        return host == "1.1.1.1"
+
+    probe_targets(
+        [("the internet", "1.1.1.1", 443), ("this machine", "10.0.2.2", 22)],
+        connect,
+        log=log,
+    )
+    lines = (tmp_path / "network.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(x)["result"] for x in lines] == ["reachable", "unreachable"]
