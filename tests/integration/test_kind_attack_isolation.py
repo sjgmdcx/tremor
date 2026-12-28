@@ -106,6 +106,8 @@ def cluster() -> Any:
     # Wait until the listener answers, not just until its container runs, or the control
     # would be refused for the wrong reason.
     _kubectl("-n", LISTENER, "wait", "--for=condition=Ready", "pod/target", "--timeout=150s")
+    # No readiness probe is set, so Ready only means the container started. Give netexec time to bind.
+    time.sleep(20)
     ip = _kubectl("-n", LISTENER, "get", "pod", "target", "-o", "jsonpath={.status.podIP}").strip()
     yield f"{ip}:8080"
     for namespace in (RANGE, CONTROL, LISTENER):
@@ -144,6 +146,7 @@ def test_deny_all_policy_stops_the_decoy_probe_and_the_control_gets_through(clus
         raise AssertionError(
             f"control probe ended {control}, so the test proves nothing. "
             f"logs: {_logs(CONTROL, 'probe-control')} "
+            f"listener logs: {_logs(LISTENER, 'target')} "
             f"events: {_events(CONTROL)}"
         )
     assert blocked == "Failed", "the decoy probe reached the listener through the deny-all policy"
