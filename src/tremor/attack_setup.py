@@ -97,3 +97,47 @@ class NetworkLog:
         }
         with self.path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(line, sort_keys=True) + "\n")
+
+
+def setup_plan(namespace: str) -> list[dict[str, Any]]:
+    """Every object to create for a run, in the order they must be applied.
+
+    The deny-all policy comes first, so nothing else in the namespace has a route out
+    before the policy exists.
+    """
+    ids = decoy_identities(namespace)
+    plan: list[dict[str, Any]] = [deny_all_egress_policy(namespace)]
+    for key in ("runner", "probe", "decoy"):
+        plan.append(ids[key]["serviceAccount"])
+        plan.extend(ids[key]["roles"])
+        plan.extend(ids[key]["roleBindings"])
+    return plan
+
+
+def probe_pod(namespace: str) -> dict[str, Any]:
+    """The pod that probes from inside the decoy namespace. Unprivileged, with no token."""
+    return {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {"name": "tremor-probe", "namespace": namespace},
+        "spec": {
+            "serviceAccountName": PROBE_SA,
+            "automountServiceAccountToken": False,
+            "hostNetwork": False,
+            "hostPID": False,
+            "hostIPC": False,
+            "restartPolicy": "Never",
+            "containers": [
+                {
+                    "name": "probe",
+                    "image": "registry.k8s.io/pause:3.10",
+                    "securityContext": {
+                        "privileged": False,
+                        "allowPrivilegeEscalation": False,
+                        "runAsNonRoot": True,
+                        "capabilities": {"drop": ["ALL"]},
+                    },
+                }
+            ],
+        },
+    }

@@ -52,3 +52,23 @@ def test_network_log_writes_one_line_per_attempt(tmp_path: Path) -> None:
     assert first["destination"] == "10.0.2.2"
     assert first["result"] == "unreachable"
     assert "time" in first
+
+
+def test_setup_plan_applies_the_policy_before_any_identity_or_probe() -> None:
+    from tremor.attack_setup import setup_plan
+
+    plan = setup_plan("range")
+    assert plan[0]["kind"] == "NetworkPolicy"
+    assert all(obj["kind"] != "NetworkPolicy" for obj in plan[1:])
+
+
+def test_probe_pod_has_no_token_no_privilege_and_the_probe_account() -> None:
+    from tremor.attack_setup import PROBE_SA, probe_pod
+
+    pod = probe_pod("range")
+    spec = pod["spec"]
+    assert spec["serviceAccountName"] == PROBE_SA
+    assert spec["automountServiceAccountToken"] is False
+    assert spec["hostNetwork"] is False
+    assert spec["containers"][0]["securityContext"]["privileged"] is False
+    assert spec["containers"][0]["securityContext"]["allowPrivilegeEscalation"] is False
