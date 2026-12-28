@@ -144,3 +144,32 @@ def test_live_send_reports_a_refusal_as_a_status_not_an_error() -> None:
     send = live_send(FakeRest(status=403), "https://cluster.example:6443", "decoy-token")
     status, _ = send("GET", "/api/v1/namespaces/range/secrets", None)
     assert status == 403
+
+
+def test_a_run_sends_only_the_one_named_step() -> None:
+    # An experiment holds one attack step, so one run sends that step and nothing else.
+    api = FakeApi()
+    result = run_steps(
+        api, "range", DECOY_LABELS, api_group=GROUP, probes=PROBES, steps=["list-secrets"]
+    )
+    assert [s.step for s in result.steps] == ["list-secrets"]
+    assert [m for m, _p, _b in api.calls] == ["GET"]
+
+
+def test_a_named_step_outside_the_catalogue_is_refused_before_any_request() -> None:
+    api = FakeApi()
+    with pytest.raises(ValueError):
+        run_steps(api, "range", DECOY_LABELS, api_group=GROUP, probes=PROBES, steps=["rm-rf"])
+    assert api.calls == []
+
+
+def test_a_run_record_has_one_entry_per_step_and_no_token() -> None:
+    api = FakeApi(status=403)
+    result = run_steps(
+        api, "range", DECOY_LABELS, api_group=GROUP, probes=PROBES, steps=["list-secrets"]
+    )
+    record = result.to_record()
+    assert record["namespace"] == "range"
+    assert record["isolation"] == "nothing reachable"
+    assert record["steps"] == [{"step": "list-secrets", "status": 403, "outcome": "refused"}]
+    assert "token" not in str(record).lower()
