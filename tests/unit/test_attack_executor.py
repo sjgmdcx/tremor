@@ -195,3 +195,29 @@ def test_run_attack_step_refuses_a_step_outside_the_catalogue() -> None:
     with pytest.raises(ValueError, match="not a built-in attack step"):
         run_attack_step("rm-rf", api, "range", DECOY_LABELS, api_group=GROUP, probes=PROBES)
     assert api.calls == []
+
+
+class LazyResponse:
+    """Like the Kubernetes client's response: the body is only there after read()."""
+
+    def __init__(self, status: int, body: bytes) -> None:
+        self.status = status
+        self.data = None
+        self._body = body
+
+    def read(self) -> bytes:
+        self.data = self._body
+        return self._body
+
+
+class LazyRest:
+    def request(self, method, url, headers=None, body=None, **_kw):  # type: ignore[no-untyped-def]
+        return LazyResponse(200, b'{"metadata": {"labels": {"a": "b"}}}')
+
+
+def test_live_send_reads_a_body_that_is_only_there_after_read() -> None:
+    from tremor.attack_executor import live_send
+
+    status, text = live_send(LazyRest(), "https://cluster.example:6443", "t")("GET", "/x", None)
+    assert status == 200
+    assert text == '{"metadata": {"labels": {"a": "b"}}}'
