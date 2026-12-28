@@ -103,7 +103,9 @@ def cluster() -> Any:
         "netexec",
         "--http-port=8080",
     )
-    _wait_for_phase(LISTENER, "target", {"Running"})
+    # Wait until the listener answers, not just until its container runs, or the control
+    # would be refused for the wrong reason.
+    _kubectl("-n", LISTENER, "wait", "--for=condition=Ready", "pod/target", "--timeout=150s")
     ip = _kubectl("-n", LISTENER, "get", "pod", "target", "-o", "jsonpath={.status.podIP}").strip()
     yield f"{ip}:8080"
     for namespace in (RANGE, CONTROL, LISTENER):
