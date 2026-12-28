@@ -97,7 +97,12 @@ def test_deny_all_policy_stops_the_decoy_probe_and_the_control_gets_through(clus
     plan = {"apiVersion": "v1", "kind": "List", "items": setup_plan(RANGE)}
     _kubectl("apply", "-f", "-", data=json.dumps(plan))
     _kubectl(
-        "-n", RANGE, "apply", "-f", "-", data=json.dumps(_pod_probe(RANGE, "probe-range", cluster))
+        "-n",
+        RANGE,
+        "apply",
+        "-f",
+        "-",
+        data=json.dumps(_pod_probe(RANGE, "probe-range", cluster, account=PROBE_SA)),
     )
     _kubectl(
         "-n",
@@ -105,7 +110,7 @@ def test_deny_all_policy_stops_the_decoy_probe_and_the_control_gets_through(clus
         "apply",
         "-f",
         "-",
-        data=json.dumps(_pod_probe(CONTROL, "probe-control", cluster)),
+        data=json.dumps(_pod_probe(CONTROL, "probe-control", cluster, account="default")),
     )
 
     control = _wait_for_phase(CONTROL, "probe-control", {"Succeeded", "Failed"})
