@@ -114,6 +114,17 @@ class AttackRun:
     steps: list[StepResult] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
 
+    def to_record(self) -> dict[str, Any]:
+        """The run as plain data for the report. It holds no credentials."""
+        return {
+            "namespace": self.namespace,
+            "isolation": self.isolation.describe(),
+            "steps": [
+                {"step": s.step, "status": s.status, "outcome": s.outcome} for s in self.steps
+            ],
+            "skipped": list(self.skipped),
+        }
+
 
 def live_send(rest_client: Any, host: str, token: str) -> Send:
     """A :data:`Send` that makes each request as the decoy service account.
@@ -159,18 +170,24 @@ def run_steps(
     *,
     api_group: str,
     probes: list[tuple[str, bool]],
+    steps: list[str] | None = None,
 ) -> AttackRun:
     """Check the guards, then send each supported step once and record its outcome.
 
+    ``steps`` names the steps to send, in order. None means every step in the catalogue.
     Raises :class:`~tremor.attack_guard.GuardError` before any request if a guard fails.
     """
+    chosen = list(ATTACK_STEPS) if steps is None else steps
+    unknown = [name for name in chosen if name not in STEP_CATALOGUE]
+    if unknown:
+        raise ValueError(f"not a built-in attack step: {', '.join(unknown)}")
     isolation = check_isolation(probes)
     if not isolation.ok:
         raise GuardError(isolation.describe())
     check_decoy_namespace(namespace, labels, api_group=api_group)
 
     run = AttackRun(namespace=namespace, isolation=isolation)
-    for name in ATTACK_STEPS:
+    for name in chosen:
         spec = STEP_CATALOGUE[name]
         if not spec.supported:
             run.skipped.append(name)

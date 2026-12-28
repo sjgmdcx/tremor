@@ -158,7 +158,7 @@ def test_a_run_sends_only_the_one_named_step() -> None:
 
 def test_a_named_step_outside_the_catalogue_is_refused_before_any_request() -> None:
     api = FakeApi()
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="not a built-in attack step"):
         run_steps(api, "range", DECOY_LABELS, api_group=GROUP, probes=PROBES, steps=["rm-rf"])
     assert api.calls == []
 
