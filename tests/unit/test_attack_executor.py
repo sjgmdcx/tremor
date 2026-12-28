@@ -202,7 +202,7 @@ class LazyResponse:
 
     def __init__(self, status: int, body: bytes) -> None:
         self.status = status
-        self.data = None
+        self.data: bytes | None = None
         self._body = body
 
     def read(self) -> bytes:
