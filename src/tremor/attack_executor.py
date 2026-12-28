@@ -143,9 +143,7 @@ def live_send(rest_client: Any, host: str, token: str) -> Send:
             "Content-Type": "application/json",
         }
         try:
-            response = rest_client.request(
-                method, base + path, headers=headers, body=body, _preload_content=False
-            )
+            response = rest_client.request(method, base + path, headers=headers, body=body)
         except ApiException as exc:
             return int(exc.status or 0), str(exc.reason or "")
         data = response.data
