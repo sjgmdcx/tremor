@@ -42,7 +42,7 @@ def test_rules_that_watch_no_step_are_listed_as_other_alerts() -> None:
 def test_judge_does_not_change_the_record_it_was_given() -> None:
     record = _record()
     judge(record, ["kube-privileged"])
-    assert "noticedBy" not in record["steps"][0]  # type: ignore[index]
+    assert "noticedBy" not in record["steps"][0]
 
 
 def test_setup_is_applied_in_plan_order_and_stops_at_the_first_failure() -> None:
