@@ -61,7 +61,7 @@ def test_running_an_experiment_refuses_without_probe_targets(tmp_path: Path) -> 
             "range",
             send=send,
             api_group=GROUP,
-            probes=[],
+            targets=[],
             experiment="list-secrets-check",
             report_dir=tmp_path,
             network_log=tmp_path / "network.jsonl",
