@@ -40,3 +40,26 @@ def test_the_report_never_holds_a_token(tmp_path: Path) -> None:
 def test_the_experiment_name_must_be_a_plain_file_name(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="plain lowercase name"):
         write_attack_report(_record(), tmp_path, experiment="../escape", network_log=tmp_path / "n")
+
+
+def test_a_run_writes_its_report_and_returns_its_path(tmp_path: Path) -> None:
+    from tremor.attack_report import run_and_report
+
+    def send(method: str, path: str, body: object) -> tuple[int, str]:
+        return 403, ""
+
+    labels = {"tremor.example.github.io/attack-range": "decoys"}
+    path = run_and_report(
+        "list-secrets",
+        send,
+        "range",
+        labels,
+        api_group="tremor.example.github.io",
+        probes=[("the internet", False)],
+        experiment="list-secrets-check",
+        report_dir=tmp_path,
+        network_log=tmp_path / "network.jsonl",
+    )
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["steps"] == [{"step": "list-secrets", "status": 403, "outcome": "refused"}]
+    assert data["networkLog"].endswith("network.jsonl")
