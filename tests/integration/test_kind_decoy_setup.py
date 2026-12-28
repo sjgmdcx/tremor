@@ -41,7 +41,7 @@ def _apply(obj: dict[str, object]) -> None:
     _kubectl("apply", "-f", "-", data=json.dumps(obj))
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def applied() -> Iterator[None]:
     _kubectl("create", "namespace", NAMESPACE)
     count = apply_setup(setup_plan(NAMESPACE), _apply)
