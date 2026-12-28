@@ -126,6 +126,27 @@ class AttackRun:
         }
 
 
+def decoy_configuration(host: str, *, ca_file: str | None) -> Any:
+    """A client configuration with no credentials of its own.
+
+    The runner's kubeconfig can carry a client certificate, and the API server trusts a
+    certificate before a bearer token. A decoy request sent with the runner's certificate
+    would run as the runner, so the decoy client is built without any.
+    """
+    from kubernetes.client import Configuration
+
+    configuration: Any = Configuration()
+    configuration.host = host.rstrip("/")
+    configuration.cert_file = None
+    configuration.key_file = None
+    configuration.api_key = {}
+    configuration.username = None
+    configuration.password = None
+    if ca_file:
+        configuration.ssl_ca_cert = ca_file
+    return configuration
+
+
 def live_send(rest_client: Any, host: str, token: str) -> Send:
     """A :data:`Send` that makes each request as the decoy service account.
 

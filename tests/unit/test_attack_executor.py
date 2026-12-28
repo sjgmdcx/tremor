@@ -221,3 +221,15 @@ def test_live_send_reads_a_body_that_is_only_there_after_read() -> None:
     status, text = live_send(LazyRest(), "https://cluster.example:6443", "t")("GET", "/x", None)
     assert status == 200
     assert text == '{"metadata": {"labels": {"a": "b"}}}'
+
+
+def test_the_decoy_client_carries_no_client_certificate_or_key() -> None:
+    # A client certificate from the runner's kubeconfig would authenticate every request as
+    # the runner, whatever Authorization header the decoy sends. The decoy client must not have one.
+    from tremor.attack_executor import decoy_configuration
+
+    configuration = decoy_configuration("https://cluster.example:6443", ca_file=None)
+    assert configuration.host == "https://cluster.example:6443"
+    assert configuration.cert_file is None
+    assert configuration.key_file is None
+    assert not configuration.api_key
