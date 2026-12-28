@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -47,14 +47,17 @@ def run_attack_experiment(
     send: Send,
     api_group: str,
     targets: list[tuple[str, str, int]],
+    labels: Mapping[str, str],
     experiment: str,
     report_dir: Path,
     network_log: Path,
     connect: Connect = tcp_connect,
 ) -> Path:
-    """Read the namespace labels, probe the targets, then run the step.
+    """Probe the targets, then run the step as the decoy.
 
-    Refuses before any step is sent if there are no targets or isolation fails.
+    ``labels`` are the namespace's labels, read by the runner, not the decoy: the decoy
+    account may not read namespaces, and must not be able to. Refuses before any step is sent
+    if there are no targets or isolation fails.
     """
     if not targets:
         raise GuardError("no probe targets were given, so isolation is not shown")
@@ -63,7 +66,7 @@ def run_attack_experiment(
         step,
         send,
         namespace,
-        namespace_labels(send, namespace),
+        dict(labels),
         api_group=api_group,
         probes=results,
         experiment=experiment,

@@ -905,13 +905,19 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     if not isinstance(exp.fault, AttackStepFault):
         print("refused: not an attack-step experiment", file=sys.stderr)
         return EXIT_USAGE
+    from kubernetes import client as k8s
+
+    namespace = exp.blast_radius.namespace
+    meta = k8s.CoreV1Api(client).read_namespace(namespace).metadata
+    labels = dict((meta.labels if meta else None) or {})
     try:
         path = run_attack_experiment(
             exp.fault.step,
-            exp.blast_radius.namespace,
+            namespace,
             send=send,
             api_group=api_group(),
             targets=targets,
+            labels=labels,
             experiment=stem,
             report_dir=report_dir,
             network_log=report_dir / f"network-{stem}.jsonl",

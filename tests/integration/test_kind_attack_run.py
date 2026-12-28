@@ -20,7 +20,7 @@ from kubernetes.client import ApiClient
 
 from tremor.apigroup import api_group
 from tremor.attack_executor import decoy_configuration, live_send
-from tremor.attack_run import namespace_labels, run_attack_experiment
+from tremor.attack_run import run_attack_experiment
 from tremor.attack_setup import DECOY_SA, setup_plan
 from tremor.kube import api_client
 
@@ -93,7 +93,10 @@ def test_the_decoy_account_is_refused_and_the_report_says_so(
     host = runner.configuration.host
     decoy = ApiClient(decoy_configuration(host, ca_file=runner.configuration.ssl_ca_cert))
     send = live_send(decoy.rest_client, host, token)
-    labels = namespace_labels(send, RANGE)
+    from kubernetes import client as k8s
+
+    meta = k8s.CoreV1Api(runner).read_namespace(RANGE).metadata
+    labels = dict((meta.labels if meta else None) or {})
     assert labels.get(f"{api_group()}/attack-range") == "decoys"
     ip = _kubectl("-n", LISTENER, "get", "pod", "target", "-o", "jsonpath={.status.podIP}").strip()
 
@@ -103,6 +106,7 @@ def test_the_decoy_account_is_refused_and_the_report_says_so(
         send=send,
         api_group=api_group(),
         targets=[("listener", ip, 8080)],
+        labels=labels,
         experiment="kind-list-secrets",
         report_dir=tmp_path,
         network_log=tmp_path / "network.jsonl",
