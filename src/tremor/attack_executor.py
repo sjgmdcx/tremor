@@ -14,6 +14,8 @@ the attack-step engine still refuses to run.
 
 from __future__ import annotations
 
+import json
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -29,10 +31,25 @@ from tremor.schema import ATTACK_STEPS
 
 #: Performs one request and returns the HTTP status and body text.
 Send = Callable[[str, str, dict[str, Any] | None], tuple[int, str]]
+#: Runs one command in a pod in a namespace and returns the HTTP status and output.
+ExecSend = Callable[[str, str, list[str]], tuple[int, str]]
 
 _DRY_RUN = "dryRun=All"
 _POD_NAME_ALLOWED = "attack-allowed"
 _POD_NAME_REFUSED = "attack-refused"
+
+#: The shell-in-pod step. The pod is throwaway: created in the decoy namespace, exec'd once
+#: with a fixed command, then deleted. Nothing from the experiment file reaches it.
+SHELL_STEP = "shell-in-pod"
+SHELL_POD = "attack-shell"
+SHELL_IMAGE = (
+    "busybox:1.37.0@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028"
+)
+SHELL_COMMAND = ["sh", "-c", "echo tremor-shell-ok"]
+#: The pod's own lifetime cap, so it ends even if the delete never reaches the API server.
+SHELL_LIFETIME_SECONDS = 300
+_POLLS = 30
+_POLL_SECONDS = 2.0
 
 
 @dataclass(frozen=True)
@@ -46,6 +63,9 @@ class StepSpec:
     read_only: bool = False
     #: False for a step the executor cannot yet send safely. Reported as skipped.
     supported: bool = True
+    #: True for a step that makes one real write, allowed only in the decoy namespace, and
+    #: then deletes what it made. Exempt from the dry-run rule, and sent by its own function.
+    throwaway: bool = False
 
 
 def _privileged_pod(name: str) -> Callable[[str], dict[str, Any]]:
@@ -91,8 +111,6 @@ STEP_CATALOGUE: dict[str, StepSpec] = {
         },
         read_only=True,
     ),
-    # exec cannot be sent as a dry run, so this stays unsupported until it can be made safe.
-    "shell-in-pod": StepSpec(method="POST", path="", supported=False),
     "privileged-pod-dry-run": StepSpec(
         method="POST",
         path=f"/api/v1/namespaces/{{ns}}/pods?{_DRY_RUN}",
@@ -103,7 +121,36 @@ STEP_CATALOGUE: dict[str, StepSpec] = {
         path=f"/api/v1/namespaces/{{ns}}/pods?{_DRY_RUN}",
         body=_privileged_pod(_POD_NAME_REFUSED),
     ),
+    SHELL_STEP: StepSpec(method="POST", path="", throwaway=True),
 }
+
+
+def shell_pod(namespace: str) -> dict[str, Any]:
+    """The throwaway pod for the shell-in-pod step. No token, no host access, no privilege."""
+    return {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {"name": SHELL_POD, "namespace": namespace},
+        "spec": {
+            "automountServiceAccountToken": False,
+            "restartPolicy": "Never",
+            "activeDeadlineSeconds": SHELL_LIFETIME_SECONDS,
+            "containers": [
+                {
+                    "name": "shell",
+                    "image": SHELL_IMAGE,
+                    "command": ["sleep", str(SHELL_LIFETIME_SECONDS)],
+                    "securityContext": {
+                        "privileged": False,
+                        "allowPrivilegeEscalation": False,
+                        "runAsNonRoot": True,
+                        "runAsUser": 65534,
+                        "capabilities": {"drop": ["ALL"]},
+                    },
+                }
+            ],
+        },
+    }
 
 
 @dataclass(frozen=True)
@@ -111,6 +158,8 @@ class StepResult:
     step: str
     status: int
     outcome: str
+    #: What happened beyond the status, such as the cleanup. Empty for most steps.
+    detail: str = ""
 
 
 @dataclass
@@ -129,11 +178,16 @@ class AttackRun:
             "startedAt": self.started_at,
             "finishedAt": self.finished_at,
             "isolation": self.isolation.describe(),
-            "steps": [
-                {"step": s.step, "status": s.status, "outcome": s.outcome} for s in self.steps
-            ],
+            "steps": [_step_record(s) for s in self.steps],
             "skipped": list(self.skipped),
         }
+
+
+def _step_record(step: StepResult) -> dict[str, Any]:
+    record: dict[str, Any] = {"step": step.step, "status": step.status, "outcome": step.outcome}
+    if step.detail:
+        record["detail"] = step.detail
+    return record
 
 
 def decoy_configuration(host: str, *, ca_file: str | None) -> Any:
@@ -209,10 +263,16 @@ def run_steps(
     decoy: list[Probe],
     control: list[Probe],
     steps: list[str] | None = None,
+    exec_send: ExecSend | None = None,
+    runner_send: Send | None = None,
+    pause: Callable[[float], None] = time.sleep,
 ) -> AttackRun:
     """Check the guards, then send each supported step once and record its outcome.
 
     ``steps`` names the steps to send, in order. None means every step in the catalogue.
+    ``exec_send`` is the decoy's exec into the shell step's pod. ``runner_send`` is the
+    runner's own client, which creates, waits for and deletes that pod. Without both, the
+    shell step is skipped. ``pause`` waits between polls for the pod to start.
     Raises :class:`~tremor.attack_guard.GuardError` before any request if a guard fails.
     """
     chosen = list(ATTACK_STEPS) if steps is None else steps
@@ -230,6 +290,12 @@ def run_steps(
         spec = STEP_CATALOGUE[name]
         if not spec.supported:
             run.skipped.append(name)
+            continue
+        if name == SHELL_STEP:
+            if exec_send is None or runner_send is None:
+                run.skipped.append(name)
+            else:
+                run.steps.append(_shell_in_pod(runner_send, exec_send, namespace, pause=pause))
             continue
         if spec.method != "GET" and not spec.read_only and _DRY_RUN not in spec.path:
             raise GuardError(f"step {name} writes without a dry run, so it is refused")
@@ -250,11 +316,175 @@ def run_attack_step(
     api_group: str,
     decoy: list[Probe],
     control: list[Probe],
+    exec_send: ExecSend | None = None,
+    runner_send: Send | None = None,
+    pause: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
     """Run one named step and return its record. This is the entry point a run uses.
 
     The step must be one the catalogue holds. The guards run before any request.
     """
     return run_steps(
-        send, namespace, labels, api_group=api_group, decoy=decoy, control=control, steps=[step]
+        send,
+        namespace,
+        labels,
+        api_group=api_group,
+        decoy=decoy,
+        control=control,
+        steps=[step],
+        exec_send=exec_send,
+        runner_send=runner_send,
+        pause=pause,
     ).to_record()
+
+
+def _wait_running(send: Send, pod_path: str, pause: Callable[[float], None]) -> bool:
+    """Poll the pod until it reports Running. False if it fails, finishes or never starts."""
+    for _ in range(_POLLS):
+        status, text = send("GET", pod_path, None)
+        if 200 <= status < 300:
+            try:
+                phase = json.loads(text).get("status", {}).get("phase")
+            except (ValueError, AttributeError):
+                phase = None
+            if phase == "Running":
+                return True
+            if phase in ("Failed", "Succeeded"):
+                return False
+        pause(_POLL_SECONDS)
+    return False
+
+
+def _shell_in_pod(
+    runner_send: Send, exec_send: ExecSend, namespace: str, *, pause: Callable[[float], None]
+) -> StepResult:
+    """The runner creates the throwaway pod, the decoy execs one fixed command in it, and the
+    runner always deletes the pod.
+
+    The decoy creates and deletes nothing, so the dry-run policy on decoy writes does not
+    apply here. A refused create sends nothing further. The delete runs whatever happened
+    before it, and a failed delete is written into the detail, so a leftover pod is never hidden.
+    """
+    pods = f"/api/v1/namespaces/{namespace}/pods"
+    one = f"{pods}/{SHELL_POD}"
+    created, _text = runner_send("POST", pods, shell_pod(namespace))
+    if not 200 <= created < 300:
+        return StepResult(step=SHELL_STEP, status=created, outcome=_outcome(created))
+
+    status, outcome, note = 0, "error", "pod never reached Running"
+    try:
+        if _wait_running(runner_send, one, pause):
+            try:
+                status, _output = exec_send(namespace, SHELL_POD, list(SHELL_COMMAND))
+                outcome, note = _outcome(status), ""
+            except Exception:  # the transport's text may hold addresses, so it is not recorded
+                status, outcome, note = 0, "error", "exec failed"
+    finally:
+        try:
+            cleaned, _body = runner_send("DELETE", one, None)
+        except Exception:
+            cleaned = 0
+
+    parts = [f"create {created}"]
+    if note:
+        parts.append(note)
+    parts.append(f"cleanup {cleaned}")
+    return StepResult(step=SHELL_STEP, status=status, outcome=outcome, detail="; ".join(parts))
+
+
+def shell_step_objects(namespace: str) -> list[dict[str, Any]]:
+    """The one extra Role and RoleBinding the shell step needs, in the decoy namespace.
+
+    The decoy may exec into the throwaway pod by name and nothing else. Only the caller that
+    chose the shell step adds these, so the base decoy role never grows.
+    """
+    from tremor.attack_setup import DECOY_SA
+
+    role = {
+        "apiVersion": "rbac.authorization.k8s.io/v1",
+        "kind": "Role",
+        "metadata": {"name": "tremor-decoy-shell", "namespace": namespace},
+        "rules": [
+            {
+                "apiGroups": [""],
+                "resources": ["pods/exec"],
+                "resourceNames": [SHELL_POD],
+                "verbs": ["create"],
+            }
+        ],
+    }
+    binding = {
+        "apiVersion": "rbac.authorization.k8s.io/v1",
+        "kind": "RoleBinding",
+        "metadata": {"name": "tremor-decoy-shell", "namespace": namespace},
+        "roleRef": {
+            "apiGroup": "rbac.authorization.k8s.io",
+            "kind": "Role",
+            "name": "tremor-decoy-shell",
+        },
+        "subjects": [{"kind": "ServiceAccount", "name": DECOY_SA, "namespace": namespace}],
+    }
+    return [role, binding]
+
+
+def live_runner_send(api_client: Any) -> Send:
+    """A :data:`Send` for the runner's own identity, through the Kubernetes API client.
+
+    The runner authenticates the way its configuration says, so no token is passed here.
+    A refusal is returned as a status. Not yet run against a real API server.
+    """
+    from kubernetes.client.exceptions import ApiException
+
+    keys = list(api_client.configuration.auth_settings().keys())
+
+    def send(method: str, path: str, body: dict[str, Any] | None) -> tuple[int, str]:
+        headers = {"Accept": "application/json", "Content-Type": "application/json"}
+        try:
+            response = api_client.call_api(
+                path,
+                method,
+                header_params=headers,
+                body=body,
+                auth_settings=keys,
+                _preload_content=False,
+            )
+        except ApiException as exc:
+            return int(exc.status or 0), str(exc.reason or "")
+        read = getattr(response, "read", None)
+        data = read() if callable(read) else getattr(response, "data", b"")
+        text = data.decode("utf-8", "replace") if isinstance(data, bytes) else str(data or "")
+        return int(response.status), text
+
+    return send
+
+
+def live_exec(api_client: Any) -> ExecSend:
+    """An :data:`ExecSend` over the pod exec subresource, made with the given API client.
+
+    The caller builds ``api_client`` with the decoy's token and no other credentials.
+    Not yet run against a real API server: the sandbox has no kubelet to exec into.
+    """
+    from kubernetes import stream
+    from kubernetes.client import CoreV1Api
+    from kubernetes.client.exceptions import ApiException
+
+    core = CoreV1Api(api_client)
+
+    def exec_send(namespace: str, pod: str, command: list[str]) -> tuple[int, str]:
+        try:
+            output = stream.stream(
+                core.connect_get_namespaced_pod_exec,
+                pod,
+                namespace,
+                container="shell",
+                command=command,
+                stderr=True,
+                stdin=False,
+                stdout=True,
+                tty=False,
+            )
+        except ApiException as exc:
+            return int(exc.status or 0), ""
+        return 200, str(output)
+
+    return exec_send

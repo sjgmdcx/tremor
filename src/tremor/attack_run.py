@@ -13,6 +13,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from tremor.attack_executor import ExecSend
 from tremor.attack_guard import Probe, check_decoy_namespace
 from tremor.attack_report import run_and_report
 from tremor.attack_setup import NetworkLog
@@ -53,6 +54,8 @@ def run_attack_experiment(
     report_dir: Path,
     network_log: Path,
     probe: ProbeFn,
+    exec_send: ExecSend | None = None,
+    runner_send: Send | None = None,
 ) -> Path:
     """Check the decoy namespace, run the probes, log every attempt, then run the step.
 
@@ -80,4 +83,6 @@ def run_attack_experiment(
         experiment=experiment,
         report_dir=report_dir,
         network_log=network_log,
+        exec_send=exec_send,
+        runner_send=runner_send,
     )

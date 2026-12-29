@@ -44,7 +44,7 @@ def test_catalogue_has_every_step_the_schema_names() -> None:
 
 def test_every_write_is_a_dry_run_so_nothing_is_created() -> None:
     for name, spec in STEP_CATALOGUE.items():
-        if spec.supported and spec.method != "GET":
+        if spec.supported and spec.method != "GET" and not spec.throwaway:
             assert "dryRun=All" in spec.path or spec.read_only, name
 
 

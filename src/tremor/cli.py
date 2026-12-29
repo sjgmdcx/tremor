@@ -886,7 +886,13 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     from kubernetes.client.exceptions import ApiException
 
     from tremor.apigroup import api_group
-    from tremor.attack_executor import decoy_configuration, live_send
+    from tremor.attack_executor import (
+        decoy_configuration,
+        live_exec,
+        live_runner_send,
+        live_send,
+        shell_step_objects,
+    )
     from tremor.attack_guard import PROTECTED_NAMESPACES, GuardError
     from tremor.attack_probe_pod import pod_probes
     from tremor.attack_run import parse_probe_targets, run_attack_experiment
@@ -988,14 +994,19 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     report_dir = Path(args.report_dir)
     code = EXIT_OK
     try:
+        extra = shell_step_objects(namespace) if exp.fault.step == "shell-in-pod" else []
         apply_setup(
-            setup_plan(namespace, api_group=group),
+            setup_plan(namespace, api_group=group, extra=extra),
             lambda obj: utils.create_from_dict(client, obj),  # type: ignore[no-untyped-call]
         )
         labels = dict(namespace_object(namespace, api_group=group)["metadata"]["labels"])
         token = mint_decoy_token(core, namespace)
         host = client.configuration.host
-        decoy = ApiClient(decoy_configuration(host, ca_file=client.configuration.ssl_ca_cert))
+        decoy = ApiClient(
+            decoy_configuration(host, ca_file=client.configuration.ssl_ca_cert),
+            header_name="Authorization",
+            header_value=f"Bearer {token}",
+        )
         probe = pod_probes(core, namespace, control_namespace, image=probe_image, targets=targets)
         path = run_attack_experiment(
             exp.fault.step,
@@ -1007,6 +1018,8 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
             report_dir=report_dir,
             network_log=report_dir / f"network-{stem}.jsonl",
             probe=probe,
+            exec_send=live_exec(decoy),
+            runner_send=live_runner_send(client),
         )
         print(f"attack report written: {path}")
     except GuardError as exc:

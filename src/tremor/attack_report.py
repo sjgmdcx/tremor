@@ -64,14 +64,25 @@ def run_and_report(
     experiment: str,
     report_dir: Path,
     network_log: Path,
+    exec_send: Any = None,
+    runner_send: Any = None,
 ) -> Path:
     """Run one named step through the executor and write its report. Returns the report path.
 
     Guards run inside the executor, so a refused run writes no report and sends nothing.
+    ``exec_send`` and ``runner_send`` are only used by the shell-in-pod step.
     """
     from tremor.attack_executor import run_attack_step
 
     record = run_attack_step(
-        step, send, namespace, labels, api_group=api_group, decoy=decoy, control=control
+        step,
+        send,
+        namespace,
+        labels,
+        api_group=api_group,
+        decoy=decoy,
+        control=control,
+        exec_send=exec_send,
+        runner_send=runner_send,
     )
     return write_attack_report(record, report_dir, experiment=experiment, network_log=network_log)
