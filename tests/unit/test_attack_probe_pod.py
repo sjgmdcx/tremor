@@ -2,12 +2,22 @@
 
 from __future__ import annotations
 
+import json
+import socket
+import subprocess
+import sys
+import threading
 from typing import Any
 
 import pytest
 
 from tremor.attack_guard import GuardError
-from tremor.attack_probe_pod import PROBE_SCRIPT, probe_pod_manifest, run_probe_pod
+from tremor.attack_probe_pod import (
+    POLICY_SETTLE_SECONDS,
+    PROBE_SCRIPT,
+    probe_pod_manifest,
+    run_probe_pod,
+)
 from tremor.attack_setup import PROBE_SA
 
 TARGETS = [("internet", "1.1.1.1", 443)]
@@ -68,3 +78,46 @@ def test_run_probe_pod_refuses_when_the_pod_fails() -> None:
     with pytest.raises(GuardError, match="probe pod"):
         run_probe_pod(core, "range", image="example/python:3", targets=TARGETS, role="decoy")
     assert len(core.deleted) == 1
+
+
+def _probe_a_listener_that_closes(after: float, *extra: str) -> str:
+    """Run the probe script against a listener that stops accepting after ``after`` seconds,
+    as a pod sees it when its network policy takes effect late. Returns the reported status."""
+    server = socket.create_server(("127.0.0.1", 0))
+    port = server.getsockname()[1]
+    timer = threading.Timer(after, server.close)
+    timer.start()
+    try:
+        out = subprocess.run(  # noqa: S603
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                PROBE_SCRIPT,
+                json.dumps([["t", "127.0.0.1", port]]),
+                *extra,
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        ).stdout
+    finally:
+        timer.cancel()
+        server.close()
+    return str(json.loads(out)["status"])
+
+
+def test_the_probe_waits_for_a_policy_that_takes_effect_late() -> None:
+    assert _probe_a_listener_that_closes(2.0, "10") == "unreachable"
+
+
+def test_a_target_still_reached_when_the_wait_ends_is_reported_reachable() -> None:
+    assert _probe_a_listener_that_closes(20.0, "2") == "reachable"
+
+
+def test_only_the_decoy_probe_is_given_a_wait() -> None:
+    decoy = probe_pod_manifest("range", "d", "img", TARGETS, settle_seconds=POLICY_SETTLE_SECONDS)
+    control = probe_pod_manifest("control", "c", "img", TARGETS)
+    assert decoy["spec"]["containers"][0]["command"][-1] == str(POLICY_SETTLE_SECONDS)
+    assert control["spec"]["containers"][0]["command"][-1] == "0"
