@@ -1,4 +1,4 @@
-"""Feature 69: the web probing steps send fixed request sets from an attacker pod to the decoy site."""
+"""Feature 69: the web probing steps send fixed request sets from an attacker pod to the decoy."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import sys
 import threading
 from collections import Counter
 from typing import Any
-from urllib.parse import unquote, urlsplit, parse_qsl
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 import pytest
 
@@ -91,9 +91,10 @@ def test_sql_injection_confirmation_sends_the_shapes_the_rule_reads() -> None:
 
 
 def test_homoglyph_input_sends_lookalike_characters() -> None:
-    values = [r.path for r in request_set("web-homoglyph-input")]
-    assert any(any(ord(ch) > 127 for ch in path) for path in values)
-    assert all(path.startswith("/") for path in values)
+    paths = [r.path for r in request_set("web-homoglyph-input")]
+    decoded = [unquote(path) for path in paths]
+    assert any(any(ord(ch) > 127 for ch in path) for path in decoded)
+    assert all(path.startswith("/") for path in paths)
 
 
 def test_the_probe_script_runs_every_request_against_the_decoy_site() -> None:
@@ -245,7 +246,7 @@ def test_a_web_step_with_no_target_address_creates_nothing() -> None:
 def test_the_attacker_pod_is_deleted_even_when_it_fails() -> None:
     cluster = FakeCluster(phase="Failed")
     result = _run(cluster, "web-quote-checks")
-    assert ("DELETE" in [m for m, _p, _b in cluster.calls])
+    assert "DELETE" in [m for m, _p, _b in cluster.calls]
     assert "cleanup 200" in result.steps[0].detail
 
 
@@ -269,12 +270,20 @@ def test_a_web_step_is_judged_by_the_address_of_its_attacker_pod() -> None:
     }
     account = f"account system:serviceaccount:{NAMESPACE}:tremor-decoy"
     seen = [
-        {"source": "10.9.9.9", "rule": "path-guessing", "first": "2026-12-29T10:00:05Z",
-         "last": "2026-12-29T10:00:06Z"},
+        {
+            "source": "10.9.9.9",
+            "rule": "path-guessing",
+            "first": "2026-12-29T10:00:05Z",
+            "last": "2026-12-29T10:00:06Z",
+        },
     ]
     other = [
-        {"source": "10.7.7.7", "rule": "path-guessing", "first": "2026-12-29T10:00:05Z",
-         "last": "2026-12-29T10:00:06Z"},
+        {
+            "source": "10.7.7.7",
+            "rule": "path-guessing",
+            "first": "2026-12-29T10:00:05Z",
+            "last": "2026-12-29T10:00:06Z",
+        },
     ]
     assert verdict(record, seen, account)["steps"][0]["detection"] == "noticed"
     judged = verdict(record, other, account)
@@ -312,22 +321,19 @@ def test_the_decoy_site_answers_a_post_to_its_api_with_a_400_and_logs_it() -> No
             method="POST",
             headers={"Content-Type": "application/json"},
         )
-        with pytest.raises(urllib.error.HTTPError) as err:
+        with pytest.raises(urllib.error.HTTPError) as api_error:
             urllib.request.urlopen(req, timeout=5)  # noqa: S310
-        assert err.value.code == 400
-        with urllib.request.urlopen(  # noqa: S310
-            urllib.request.Request(f"http://{host}:{port}/", data=b"x", method="POST"), timeout=5
-        ) as _resp:  # pragma: no cover - a 405 raises before this line
-            pass
-    except urllib.error.HTTPError as exc:
-        assert exc.code == 405
+        assert api_error.value.code == 400
+        plain = urllib.request.Request(f"http://{host}:{port}/", data=b"x", method="POST")
+        with pytest.raises(urllib.error.HTTPError) as plain_error:
+            urllib.request.urlopen(plain, timeout=5)  # noqa: S310
+        assert plain_error.value.code == 405
     finally:
         server.shutdown()
         server.server_close()
     records = [json.loads(line) for line in lines]
-    assert (records[0]["method"], records[0]["uri"], records[0]["status"]) == (
-        "POST",
-        "/api/v1/accounts",
-        400,
-    )
+    assert [(r["method"], r["uri"], r["status"]) for r in records] == [
+        ("POST", "/api/v1/accounts", 400),
+        ("POST", "/", 405),
+    ]
     assert records[0]["contentLength"] == "15"
