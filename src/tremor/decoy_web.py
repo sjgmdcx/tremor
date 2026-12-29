@@ -2,9 +2,11 @@
 
 The target is a small standard-library web server that runs in the decoy namespace, from
 the runner image, so no extra image is needed. It serves one harmless page and answers every
-other request with a 404 or 405. It writes one JSON line per request to standard output, in
-the form ARTEXXETRA's web log reader takes, so ``kubectl logs`` can feed ARTEXXETRA. The
-health check is not logged, and request bodies are never read.
+other request with a 404 or 405. A POST to an ``/api/`` path gets a 400, as an API refuses a
+body it does not take, so body probing shows up in the log. It writes one JSON line per request
+to standard output, in the form ARTEXXETRA's web log reader takes, so ``kubectl logs`` can feed
+ARTEXXETRA. The health check is not logged. A request body is read only to discard it, and at
+most ``MAX_BODY_BYTES`` of it.
 
 Network access is narrow. Only pods labelled as attackers may reach the target, and the
 attacker pods may reach the target and nothing else. Egress is opened by a separate policy
@@ -40,6 +42,9 @@ _HOME_PAGE = (
 _NOT_FOUND = b"not found\n"
 _NOT_ALLOWED = b"method not allowed\n"
 _HEALTH = b"ok\n"
+_API_REFUSED = b'{"error": "unexpected field"}\n'
+#: The most request body the site reads, to discard it. A larger one closes the connection.
+MAX_BODY_BYTES = 65536
 
 
 def attacker_labels(api_group: str) -> dict[str, str]:
@@ -163,7 +168,27 @@ def make_server(
             self.wfile.write(_NOT_ALLOWED)
             self._log(405, len(_NOT_ALLOWED), when)
 
-        do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _refuse
+        def _api_refused(self) -> None:
+            when = clock()
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > MAX_BODY_BYTES:
+                self.close_connection = True
+            else:
+                self.rfile.read(length)
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(_API_REFUSED)))
+            self.end_headers()
+            self.wfile.write(_API_REFUSED)
+            self._log(400, len(_API_REFUSED), when)
+
+        def do_POST(self) -> None:
+            if self.path.split("?", 1)[0].startswith("/api/"):
+                self._api_refused()
+            else:
+                self._refuse()
+
+        do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _refuse
 
         def log_message(self, format: str, *args: Any) -> None:
             # Standard error would repeat the request in a second format. The JSON line is the log.
