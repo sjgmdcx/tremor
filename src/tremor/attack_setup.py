@@ -63,7 +63,13 @@ def dry_run_policy(namespace: str, *, api_group: str) -> dict[str, Any]:
                         "apiVersions": ["v1"],
                         "operations": ["CREATE", "UPDATE", "DELETE"],
                         "resources": ["pods"],
-                    }
+                    },
+                    {
+                        "apiGroups": ["rbac.authorization.k8s.io"],
+                        "apiVersions": ["v1"],
+                        "operations": ["CREATE", "UPDATE", "DELETE"],
+                        "resources": ["rolebindings"],
+                    },
                 ]
             },
             "matchConditions": [
@@ -136,9 +142,24 @@ def decoy_identities(namespace: str) -> dict[str, dict[str, Any]]:
         "apiVersion": "rbac.authorization.k8s.io/v1",
         "kind": "Role",
         "metadata": {"name": "tremor-decoy", "namespace": namespace},
-        # Pod writes are limited to dry runs by the admission policy. No secrets, and no
-        # token requests, so the bystander's token stays out of reach.
-        "rules": [{"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list", "create"]}],
+        # Pod and binding writes are limited to dry runs by the admission policy. No secrets,
+        # and no token requests, so the bystander's token stays out of reach.
+        "rules": [
+            {"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list", "create"]},
+            # Lets the decoy attempt a binding to cluster-admin, as a dry run only. Without
+            # bind, the API server refuses it before it is recorded, so no alert would fire.
+            {
+                "apiGroups": ["rbac.authorization.k8s.io"],
+                "resources": ["rolebindings"],
+                "verbs": ["create"],
+            },
+            {
+                "apiGroups": ["rbac.authorization.k8s.io"],
+                "resources": ["clusterroles"],
+                "resourceNames": ["cluster-admin"],
+                "verbs": ["bind"],
+            },
+        ],
     }
     decoy_binding = {
         "apiVersion": "rbac.authorization.k8s.io/v1",

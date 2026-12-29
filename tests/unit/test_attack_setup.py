@@ -150,3 +150,34 @@ def test_extra_objects_for_a_step_come_after_the_identities_and_before_the_polic
     assert plan.index(extra) > kinds.index("ServiceAccount")
     base = setup_plan("range", api_group="tremor.example.io")
     assert extra not in base
+
+
+def test_decoy_role_allows_a_binding_to_cluster_admin_only_inside_the_namespace() -> None:
+    from tremor.attack_setup import decoy_identities
+
+    ids = decoy_identities("range")
+    rules = [rule for role in ids["decoy"]["roles"] for rule in role["rules"]]
+    binding_rules = [
+        rule for rule in rules if "rolebindings" in rule["resources"] and "create" in rule["verbs"]
+    ]
+    assert binding_rules, "the decoy needs create on rolebindings to attempt the step"
+    bind_rules = [rule for rule in rules if "clusterroles" in rule["resources"]]
+    assert bind_rules, "a binding to cluster-admin needs the bind verb on it"
+    for rule in bind_rules:
+        assert rule["verbs"] == ["bind"]
+        assert rule["resourceNames"] == ["cluster-admin"]
+    for binding in ids["decoy"]["roleBindings"]:
+        assert binding["kind"] == "RoleBinding"
+        assert binding["metadata"]["namespace"] == "range"
+
+
+def test_the_dry_run_policy_also_covers_decoy_binding_writes() -> None:
+    from tremor.attack_setup import dry_run_policy
+
+    policy = dry_run_policy("range", api_group="tremor.example.io")
+    resources = {
+        res
+        for rule in policy["spec"]["matchConstraints"]["resourceRules"]
+        for res in rule["resources"]
+    }
+    assert "rolebindings" in resources

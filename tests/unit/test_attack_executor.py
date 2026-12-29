@@ -265,3 +265,70 @@ def test_the_decoy_client_carries_no_client_certificate_or_key() -> None:
     assert configuration.cert_file is None
     assert configuration.key_file is None
     assert not configuration.api_key
+
+
+def test_cluster_admin_binding_is_a_namespaced_dry_run_to_cluster_admin() -> None:
+    spec = STEP_CATALOGUE["cluster-admin-binding-dry-run"]
+    assert spec.method == "POST"
+    assert spec.path == "/apis/rbac.authorization.k8s.io/v1/namespaces/{ns}/rolebindings?dryRun=All"
+    body = spec.body("range") if spec.body else {}
+    assert body["kind"] == "RoleBinding"
+    assert body["metadata"]["namespace"] == "range"
+    assert body["roleRef"] == {
+        "apiGroup": "rbac.authorization.k8s.io",
+        "kind": "ClusterRole",
+        "name": "cluster-admin",
+    }
+
+
+def test_cluster_admin_binding_is_sent_as_the_decoy_not_anonymously() -> None:
+    api = FakeApi(status=403)
+    anon = FakeApi(status=403)
+    run = run_steps(
+        api,
+        "range",
+        DECOY_LABELS,
+        api_group=GROUP,
+        decoy=PROBES,
+        control=CONTROL,
+        steps=["cluster-admin-binding-dry-run"],
+        anonymous_send=anon,
+    )
+    assert len(api.calls) == 1
+    assert anon.calls == []
+    assert run.steps[0].outcome == "refused"
+
+
+def test_anonymous_read_goes_through_the_anonymous_transport_only() -> None:
+    api = FakeApi(status=200)
+    anon = FakeApi(status=403)
+    run = run_steps(
+        api,
+        "range",
+        DECOY_LABELS,
+        api_group=GROUP,
+        decoy=PROBES,
+        control=CONTROL,
+        steps=["anonymous-read"],
+        anonymous_send=anon,
+    )
+    assert api.calls == []
+    assert anon.calls == [("GET", "/api/v1/namespaces/range/pods", None)]
+    assert run.steps[0].step == "anonymous-read"
+    assert run.steps[0].outcome == "refused"
+
+
+def test_anonymous_read_is_skipped_without_an_anonymous_transport() -> None:
+    api = FakeApi()
+    run = run_steps(
+        api,
+        "range",
+        DECOY_LABELS,
+        api_group=GROUP,
+        decoy=PROBES,
+        control=CONTROL,
+        steps=["anonymous-read"],
+    )
+    assert api.calls == []
+    assert run.steps == []
+    assert run.skipped == ["anonymous-read"]

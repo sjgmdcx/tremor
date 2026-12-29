@@ -66,6 +66,7 @@ def run_and_report(
     network_log: Path,
     exec_send: Any = None,
     runner_send: Any = None,
+    anonymous_send: Any = None,
 ) -> Path:
     """Run one named step through the executor and write its report. Returns the report path.
 
@@ -84,5 +85,6 @@ def run_and_report(
         control=control,
         exec_send=exec_send,
         runner_send=runner_send,
+        anonymous_send=anonymous_send,
     )
     return write_attack_report(record, report_dir, experiment=experiment, network_log=network_log)

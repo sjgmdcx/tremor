@@ -309,6 +309,8 @@ AttackStepName = Literal[
     "shell-in-pod",
     "privileged-pod-dry-run",
     "privileged-pod-refused",
+    "cluster-admin-binding-dry-run",
+    "anonymous-read",
 ]
 ATTACK_STEPS: tuple[str, ...] = get_args(AttackStepName)
 

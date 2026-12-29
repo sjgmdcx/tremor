@@ -888,6 +888,7 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     from tremor.apigroup import api_group
     from tremor.attack_executor import (
         decoy_configuration,
+        live_anonymous_send,
         live_exec,
         live_runner_send,
         live_send,
@@ -1020,6 +1021,7 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
             probe=probe,
             exec_send=live_exec(decoy),
             runner_send=live_runner_send(client),
+            anonymous_send=live_anonymous_send(decoy.rest_client, host),
         )
         print(f"attack report written: {path}")
     except GuardError as exc:

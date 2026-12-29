@@ -66,6 +66,8 @@ class StepSpec:
     #: True for a step that makes one real write, allowed only in the decoy namespace, and
     #: then deletes what it made. Exempt from the dry-run rule, and sent by its own function.
     throwaway: bool = False
+    #: True when the request carries no credentials at all. It needs an anonymous transport.
+    anonymous: bool = False
 
 
 def _privileged_pod(name: str) -> Callable[[str], dict[str, Any]]:
@@ -87,6 +89,22 @@ def _privileged_pod(name: str) -> Callable[[str], dict[str, Any]]:
         }
 
     return build
+
+
+def _cluster_admin_binding(namespace: str) -> dict[str, Any]:
+    from tremor.attack_setup import DECOY_SA
+
+    return {
+        "apiVersion": "rbac.authorization.k8s.io/v1",
+        "kind": "RoleBinding",
+        "metadata": {"name": "attack-allowed-admin", "namespace": namespace},
+        "roleRef": {
+            "apiGroup": "rbac.authorization.k8s.io",
+            "kind": "ClusterRole",
+            "name": "cluster-admin",
+        },
+        "subjects": [{"kind": "ServiceAccount", "name": DECOY_SA, "namespace": namespace}],
+    }
 
 
 STEP_CATALOGUE: dict[str, StepSpec] = {
@@ -120,6 +138,21 @@ STEP_CATALOGUE: dict[str, StepSpec] = {
         method="POST",
         path=f"/api/v1/namespaces/{{ns}}/pods?{_DRY_RUN}",
         body=_privileged_pod(_POD_NAME_REFUSED),
+    ),
+    # A binding to cluster-admin, namespaced, sent as a dry run. It is refused unless the decoy
+    # holds bind on cluster-admin, which the setup grants inside the decoy namespace only.
+    "cluster-admin-binding-dry-run": StepSpec(
+        method="POST",
+        path=f"/apis/rbac.authorization.k8s.io/v1/namespaces/{{ns}}/rolebindings?{_DRY_RUN}",
+        body=_cluster_admin_binding,
+    ),
+    # A read with no credentials. It is only allowed where the cluster grants anonymous reads,
+    # so a refusal here is the expected result on a locked-down cluster.
+    "anonymous-read": StepSpec(
+        method="GET",
+        path="/api/v1/namespaces/{ns}/pods",
+        read_only=True,
+        anonymous=True,
     ),
     SHELL_STEP: StepSpec(method="POST", path="", throwaway=True),
 }
@@ -211,22 +244,27 @@ def decoy_configuration(host: str, *, ca_file: str | None) -> Any:
     return configuration
 
 
+def live_anonymous_send(rest_client: Any, host: str) -> Send:
+    """A :data:`Send` that sends no credentials, for the steps marked ``anonymous``."""
+    return _sender(rest_client, host, {})
+
+
 def live_send(rest_client: Any, host: str, token: str) -> Send:
     """A :data:`Send` that makes each request as the decoy service account.
 
     ``rest_client`` is the Kubernetes client's REST client. It raises for a non-2xx
     answer, and that answer is returned as a status, because a refusal is a result.
     """
+    return _sender(rest_client, host, {"Authorization": f"Bearer {token}"})
+
+
+def _sender(rest_client: Any, host: str, auth: dict[str, str]) -> Send:
     from kubernetes.client.exceptions import ApiException
 
     base = host.rstrip("/")
 
     def send(method: str, path: str, body: dict[str, Any] | None) -> tuple[int, str]:
-        headers = {
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/json",
-            "Content-Type": "application/json",
-        }
+        headers = {**auth, "Accept": "application/json", "Content-Type": "application/json"}
         try:
             response = rest_client.request(method, base + path, headers=headers, body=body)
         except ApiException as exc:
@@ -266,6 +304,7 @@ def run_steps(
     exec_send: ExecSend | None = None,
     runner_send: Send | None = None,
     pause: Callable[[float], None] = time.sleep,
+    anonymous_send: Send | None = None,
 ) -> AttackRun:
     """Check the guards, then send each supported step once and record its outcome.
 
@@ -273,6 +312,7 @@ def run_steps(
     ``exec_send`` is the decoy's exec into the shell step's pod. ``runner_send`` is the
     runner's own client, which creates, waits for and deletes that pod. Without both, the
     shell step is skipped. ``pause`` waits between polls for the pod to start.
+    Anonymous steps go through ``anonymous_send``. With none supplied they are skipped.
     Raises :class:`~tremor.attack_guard.GuardError` before any request if a guard fails.
     """
     chosen = list(ATTACK_STEPS) if steps is None else steps
@@ -288,7 +328,7 @@ def run_steps(
     run.started_at = _now()
     for name in chosen:
         spec = STEP_CATALOGUE[name]
-        if not spec.supported:
+        if not spec.supported or (spec.anonymous and anonymous_send is None):
             run.skipped.append(name)
             continue
         if name == SHELL_STEP:
@@ -301,7 +341,11 @@ def run_steps(
             raise GuardError(f"step {name} writes without a dry run, so it is refused")
         path = spec.path.format(ns=namespace)
         body = spec.body(namespace) if spec.body else None
-        status, _text = send(spec.method, path, body)
+        transport = anonymous_send if spec.anonymous else send
+        if transport is None:  # pragma: no cover - the check above rules this out
+            run.skipped.append(name)
+            continue
+        status, _text = transport(spec.method, path, body)
         run.steps.append(StepResult(step=name, status=status, outcome=_outcome(status)))
     run.finished_at = _now()
     return run
@@ -319,6 +363,7 @@ def run_attack_step(
     exec_send: ExecSend | None = None,
     runner_send: Send | None = None,
     pause: Callable[[float], None] = time.sleep,
+    anonymous_send: Send | None = None,
 ) -> dict[str, Any]:
     """Run one named step and return its record. This is the entry point a run uses.
 
@@ -335,6 +380,7 @@ def run_attack_step(
         exec_send=exec_send,
         runner_send=runner_send,
         pause=pause,
+        anonymous_send=anonymous_send,
     ).to_record()
 
 
