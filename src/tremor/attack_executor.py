@@ -423,8 +423,10 @@ def _shell_in_pod(
             try:
                 status, _output = exec_send(namespace, SHELL_POD, list(SHELL_COMMAND))
                 outcome, note = _outcome(status), ""
-            except Exception:  # the transport's text may hold addresses, so it is not recorded
-                status, outcome, note = 0, "error", "exec failed"
+            except (
+                Exception
+            ) as exc:  # the transport's text may hold addresses, so only the type is kept
+                status, outcome, note = 0, "error", f"exec failed: {type(exc).__name__}"
     finally:
         try:
             cleaned, _body = runner_send("DELETE", one, None)
