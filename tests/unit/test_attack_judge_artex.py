@@ -44,7 +44,7 @@ def _by_step(result: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def test_the_decoy_account_is_the_service_account_the_run_used() -> None:
-    assert decoy_account(NS) == "system:serviceaccount:range:tremor-decoy"
+    assert decoy_account(NS) == "account system:serviceaccount:range:tremor-decoy"
 
 
 def test_a_detection_from_the_decoy_account_in_the_window_marks_the_step_noticed() -> None:
@@ -166,3 +166,23 @@ def test_a_judged_report_is_written_with_the_verdict(tmp_path: Path, artex: str)
     assert data["verdict"] == "upheld"
     assert data["judgedBy"] == artex
     assert _by_step(data)["check-own-permissions"]["detection"] == "noticed"
+
+
+def test_a_run_record_says_when_it_started_and_finished() -> None:
+    from tremor.attack_executor import run_attack_step
+
+    def send(method: str, path: str, body: object) -> tuple[int, str]:
+        return 403, ""
+
+    labels = {"tremor.example.github.io/attack-range": "decoys"}
+    record = run_attack_step(
+        "list-secrets",
+        send,
+        NS,
+        labels,
+        api_group="tremor.example.github.io",
+        probes=[("the internet", False)],
+    )
+    start = parse_time(record["startedAt"])
+    end = parse_time(record["finishedAt"])
+    assert start <= end
