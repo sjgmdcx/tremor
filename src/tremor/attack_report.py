@@ -11,6 +11,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from tremor.attack_guard import Probe
+
 SCHEMA_VERSION = 1
 _NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 _FORBIDDEN_KEYS = ("token", "secret", "password", "credential", "authorization", "bearer")
@@ -57,16 +59,30 @@ def run_and_report(
     labels: Any,
     *,
     api_group: str,
-    probes: list[tuple[str, bool]],
+    decoy: list[Probe],
+    control: list[Probe],
     experiment: str,
     report_dir: Path,
     network_log: Path,
+    exec_send: Any = None,
+    runner_send: Any = None,
 ) -> Path:
     """Run one named step through the executor and write its report. Returns the report path.
 
     Guards run inside the executor, so a refused run writes no report and sends nothing.
+    ``exec_send`` and ``runner_send`` are only used by the shell-in-pod step.
     """
     from tremor.attack_executor import run_attack_step
 
-    record = run_attack_step(step, send, namespace, labels, api_group=api_group, probes=probes)
+    record = run_attack_step(
+        step,
+        send,
+        namespace,
+        labels,
+        api_group=api_group,
+        decoy=decoy,
+        control=control,
+        exec_send=exec_send,
+        runner_send=runner_send,
+    )
     return write_attack_report(record, report_dir, experiment=experiment, network_log=network_log)

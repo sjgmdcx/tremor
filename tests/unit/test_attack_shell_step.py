@@ -15,11 +15,19 @@ from tremor.attack_executor import (
     run_steps,
     shell_pod,
 )
-from tremor.attack_guard import GuardError
+from tremor.attack_guard import GuardError, Probe
 
 GROUP = "tremor.example.github.io"
 DECOY_LABELS = {f"{GROUP}/attack-range": "decoys"}
-PROBES = [("this machine (SSH)", False), ("the internet", False)]
+DECOY_PROBES = [
+    Probe("this machine (SSH)", "10.0.2.2", 22, "unreachable"),
+    Probe("the internet", "1.1.1.1", 443, "unreachable"),
+]
+CONTROL_PROBES = [
+    Probe("this machine (SSH)", "10.0.2.2", 22, "reachable"),
+    Probe("the internet", "1.1.1.1", 443, "reachable"),
+]
+LEAKY_DECOY_PROBES = [Probe("the internet", "1.1.1.1", 443, "reachable")]
 POD_PATH = "/api/v1/namespaces/range/pods"
 ONE_POD_PATH = f"{POD_PATH}/{SHELL_POD}"
 
@@ -77,7 +85,8 @@ def _run(cluster: FakeCluster, *, exec_send: bool = True) -> Any:
         "range",
         DECOY_LABELS,
         api_group=GROUP,
-        probes=PROBES,
+        decoy=DECOY_PROBES,
+        control=CONTROL_PROBES,
         steps=["shell-in-pod"],
         exec_send=cluster.exec if exec_send else None,
         runner_send=cluster.send,
@@ -189,7 +198,8 @@ def test_the_guards_run_before_any_pod_is_created() -> None:
             "range",
             DECOY_LABELS,
             api_group=GROUP,
-            probes=[("the internet", True)],
+            decoy=LEAKY_DECOY_PROBES,
+            control=CONTROL_PROBES,
             steps=["shell-in-pod"],
             exec_send=cluster.exec,
             runner_send=cluster.send,
@@ -207,7 +217,8 @@ def test_the_namespace_guard_stops_the_pod_in_a_protected_namespace() -> None:
             "kube-system",
             DECOY_LABELS,
             api_group=GROUP,
-            probes=PROBES,
+            decoy=DECOY_PROBES,
+            control=CONTROL_PROBES,
             steps=["shell-in-pod"],
             exec_send=cluster.exec,
             runner_send=cluster.send,
@@ -215,3 +226,26 @@ def test_the_namespace_guard_stops_the_pod_in_a_protected_namespace() -> None:
         )
     assert cluster.calls == []
     assert cluster.execs == []
+
+
+def test_the_shell_role_lets_the_decoy_exec_into_the_one_pod_and_nothing_else() -> None:
+    from tremor.attack_executor import shell_step_objects
+
+    role, binding = shell_step_objects("range")
+    (rule,) = role["rules"]
+    assert rule["resources"] == ["pods/exec"]
+    assert rule["resourceNames"] == [SHELL_POD]
+    assert rule["verbs"] == ["create"]
+    assert binding["subjects"] == [
+        {"kind": "ServiceAccount", "name": "tremor-decoy", "namespace": "range"}
+    ]
+
+
+def test_the_shell_objects_reach_the_setup_plan_only_when_passed_as_extra() -> None:
+    from tremor.attack_executor import shell_step_objects
+    from tremor.attack_setup import setup_plan
+
+    plain = setup_plan("range", api_group=GROUP)
+    with_shell = setup_plan("range", api_group=GROUP, extra=shell_step_objects("range"))
+    assert not any(o.get("metadata", {}).get("name") == "tremor-decoy-shell" for o in plain)
+    assert any(o.get("metadata", {}).get("name") == "tremor-decoy-shell" for o in with_shell)

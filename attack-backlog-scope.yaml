@@ -1,29 +1,6 @@
 # ARTEXXETRA backlog review for Tremor.
-# artexxetra_issues: reviewed and in scope; synced into Tremor issues.
-# reviewed_out: reviewed and not in scope; never flagged again.
-# Any other open ARTEXXETRA issue is listed for review on each run, not synced.
-# Change these lists in a reviewed PR.
-artexxetra_issues:
-- 27
-- 38
-- 39
-- 42
-- 43
-- 44
-- 45
-- 101
-- 105
-- 106
-- 115
-- 123
-- 124
-- 125
-- 126
-- 127
-- 136
-- 137
-- 138
-- 140
+# Every open ARTEXXETRA issue is logged as a raw Tremor issue, except the numbers below.
+# reviewed_out: judged not relevant; never logged. Change this list in a reviewed PR.
 reviewed_out:
 - 41
 - 107

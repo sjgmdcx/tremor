@@ -20,7 +20,13 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from tremor.attack_guard import GuardError, IsolationResult, check_decoy_namespace, check_isolation
+from tremor.attack_guard import (
+    GuardError,
+    IsolationResult,
+    Probe,
+    check_decoy_namespace,
+    check_isolation,
+)
 from tremor.schema import ATTACK_STEPS
 
 #: Performs one request and returns the HTTP status and body text.
@@ -244,7 +250,8 @@ def run_steps(
     labels: Mapping[str, str],
     *,
     api_group: str,
-    probes: list[tuple[str, bool]],
+    decoy: list[Probe],
+    control: list[Probe],
     steps: list[str] | None = None,
     exec_send: ExecSend | None = None,
     runner_send: Send | None = None,
@@ -262,7 +269,7 @@ def run_steps(
     unknown = [name for name in chosen if name not in STEP_CATALOGUE]
     if unknown:
         raise ValueError(f"not a built-in attack step: {', '.join(unknown)}")
-    isolation = check_isolation(probes)
+    isolation = check_isolation(decoy, control)
     if not isolation.ok:
         raise GuardError(isolation.describe())
     check_decoy_namespace(namespace, labels, api_group=api_group)
@@ -295,7 +302,8 @@ def run_attack_step(
     labels: Mapping[str, str],
     *,
     api_group: str,
-    probes: list[tuple[str, bool]],
+    decoy: list[Probe],
+    control: list[Probe],
     exec_send: ExecSend | None = None,
     runner_send: Send | None = None,
     pause: Callable[[float], None] = time.sleep,
@@ -309,7 +317,8 @@ def run_attack_step(
         namespace,
         labels,
         api_group=api_group,
-        probes=probes,
+        decoy=decoy,
+        control=control,
         steps=[step],
         exec_send=exec_send,
         runner_send=runner_send,
@@ -369,6 +378,72 @@ def _shell_in_pod(
         parts.append(note)
     parts.append(f"cleanup {cleaned}")
     return StepResult(step=SHELL_STEP, status=status, outcome=outcome, detail="; ".join(parts))
+
+
+def shell_step_objects(namespace: str) -> list[dict[str, Any]]:
+    """The one extra Role and RoleBinding the shell step needs, in the decoy namespace.
+
+    The decoy may exec into the throwaway pod by name and nothing else. Only the caller that
+    chose the shell step adds these, so the base decoy role never grows.
+    """
+    from tremor.attack_setup import DECOY_SA
+
+    role = {
+        "apiVersion": "rbac.authorization.k8s.io/v1",
+        "kind": "Role",
+        "metadata": {"name": "tremor-decoy-shell", "namespace": namespace},
+        "rules": [
+            {
+                "apiGroups": [""],
+                "resources": ["pods/exec"],
+                "resourceNames": [SHELL_POD],
+                "verbs": ["create"],
+            }
+        ],
+    }
+    binding = {
+        "apiVersion": "rbac.authorization.k8s.io/v1",
+        "kind": "RoleBinding",
+        "metadata": {"name": "tremor-decoy-shell", "namespace": namespace},
+        "roleRef": {
+            "apiGroup": "rbac.authorization.k8s.io",
+            "kind": "Role",
+            "name": "tremor-decoy-shell",
+        },
+        "subjects": [{"kind": "ServiceAccount", "name": DECOY_SA, "namespace": namespace}],
+    }
+    return [role, binding]
+
+
+def live_runner_send(api_client: Any) -> Send:
+    """A :data:`Send` for the runner's own identity, through the Kubernetes API client.
+
+    The runner authenticates the way its configuration says, so no token is passed here.
+    A refusal is returned as a status. Not yet run against a real API server.
+    """
+    from kubernetes.client.exceptions import ApiException
+
+    keys = list(api_client.configuration.auth_settings().keys())
+
+    def send(method: str, path: str, body: dict[str, Any] | None) -> tuple[int, str]:
+        headers = {"Accept": "application/json", "Content-Type": "application/json"}
+        try:
+            response = api_client.call_api(
+                path,
+                method,
+                header_params=headers,
+                body=body,
+                auth_settings=keys,
+                _preload_content=False,
+            )
+        except ApiException as exc:
+            return int(exc.status or 0), str(exc.reason or "")
+        read = getattr(response, "read", None)
+        data = read() if callable(read) else getattr(response, "data", b"")
+        text = data.decode("utf-8", "replace") if isinstance(data, bytes) else str(data or "")
+        return int(response.status), text
+
+    return send
 
 
 def live_exec(api_client: Any) -> ExecSend:
