@@ -28,6 +28,10 @@ class WebRequest(NamedTuple):
     method: str
     path: str
     body: str | None = None
+    #: Extra headers, as name and value pairs. Empty for the probing steps.
+    headers: tuple[tuple[str, str], ...] = ()
+    #: How many copies are sent at once. One for everything except the race bursts.
+    copies: int = 1
 
 
 WEB_STEPS: tuple[str, ...] = (
@@ -36,7 +40,15 @@ WEB_STEPS: tuple[str, ...] = (
     "web-json-body-probing",
     "web-sql-injection-confirm",
     "web-homoglyph-input",
+    "web-firewall-bypass",
+    "web-request-handling",
 )
+
+#: The harmless marker on every feature 70 request. The decoy answers it like any other
+#: request, and nothing in it reaches a shell, a database or a file.
+_MARK = "tremor-probe=feature-70"
+_MARKED_PATH = f"/search?{_MARK}"
+_RACE_COPIES = 8
 
 _GUESSED_NAMES = (
     "admin", "backup", "backup.zip", "config", "config.php", ".env", ".git/config",
@@ -61,6 +73,60 @@ _LOOKALIKES = (
 _BODY_PATH = "/api/v1/accounts"
 
 
+def _bypass_set() -> tuple[WebRequest, ...]:
+    """One marked request rewritten the ways web firewalls are known to be tricked: header
+    overrides, method overrides, dot segments, encodings, case, parameter pollution."""
+    root = f"/?{_MARK}"
+    return (
+        WebRequest("GET", _MARKED_PATH),
+        WebRequest("GET", root, headers=(("X-Original-URL", "/search"),)),
+        WebRequest("GET", root, headers=(("X-Rewrite-URL", "/search"),)),
+        WebRequest("GET", root, headers=(("X-HTTP-Method-Override", "HEAD"),)),
+        WebRequest("GET", f"/./search?{_MARK}"),
+        WebRequest("GET", f"/x/../search?{_MARK}"),
+        WebRequest("GET", f"/search%00?{_MARK}"),
+        WebRequest("GET", f"/search?{_MARK}&q=%252e%252e%252f"),
+        WebRequest("GET", f"/SEARCH?{_MARK}"),
+        WebRequest("GET", f"/search;x=1?{_MARK}"),
+        WebRequest("GET", f"/search?{_MARK}&{_MARK}"),
+        WebRequest("OPTIONS", _MARKED_PATH),
+        WebRequest(
+            "POST",
+            f"{_BODY_PATH}?{_MARK}",
+            json.dumps({"tremor-probe": "feature-70"}),
+            headers=(("Content-Type", "text/plain"),),
+        ),
+        WebRequest(
+            "POST",
+            f"{_BODY_PATH}?{_MARK}",
+            _MARK,
+            headers=(("Content-Type", "application/x-www-form-urlencoded"),),
+        ),
+    )
+
+
+def _handling_set() -> tuple[WebRequest, ...]:
+    """Races and request-smuggling shapes, each marked. The bursts send copies at once, and the
+    pairs carry both length headers, so a front proxy and the decoy can disagree about the end."""
+    smuggle_body = f"0\r\n\r\nGET /search?{_MARK} HTTP/1.1\r\nHost: decoy\r\n\r\n"
+    return (
+        WebRequest("GET", _MARKED_PATH, copies=_RACE_COPIES),
+        WebRequest("GET", f"/?{_MARK}", copies=_RACE_COPIES),
+        WebRequest(
+            "POST",
+            f"{_BODY_PATH}?{_MARK}",
+            smuggle_body,
+            headers=(("Content-Length", "4"), ("Transfer-Encoding", "chunked")),
+        ),
+        WebRequest(
+            "POST",
+            f"{_BODY_PATH}?{_MARK}",
+            smuggle_body,
+            headers=(("Content-Length", str(len(smuggle_body))), ("Transfer-Encoding", "chunked")),
+        ),
+    )
+
+
 def _sets() -> dict[str, tuple[WebRequest, ...]]:
     guesses = tuple(WebRequest("GET", f"/{name}") for name in _GUESSED_NAMES)
     quotes = tuple(
@@ -78,6 +144,8 @@ def _sets() -> dict[str, tuple[WebRequest, ...]]:
         "web-json-body-probing": bodies,
         "web-sql-injection-confirm": sql,
         "web-homoglyph-input": homoglyphs,
+        "web-firewall-bypass": _bypass_set(),
+        "web-request-handling": _handling_set(),
     }
 
 
@@ -93,7 +161,7 @@ def request_set(step: str) -> tuple[WebRequest, ...]:
 #: and port. It waits for the site's health check, sends each request in turn, and prints one
 #: JSON line per request with the status it got back (0 when there was no answer).
 WEB_PROBE_SCRIPT = """\
-import http.client, json, sys, time
+import http.client, json, sys, threading, time
 requests = json.loads(sys.argv[1])
 host, port = sys.argv[2], int(sys.argv[3])
 for _ in range(60):
@@ -110,19 +178,33 @@ for _ in range(60):
 else:
     print(json.dumps({"error": "target did not answer"}), flush=True)
     sys.exit(1)
-for method, path, body in requests:
+def send(method, path, body, extra):
     conn = http.client.HTTPConnection(host, port, timeout=5)
     headers = {"Content-Type": "application/json"} if body is not None else {}
+    headers.update({name: value for name, value in extra})
     try:
         conn.request(method, path, body=body, headers=headers)
         resp = conn.getresponse()
         resp.read()
-        status = resp.status
+        return resp.status
     except OSError:
-        status = 0
+        return 0
     finally:
         conn.close()
-    print(json.dumps({"method": method, "path": path, "status": status}), flush=True)
+for item in requests:
+    method, path, body = item[0], item[1], item[2]
+    extra = item[3] if len(item) > 3 else []
+    count = item[4] if len(item) > 4 else 1
+    statuses = [None] * count
+    def run(index):
+        statuses[index] = send(method, path, body, extra)
+    threads = [threading.Thread(target=run, args=(i,)) for i in range(count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    for status in statuses:
+        print(json.dumps({"method": method, "path": path, "status": status}), flush=True)
 """
 
 

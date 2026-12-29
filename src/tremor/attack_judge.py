@@ -31,6 +31,7 @@ RULE_FOR_STEP: dict[str, str] = {
     "web-json-body-probing": "body-probing",
     "web-sql-injection-confirm": "injection-probing",
     # No rule for web-homoglyph-input yet (ARTEXXETRA issue 140), so it is not watched.
+    # No rule for the feature 70 steps yet, so they are reported as not watched.
 }
 
 

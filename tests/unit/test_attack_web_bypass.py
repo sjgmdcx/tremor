@@ -1,4 +1,4 @@
-"""Feature 70: firewall bypass and request handling steps, sent from an attacker pod to the decoy."""
+"""Feature 70: firewall bypass and request handling steps, sent from an attacker pod."""
 
 from __future__ import annotations
 
@@ -62,14 +62,13 @@ def test_bypass_uses_only_harmless_verbs_and_no_request_writes_data() -> None:
 
 def test_handling_has_race_copies_and_smuggling_header_pairs() -> None:
     requests = request_set(HANDLING)
-    races = [r for r in requests if r.count >= 8]
+    races = [r for r in requests if r.copies >= 8]
     assert races, "expected at least one concurrent burst"
     assert all(r.method == "GET" for r in races)
     smuggling = [
         r
         for r in requests
-        if _header(r, "Content-Length") is not None
-        and _header(r, "Transfer-Encoding") is not None
+        if _header(r, "Content-Length") is not None and _header(r, "Transfer-Encoding") is not None
     ]
     assert len(smuggling) >= 2
     assert all(MARKER in r.path or r.body is None or "tremor" in r.body for r in smuggling)
