@@ -61,7 +61,7 @@ def dry_run_policy(namespace: str, *, api_group: str) -> dict[str, Any]:
                     {
                         "apiGroups": [""],
                         "apiVersions": ["v1"],
-                        "operations": ["CREATE", "UPDATE", "PATCH", "DELETE"],
+                        "operations": ["CREATE", "UPDATE", "DELETE"],
                         "resources": ["pods"],
                     }
                 ]

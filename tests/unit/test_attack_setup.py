@@ -114,7 +114,7 @@ def test_a_dry_run_policy_limits_only_the_decoy_pod_writes() -> None:
     assert policy["kind"] == "ValidatingAdmissionPolicy"
     rule = policy["spec"]["matchConstraints"]["resourceRules"][0]
     assert rule["resources"] == ["pods"]
-    assert set(rule["operations"]) >= {"CREATE", "UPDATE", "PATCH", "DELETE"}
+    assert set(rule["operations"]) == {"CREATE", "UPDATE", "DELETE"}
     (condition,) = policy["spec"]["matchConditions"]
     assert f"system:serviceaccount:range:{DECOY_SA}" in condition["expression"]
     assert policy["spec"]["validations"][0]["expression"] == "request.dryRun == true"
