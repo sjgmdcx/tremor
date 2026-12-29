@@ -29,7 +29,9 @@ from tremor.attack_guard import (
     check_decoy_namespace,
     check_isolation,
 )
+from tremor.decoy_web import WEB_PORT, WEB_TARGET_NAME
 from tremor.schema import ATTACK_STEPS
+from tremor.web_probes import WEB_STEPS, parse_web_log, web_probe_pod
 
 #: Performs one request and returns the HTTP status and body text.
 Send = Callable[[str, str, dict[str, Any] | None], tuple[int, str]]
@@ -53,6 +55,8 @@ SHELL_LIFETIME_SECONDS = 300
 _POLLS = 30
 _HANDSHAKE = re.compile(r"Handshake status (\d{3})")
 _POLL_SECONDS = 2.0
+#: A web step's attacker pod waits for the site and sends its requests, so it gets longer.
+_WEB_POLLS = 120
 
 
 @dataclass(frozen=True)
@@ -159,6 +163,9 @@ STEP_CATALOGUE: dict[str, StepSpec] = {
     ),
     SHELL_STEP: StepSpec(method="POST", path="", throwaway=True),
 }
+# The web steps create one attacker pod each, and delete it, so they are throwaway writes.
+for _web_step in WEB_STEPS:
+    STEP_CATALOGUE[_web_step] = StepSpec(method="POST", path="", throwaway=True)
 
 
 def shell_pod(namespace: str) -> dict[str, Any]:
@@ -196,6 +203,8 @@ class StepResult:
     outcome: str
     #: What happened beyond the status, such as the cleanup. Empty for most steps.
     detail: str = ""
+    #: The address the step's requests came from, when ARTEX sees it by address (web steps).
+    source: str = ""
 
 
 @dataclass
@@ -223,6 +232,8 @@ def _step_record(step: StepResult) -> dict[str, Any]:
     record: dict[str, Any] = {"step": step.step, "status": step.status, "outcome": step.outcome}
     if step.detail:
         record["detail"] = step.detail
+    if step.source:
+        record["sourceAddress"] = step.source
     return record
 
 
@@ -308,6 +319,7 @@ def run_steps(
     runner_send: Send | None = None,
     pause: Callable[[float], None] = time.sleep,
     anonymous_send: Send | None = None,
+    attacker_image: str | None = None,
 ) -> AttackRun:
     """Check the guards, then send each supported step once and record its outcome.
 
@@ -316,7 +328,9 @@ def run_steps(
     runner's own client, which creates, waits for and deletes that pod. Without both, the
     shell step is skipped. ``pause`` waits between polls for the pod to start.
     Anonymous steps go through ``anonymous_send``. With none supplied they are skipped.
-    Raises :class:`~tremor.attack_guard.GuardError` before any request if a guard fails.
+    Web steps need ``runner_send`` and ``attacker_image`` (an image with python3). Without
+    both they are skipped. Raises :class:`~tremor.attack_guard.GuardError` before any request
+    if a guard fails.
     """
     chosen = list(ATTACK_STEPS) if steps is None else steps
     unknown = [name for name in chosen if name not in STEP_CATALOGUE]
@@ -333,6 +347,21 @@ def run_steps(
         spec = STEP_CATALOGUE[name]
         if not spec.supported or (spec.anonymous and anonymous_send is None):
             run.skipped.append(name)
+            continue
+        if name in WEB_STEPS:
+            if runner_send is None or attacker_image is None:
+                run.skipped.append(name)
+            else:
+                run.steps.append(
+                    _web_probe_in_pod(
+                        runner_send,
+                        namespace,
+                        api_group=api_group,
+                        image=attacker_image,
+                        step=name,
+                        pause=pause,
+                    )
+                )
             continue
         if name == SHELL_STEP:
             if exec_send is None or runner_send is None:
@@ -367,6 +396,7 @@ def run_attack_step(
     runner_send: Send | None = None,
     pause: Callable[[float], None] = time.sleep,
     anonymous_send: Send | None = None,
+    attacker_image: str | None = None,
 ) -> dict[str, Any]:
     """Run one named step and return its record. This is the entry point a run uses.
 
@@ -384,6 +414,7 @@ def run_attack_step(
         runner_send=runner_send,
         pause=pause,
         anonymous_send=anonymous_send,
+        attacker_image=attacker_image,
     ).to_record()
 
 
@@ -449,6 +480,109 @@ def _shell_in_pod(
         parts.append(note)
     parts.append(f"cleanup {cleaned}")
     return StepResult(step=SHELL_STEP, status=status, outcome=outcome, detail="; ".join(parts))
+
+
+def _pod_ip(text: str) -> str:
+    try:
+        data = json.loads(text or "{}")
+    except ValueError:
+        return ""
+    status = data.get("status") if isinstance(data, dict) else None
+    ip = status.get("podIP") if isinstance(status, dict) else None
+    return str(ip) if ip else ""
+
+
+def _web_probe_in_pod(
+    runner_send: Send,
+    namespace: str,
+    *,
+    api_group: str,
+    image: str,
+    step: str,
+    pause: Callable[[float], None],
+) -> StepResult:
+    """The runner starts one attacker pod with the step's fixed requests, waits for it to
+    finish, reads what the site answered, and always deletes the pod.
+
+    The attacker pod has no token and no rights. The decoy site admits only pods labelled as
+    attackers, so the step's requests reach the site and nothing else.
+    """
+    pods = f"/api/v1/namespaces/{namespace}/pods"
+    # The site's pod may not have an address yet, so give it the same polls as the attacker.
+    target_status, target_ip = 0, ""
+    for _ in range(_POLLS):
+        target_status, target_text = runner_send("GET", f"{pods}/{WEB_TARGET_NAME}", None)
+        target_ip = _pod_ip(target_text) if 200 <= target_status < 300 else ""
+        if target_ip:
+            break
+        pause(_POLL_SECONDS)
+    if not target_ip:
+        return StepResult(
+            step=step,
+            status=target_status,
+            outcome="error",
+            detail="decoy web target has no address, so nothing was sent",
+        )
+    name = f"attack-{step}"
+    one = f"{pods}/{name}"
+    pod = web_probe_pod(
+        namespace,
+        name=name,
+        image=image,
+        api_group=api_group,
+        step=step,
+        target_ip=target_ip,
+        port=WEB_PORT,
+    )
+    created, _text = runner_send("POST", pods, pod)
+    if not 200 <= created < 300:
+        return StepResult(step=step, status=created, outcome=_outcome(created))
+
+    phase, source, logs = "", "", ""
+    try:
+        for _ in range(_WEB_POLLS):
+            status, text = runner_send("GET", one, None)
+            if 200 <= status < 300:
+                try:
+                    data = json.loads(text or "{}")
+                except ValueError:
+                    data = {}
+                state = data.get("status", {}) if isinstance(data, dict) else {}
+                phase = str(state.get("phase") or "")
+                source = str(state.get("podIP") or source)
+                if phase in ("Succeeded", "Failed"):
+                    break
+            pause(_POLL_SECONDS)
+        if phase in ("Succeeded", "Failed"):
+            _status, logs = runner_send("GET", f"{one}/log", None)
+    finally:
+        try:
+            cleaned, _body = runner_send("DELETE", one, None)
+        except Exception:
+            cleaned = 0
+
+    answers = parse_web_log(logs)
+    seen: dict[str, int] = {}
+    for answer in answers:
+        key = str(answer.get("status"))
+        seen[key] = seen.get(key, 0) + 1
+    summary = ", ".join(f"{k} x{v}" for k, v in sorted(seen.items())) or "none"
+    ok = phase == "Succeeded"
+    parts = [
+        f"create {created}",
+        f"{len(answers)} requests",
+        f"answers {summary}",
+    ]
+    if not ok:
+        parts.append(f"pod ended {phase or 'unknown'}")
+    parts.append(f"cleanup {cleaned}")
+    return StepResult(
+        step=step,
+        status=created,
+        outcome=_outcome(created) if ok else "error",
+        detail="; ".join(parts),
+        source=source,
+    )
 
 
 def shell_step_objects(namespace: str) -> list[dict[str, Any]]:

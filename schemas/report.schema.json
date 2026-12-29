@@ -53,7 +53,12 @@
             "privileged-pod-dry-run",
             "privileged-pod-refused",
             "cluster-admin-binding-dry-run",
-            "anonymous-read"
+            "anonymous-read",
+            "web-path-guessing",
+            "web-quote-checks",
+            "web-json-body-probing",
+            "web-sql-injection-confirm",
+            "web-homoglyph-input"
           ],
           "title": "Step",
           "type": "string"
