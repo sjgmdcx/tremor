@@ -44,7 +44,9 @@
       "web-quote-checks",
       "web-json-body-probing",
       "web-sql-injection-confirm",
-      "web-homoglyph-input"
+      "web-homoglyph-input",
+      "web-firewall-bypass",
+      "web-request-handling"
      ],
      "type": "string"
     },
