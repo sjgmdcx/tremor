@@ -22,11 +22,21 @@ def test_an_attack_step_needs_approval(tmp_path: Path, capsys: pytest.CaptureFix
     assert "needs --approved" in capsys.readouterr().err
 
 
-def test_an_attack_step_needs_the_decoy_token_file(
+def test_an_attack_step_refuses_without_probe_targets_before_touching_a_cluster(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.delenv("TREMOR_DECOY_TOKEN_FILE", raising=False)
-    exp = SimpleNamespace(fault=SimpleNamespace(step="list-secrets"))
+    monkeypatch.delenv("TREMOR_ATTACK_PROBES", raising=False)
+    exp = SimpleNamespace(
+        fault=SimpleNamespace(step="list-secrets"),
+        blast_radius=SimpleNamespace(namespace="range"),
+    )
     code = _run_attack_step(exp, _args(tmp_path, approved=True))  # type: ignore[arg-type]
     assert code == EXIT_USAGE
-    assert "TREMOR_DECOY_TOKEN_FILE" in capsys.readouterr().err
+    assert "no probe targets" in capsys.readouterr().err
+
+
+def test_the_decoy_range_has_an_undoer_for_tremor_recover() -> None:
+    from tremor.cli import build_undoers
+    from tremor.decoy_setup import DECOY_UNDO_KIND
+
+    assert DECOY_UNDO_KIND in build_undoers(None)
