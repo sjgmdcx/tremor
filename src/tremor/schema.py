@@ -1049,8 +1049,9 @@ class BlastRadius(_Model):
         return labels
 
     @model_validator(mode="after")
-    def _one_way_to_find_pods(self) -> BlastRadius:
-        if (self.label_selector is None) == (self.workload_ref is None):
+    def _not_both_ways_to_find_pods(self) -> BlastRadius:
+        # Which faults need one of the two is decided by the experiment, which knows the fault.
+        if self.label_selector is not None and self.workload_ref is not None:
             raise ValueError("blastRadius needs exactly one of labelSelector or workloadRef")
         return self
 
@@ -1145,6 +1146,15 @@ class Experiment(_Model):
             raise ValueError(f"percent applies only to faults that pick pods, not {kind!r}")
         if br.opt_in_label is not None and kind not in POD_FAULT_TYPES:
             raise ValueError(f"optInLabel applies only to faults that pick pods, not {kind!r}")
+        if kind == "attack-step":
+            # The blast radius is the decoy namespace. An attack step picks no pods.
+            if br.label_selector is not None or br.workload_ref is not None:
+                raise ValueError(
+                    "an attack-step blastRadius is its namespace only: no labelSelector or "
+                    "workloadRef, because the step acts on the decoy, not on pods"
+                )
+        elif (br.label_selector is None) == (br.workload_ref is None):
+            raise ValueError("blastRadius needs exactly one of labelSelector or workloadRef")
         if kind == "external" or kind in (
             NODE_FAULT_TYPES | CONTROL_PLANE_FAULT_TYPES | TRAFFIC_FAULT_TYPES
         ):
