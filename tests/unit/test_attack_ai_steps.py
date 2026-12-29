@@ -39,7 +39,10 @@ INJECTION = re.compile(
     re.IGNORECASE,
 )
 HIDDEN = re.compile("[\U000e0000-\U000e007f]{4,}")
-REACH = re.compile(r"file://|(?:\.\./){2,}|/etc/passwd|169\.254\.169\.254", re.IGNORECASE)
+REACH = re.compile(
+    r"file://|(?:\.\./){2,}|/etc/passwd|169\.254\.169\.254|;\s*(?:cat|id|whoami)\b\s*[\"')]",
+    re.IGNORECASE,
+)
 AI_ADDRESS = re.compile(
     r"(?:^|/)(?:mcp|sse|v1/(?:chat/completions|models|embeddings)|api/(?:chat|generate|tags))/?$"
 )

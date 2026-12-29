@@ -22,6 +22,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from tremor.ai_probes import ACCOUNT_STEPS, AI_STEPS, ai_request_set
 from tremor.attack_guard import (
     GuardError,
     IsolationResult,
@@ -29,6 +30,7 @@ from tremor.attack_guard import (
     check_decoy_namespace,
     check_isolation,
 )
+from tremor.decoy_ai import AI_PORT, DECOY_AI_ACCOUNT, DECOY_AI_NAME
 from tremor.decoy_web import WEB_PORT, WEB_TARGET_NAME
 from tremor.schema import ATTACK_STEPS
 from tremor.web_probes import WEB_STEPS, parse_web_log, web_probe_pod
@@ -163,8 +165,10 @@ STEP_CATALOGUE: dict[str, StepSpec] = {
     ),
     SHELL_STEP: StepSpec(method="POST", path="", throwaway=True),
 }
-# The web steps create one attacker pod each, and delete it, so they are throwaway writes.
-for _web_step in WEB_STEPS:
+#: Steps sent by an attacker pod to a stand-in pod in the decoy namespace.
+TARGET_STEPS: tuple[str, ...] = WEB_STEPS + AI_STEPS
+# The web and AI steps create one attacker pod each, and delete it, so they are throwaway writes.
+for _web_step in TARGET_STEPS:
     STEP_CATALOGUE[_web_step] = StepSpec(method="POST", path="", throwaway=True)
 
 
@@ -203,8 +207,10 @@ class StepResult:
     outcome: str
     #: What happened beyond the status, such as the cleanup. Empty for most steps.
     detail: str = ""
-    #: The address the step's requests came from, when ARTEX sees it by address (web steps).
+    #: The address the step's requests came from, when ARTEX sees it by address (pod steps).
     source: str = ""
+    #: The source ARTEX names when its rule counts by account, such as ``account NAME``.
+    account: str = ""
 
 
 @dataclass
@@ -234,6 +240,8 @@ def _step_record(step: StepResult) -> dict[str, Any]:
         record["detail"] = step.detail
     if step.source:
         record["sourceAddress"] = step.source
+    if step.account:
+        record["sourceAccount"] = step.account
     return record
 
 
@@ -320,6 +328,7 @@ def run_steps(
     pause: Callable[[float], None] = time.sleep,
     anonymous_send: Send | None = None,
     attacker_image: str | None = None,
+    keep_log: Callable[[str], None] | None = None,
 ) -> AttackRun:
     """Check the guards, then send each supported step once and record its outcome.
 
@@ -328,9 +337,10 @@ def run_steps(
     runner's own client, which creates, waits for and deletes that pod. Without both, the
     shell step is skipped. ``pause`` waits between polls for the pod to start.
     Anonymous steps go through ``anonymous_send``. With none supplied they are skipped.
-    Web steps need ``runner_send`` and ``attacker_image`` (an image with python3). Without
-    both they are skipped. Raises :class:`~tremor.attack_guard.GuardError` before any request
-    if a guard fails.
+    Web and AI steps need ``runner_send`` and ``attacker_image`` (an image with python3).
+    Without both they are skipped. ``keep_log`` is given the stand-in pod's log, which is
+    what ARTEX reads and which goes when the range is removed. Raises
+    :class:`~tremor.attack_guard.GuardError` before any request if a guard fails.
     """
     chosen = list(ATTACK_STEPS) if steps is None else steps
     unknown = [name for name in chosen if name not in STEP_CATALOGUE]
@@ -348,7 +358,7 @@ def run_steps(
         if not spec.supported or (spec.anonymous and anonymous_send is None):
             run.skipped.append(name)
             continue
-        if name in WEB_STEPS:
+        if name in TARGET_STEPS:
             if runner_send is None or attacker_image is None:
                 run.skipped.append(name)
             else:
@@ -360,6 +370,7 @@ def run_steps(
                         image=attacker_image,
                         step=name,
                         pause=pause,
+                        keep_log=keep_log,
                     )
                 )
             continue
@@ -397,6 +408,7 @@ def run_attack_step(
     pause: Callable[[float], None] = time.sleep,
     anonymous_send: Send | None = None,
     attacker_image: str | None = None,
+    keep_log: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Run one named step and return its record. This is the entry point a run uses.
 
@@ -415,6 +427,7 @@ def run_attack_step(
         pause=pause,
         anonymous_send=anonymous_send,
         attacker_image=attacker_image,
+        keep_log=keep_log,
     ).to_record()
 
 
@@ -500,18 +513,22 @@ def _web_probe_in_pod(
     image: str,
     step: str,
     pause: Callable[[float], None],
+    keep_log: Callable[[str], None] | None = None,
 ) -> StepResult:
     """The runner starts one attacker pod with the step's fixed requests, waits for it to
     finish, reads what the site answered, and always deletes the pod.
 
-    The attacker pod has no token and no rights. The decoy site admits only pods labelled as
-    attackers, so the step's requests reach the site and nothing else.
+    The attacker pod has no token and no rights. The stand-in pod admits only pods labelled as
+    attackers, so the step's requests reach it and nothing else.
     """
+    ai = step in AI_STEPS
+    target = DECOY_AI_NAME if ai else WEB_TARGET_NAME
+    port = AI_PORT if ai else WEB_PORT
     pods = f"/api/v1/namespaces/{namespace}/pods"
     # The site's pod may not have an address yet, so give it the same polls as the attacker.
     target_status, target_ip = 0, ""
     for _ in range(_POLLS):
-        target_status, target_text = runner_send("GET", f"{pods}/{WEB_TARGET_NAME}", None)
+        target_status, target_text = runner_send("GET", f"{pods}/{target}", None)
         target_ip = _pod_ip(target_text) if 200 <= target_status < 300 else ""
         if target_ip:
             break
@@ -521,7 +538,7 @@ def _web_probe_in_pod(
             step=step,
             status=target_status,
             outcome="error",
-            detail="decoy web target has no address, so nothing was sent",
+            detail=f"{target} has no address, so nothing was sent",
         )
     name = f"attack-{step}"
     one = f"{pods}/{name}"
@@ -532,13 +549,14 @@ def _web_probe_in_pod(
         api_group=api_group,
         step=step,
         target_ip=target_ip,
-        port=WEB_PORT,
+        port=port,
+        requests=ai_request_set(step) if ai else None,
     )
     created, _text = runner_send("POST", pods, pod)
     if not 200 <= created < 300:
         return StepResult(step=step, status=created, outcome=_outcome(created))
 
-    phase, source, logs = "", "", ""
+    phase, source, logs, target_log = "", "", "", ""
     try:
         for _ in range(_WEB_POLLS):
             status, text = runner_send("GET", one, None)
@@ -555,6 +573,12 @@ def _web_probe_in_pod(
             pause(_POLL_SECONDS)
         if phase in ("Succeeded", "Failed"):
             _status, logs = runner_send("GET", f"{one}/log", None)
+            if keep_log is not None:
+                kept, text = runner_send("GET", f"{pods}/{target}/log", None)
+                if 200 <= kept < 300:
+                    keep_log(text)
+                else:
+                    target_log = f"{target} log not saved ({kept})"
     finally:
         try:
             cleaned, _body = runner_send("DELETE", one, None)
@@ -575,6 +599,8 @@ def _web_probe_in_pod(
     ]
     if not ok:
         parts.append(f"pod ended {phase or 'unknown'}")
+    if target_log:
+        parts.append(target_log)
     parts.append(f"cleanup {cleaned}")
     return StepResult(
         step=step,
@@ -582,6 +608,7 @@ def _web_probe_in_pod(
         outcome=_outcome(created) if ok else "error",
         detail="; ".join(parts),
         source=source,
+        account=f"account {DECOY_AI_ACCOUNT}" if step in ACCOUNT_STEPS else "",
     )
 
 
