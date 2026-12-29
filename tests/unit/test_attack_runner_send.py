@@ -25,7 +25,15 @@ class _Configuration:
     host = "https://api.example:6443"
 
     def auth_settings(self) -> dict[str, Any]:
-        return {"BearerToken": {}}
+        # The shape the installed Kubernetes client returns for a bearer token.
+        return {
+            "BearerToken": {
+                "type": "api_key",
+                "in": "header",
+                "key": "authorization",
+                "value": "Bearer runner-token",
+            }
+        }
 
 
 class _ApiClient:
@@ -36,10 +44,6 @@ class _ApiClient:
     def call_api(self, *args: Any, **kwargs: Any) -> None:
         raise AssertionError("the runner's requests must not go through call_api")
 
-    def update_params_for_auth(
-        self, headers: dict[str, str], querys: Any, auth_settings: Any, request_auth: Any = None
-    ) -> None:
-        headers["Authorization"] = "Bearer runner-token"
 
 
 def test_a_runner_request_goes_through_the_rest_client_with_its_credentials() -> None:
