@@ -15,6 +15,7 @@ the attack-step engine still refuses to run.
 from __future__ import annotations
 
 import json
+import re
 import time
 import traceback
 from collections.abc import Callable, Mapping
@@ -50,6 +51,7 @@ SHELL_COMMAND = ["sh", "-c", "echo tremor-shell-ok"]
 #: The pod's own lifetime cap, so it ends even if the delete never reaches the API server.
 SHELL_LIFETIME_SECONDS = 300
 _POLLS = 30
+_HANDSHAKE = re.compile(r"Handshake status (\d{3})")
 _POLL_SECONDS = 2.0
 
 
@@ -528,6 +530,11 @@ def live_exec(api_client: Any) -> ExecSend:
                 _headers=auth,
             )
         except ApiException as exc:
+            # A failed websocket handshake comes back as status 0, with the HTTP status in the
+            # reason. Only that number is kept, never the rest of the text.
+            match = _HANDSHAKE.search(str(exc.reason or ""))
+            if match is not None:
+                return int(match.group(1)), ""
             return int(exc.status or 0), ""
         return 200, str(output)
 
