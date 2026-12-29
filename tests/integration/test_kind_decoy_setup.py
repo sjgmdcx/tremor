@@ -31,9 +31,11 @@ def _kubectl(*args: str, data: str | None = None, check: bool = True) -> str:
         input=data,
         capture_output=True,
         text=True,
-        check=check,
+        check=False,
         timeout=180,
     )
+    if check and result.returncode != 0:
+        raise RuntimeError(f"kubectl {' '.join(args)} failed: {result.stderr.strip()}")
     return result.stdout.strip()
 
 
