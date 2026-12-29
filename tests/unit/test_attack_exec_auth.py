@@ -40,3 +40,18 @@ def test_the_exec_handshake_carries_the_decoy_authorization(
     with pytest.raises(_StopBeforeTheWire):
         live_exec(decoy)("range", "attack-shell", ["sh", "-c", "echo ok"])
     assert any(h.get("authorization") == "Bearer decoy-token" for h in seen["headers"])
+
+
+def test_a_refused_websocket_handshake_keeps_its_http_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The client reports a failed websocket handshake as status 0, with the HTTP status in the
+    # reason. That status is the answer the cluster gave, so it is kept.
+    from kubernetes.client.exceptions import ApiException
+
+    def refused(_func: Any, *_args: Any, **_kwargs: Any) -> None:
+        raise ApiException(status=0, reason="Handshake status 403 Forbidden -+-+- secret text")
+
+    decoy = ApiClient(Configuration(), header_name="Authorization", header_value="Bearer x")
+    monkeypatch.setattr(stream, "stream", refused)
+    assert live_exec(decoy)("range", "attack-shell", ["sh"]) == (403, "")
