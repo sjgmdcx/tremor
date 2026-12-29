@@ -11,7 +11,9 @@ from kubernetes.client import ApiClient, Configuration
 from tremor.attack_executor import live_exec
 
 
-def test_the_exec_handshake_carries_the_decoy_authorization(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_exec_handshake_carries_the_decoy_authorization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # The websocket handshake only sends headers passed to stream(), not the client's defaults.
     seen: dict[str, Any] = {}
 
