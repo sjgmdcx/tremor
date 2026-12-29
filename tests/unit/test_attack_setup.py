@@ -72,3 +72,70 @@ def test_probe_pod_has_no_token_no_privilege_and_the_probe_account() -> None:
     assert spec["hostNetwork"] is False
     assert spec["containers"][0]["securityContext"]["privileged"] is False
     assert spec["containers"][0]["securityContext"]["allowPrivilegeEscalation"] is False
+
+
+def test_the_namespace_is_created_with_the_attack_range_label_first() -> None:
+    from tremor.attack_setup import setup_plan
+
+    plan = setup_plan("range", api_group="tremor.example.io")
+    assert plan[0]["kind"] == "Namespace"
+    assert plan[0]["metadata"]["name"] == "range"
+    assert plan[0]["metadata"]["labels"] == {"tremor.example.io/attack-range": "decoys"}
+    assert plan[1]["kind"] == "NetworkPolicy"
+
+
+def test_the_bystander_account_exists_and_has_no_rights() -> None:
+    from tremor.attack_setup import decoy_identities
+
+    bystander = decoy_identities("range")["bystander"]
+    assert bystander["serviceAccount"]["metadata"]["name"] == "bystander"
+    assert bystander["serviceAccount"]["automountServiceAccountToken"] is False
+    assert bystander["roles"] == []
+    assert bystander["roleBindings"] == []
+
+
+def test_the_decoy_role_allows_pod_writes_but_not_secrets_or_token_requests() -> None:
+    from tremor.attack_setup import decoy_identities
+
+    (role,) = decoy_identities("range")["decoy"]["roles"]
+    rules = role["rules"]
+    pod_rule = next(r for r in rules if r["resources"] == ["pods"])
+    assert "create" in pod_rule["verbs"]
+    resources = {res for rule in rules for res in rule["resources"]}
+    assert "secrets" not in resources
+    assert not any("serviceaccounts" in res for res in resources)
+
+
+def test_a_dry_run_policy_limits_only_the_decoy_pod_writes() -> None:
+    from tremor.attack_setup import DECOY_SA, dry_run_policy
+
+    policy = dry_run_policy("range", api_group="tremor.example.io")
+    assert policy["kind"] == "ValidatingAdmissionPolicy"
+    rule = policy["spec"]["matchConstraints"]["resourceRules"][0]
+    assert rule["resources"] == ["pods"]
+    assert set(rule["operations"]) >= {"CREATE", "UPDATE", "PATCH", "DELETE"}
+    (condition,) = policy["spec"]["matchConditions"]
+    assert f"system:serviceaccount:range:{DECOY_SA}" in condition["expression"]
+    assert policy["spec"]["validations"][0]["expression"] == "request.dryRun == true"
+
+
+def test_the_dry_run_binding_is_scoped_to_the_decoy_namespace() -> None:
+    from tremor.attack_setup import dry_run_binding, dry_run_policy
+
+    policy = dry_run_policy("range", api_group="tremor.example.io")
+    binding = dry_run_binding("range", api_group="tremor.example.io")
+    assert binding["kind"] == "ValidatingAdmissionPolicyBinding"
+    assert binding["spec"]["policyName"] == policy["metadata"]["name"]
+    selector = binding["spec"]["matchResources"]["namespaceSelector"]["matchLabels"]
+    assert selector == {"kubernetes.io/metadata.name": "range"}
+    assert binding["spec"]["validationActions"] == ["Deny"]
+
+
+def test_the_full_plan_ends_with_the_probe_pod() -> None:
+    from tremor.attack_setup import setup_plan
+
+    plan = setup_plan("range", api_group="tremor.example.io")
+    assert plan[-1]["kind"] == "Pod"
+    assert plan[-1]["metadata"]["name"] == "tremor-probe"
+    kinds = [obj["kind"] for obj in plan]
+    assert kinds.index("ValidatingAdmissionPolicy") < kinds.index("Pod")
