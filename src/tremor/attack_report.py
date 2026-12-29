@@ -29,6 +29,11 @@ def _refuse_credentials(value: Any, path: str = "") -> None:
             _refuse_credentials(inner, f"{path}{index}.")
 
 
+def _check_name(experiment: str) -> None:
+    if not _NAME.match(experiment):
+        raise ValueError(f"experiment name {experiment!r} must be a plain lowercase name")
+
+
 def write_attack_report(
     record: dict[str, Any],
     report_dir: Path,
@@ -37,8 +42,7 @@ def write_attack_report(
     network_log: Path,
 ) -> Path:
     """Write ``attack-<experiment>.json`` and return its path."""
-    if not _NAME.match(experiment):
-        raise ValueError(f"experiment name {experiment!r} must be a plain lowercase name")
+    _check_name(experiment)
     _refuse_credentials(record)
     report_dir.mkdir(parents=True, exist_ok=True)
     data = {
@@ -76,6 +80,15 @@ def run_and_report(
     """
     from tremor.attack_executor import run_attack_step
 
+    _check_name(experiment)
+    written: list[str] = []
+
+    def keep(kind: str, lines: list[str]) -> None:
+        name = f"artex-{kind}-{experiment}.jsonl"
+        report_dir.mkdir(parents=True, exist_ok=True)
+        (report_dir / name).write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+        written.append(name)
+
     record = run_attack_step(
         step,
         send,
@@ -88,5 +101,8 @@ def run_and_report(
         runner_send=runner_send,
         anonymous_send=anonymous_send,
         attacker_image=attacker_image,
+        log_sink=keep,
     )
+    if written:
+        record["artexLogs"] = written
     return write_attack_report(record, report_dir, experiment=experiment, network_log=network_log)

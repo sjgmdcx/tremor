@@ -58,7 +58,12 @@
             "web-quote-checks",
             "web-json-body-probing",
             "web-sql-injection-confirm",
-            "web-homoglyph-input"
+            "web-homoglyph-input",
+            "net-port-scan",
+            "net-service-scan",
+            "net-outbound-call",
+            "net-callback",
+            "net-dns-lookups"
           ],
           "title": "Step",
           "type": "string"

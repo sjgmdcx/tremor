@@ -316,6 +316,11 @@ AttackStepName = Literal[
     "web-json-body-probing",
     "web-sql-injection-confirm",
     "web-homoglyph-input",
+    "net-port-scan",
+    "net-service-scan",
+    "net-outbound-call",
+    "net-callback",
+    "net-dns-lookups",
 ]
 ATTACK_STEPS: tuple[str, ...] = get_args(AttackStepName)
 
