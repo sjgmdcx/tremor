@@ -8,11 +8,33 @@ from types import SimpleNamespace
 
 import pytest
 
+from tremor import cli
 from tremor.cli import EXIT_USAGE, _run_attack_step
 
 
 def _args(tmp_path: Path, *, approved: bool) -> Namespace:
-    return Namespace(file=str(tmp_path / "x.yaml"), report_dir=str(tmp_path), approved=approved)
+    return Namespace(
+        file=str(tmp_path / "x.yaml"),
+        report_dir=str(tmp_path),
+        approved=approved,
+        approvals_dir=str(tmp_path),
+    )
+
+
+def _approved(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pass the approval checks, so the tests reach the checks that come after them."""
+    monkeypatch.setattr(cli, "require_approval", lambda _f, _d: SimpleNamespace(approved_by="s"))
+    config = SimpleNamespace(approvals=SimpleNamespace(allows=lambda _who: True))
+    monkeypatch.setattr(cli, "_tool_config_or_none", lambda: config)
+
+
+def _exp(namespace: str = "range") -> SimpleNamespace:
+    from tremor.schema import AttackStepFault
+
+    return SimpleNamespace(
+        fault=AttackStepFault(type="attack-step", step="list-secrets"),
+        blast_radius=SimpleNamespace(namespace=namespace),
+    )
 
 
 def test_an_attack_step_needs_approval(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -22,17 +44,28 @@ def test_an_attack_step_needs_approval(tmp_path: Path, capsys: pytest.CaptureFix
     assert "needs --approved" in capsys.readouterr().err
 
 
-def test_an_attack_step_refuses_without_probe_targets_before_touching_a_cluster(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_an_attack_step_needs_a_control_namespace_before_touching_a_cluster(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.delenv("TREMOR_ATTACK_PROBES", raising=False)
-    from tremor.schema import AttackStepFault
+    _approved(monkeypatch)
+    monkeypatch.delenv("TREMOR_ATTACK_CONTROL_NAMESPACE", raising=False)
+    code = _run_attack_step(_exp(), _args(tmp_path, approved=True))  # type: ignore[arg-type]
+    assert code == EXIT_USAGE
+    assert "TREMOR_ATTACK_CONTROL_NAMESPACE" in capsys.readouterr().err
 
-    exp = SimpleNamespace(
-        fault=AttackStepFault(type="attack-step", step="list-secrets"),
-        blast_radius=SimpleNamespace(namespace="range"),
-    )
-    code = _run_attack_step(exp, _args(tmp_path, approved=True))  # type: ignore[arg-type]
+
+def test_an_attack_step_refuses_without_probe_targets_before_touching_a_cluster(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _approved(monkeypatch)
+    monkeypatch.setenv("TREMOR_ATTACK_CONTROL_NAMESPACE", "control")
+    monkeypatch.setenv("TREMOR_PROBE_IMAGE", "probe:latest")
+    monkeypatch.delenv("TREMOR_ATTACK_PROBES", raising=False)
+    code = _run_attack_step(_exp(), _args(tmp_path, approved=True))  # type: ignore[arg-type]
     assert code == EXIT_USAGE
     assert "no probe targets" in capsys.readouterr().err
 

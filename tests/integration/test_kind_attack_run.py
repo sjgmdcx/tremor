@@ -20,6 +20,7 @@ from kubernetes.client import ApiClient
 
 from tremor.apigroup import api_group
 from tremor.attack_executor import decoy_configuration, live_send
+from tremor.attack_probe_pod import pod_probes
 from tremor.attack_run import run_attack_experiment
 from tremor.attack_setup import DECOY_SA, setup_plan
 from tremor.kube import api_client
@@ -30,6 +31,8 @@ pytestmark = pytest.mark.skipif(
 )
 
 AGNHOST = "registry.k8s.io/e2e-test-images/agnhost:2.45"
+#: The probe script needs python3. Any image with it will do.
+PROBE_IMAGE = "python:3.13-alpine"
 RANGE = "range-run"
 LISTENER = "listener-run"
 
@@ -102,16 +105,25 @@ def test_the_decoy_account_is_refused_and_the_report_says_so(
     assert labels.get(f"{api_group()}/attack-range") == "decoys"
     ip = _kubectl("-n", LISTENER, "get", "pod", "target", "-o", "jsonpath={.status.podIP}").strip()
 
+    # The control probe runs in the listener's namespace, which has no deny-all policy, so the
+    # target must answer there for the isolation check to pass.
+    probe = pod_probes(
+        k8s.CoreV1Api(runner),
+        RANGE,
+        LISTENER,
+        image=PROBE_IMAGE,
+        targets=[("listener", ip, 8080)],
+    )
     report = run_attack_experiment(
         "list-secrets",
         RANGE,
         send=send,
         api_group=api_group(),
-        targets=[("listener", ip, 8080)],
         labels=labels,
         experiment="kind-list-secrets",
         report_dir=tmp_path,
         network_log=tmp_path / "network.jsonl",
+        probe=probe,
     )
     data = json.loads(report.read_text(encoding="utf-8"))
     assert data["steps"][0]["outcome"] in {"refused", "allowed"}

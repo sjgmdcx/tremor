@@ -132,14 +132,12 @@ def test_the_dry_run_binding_is_scoped_to_the_decoy_namespace() -> None:
     assert binding["spec"]["validationActions"] == ["Deny"]
 
 
-def test_the_full_plan_ends_with_the_probe_pod() -> None:
+def test_the_plan_holds_no_pod_because_each_run_makes_its_own_probe_pods() -> None:
     from tremor.attack_setup import setup_plan
 
     plan = setup_plan("range", api_group="tremor.example.io")
-    assert plan[-1]["kind"] == "Pod"
-    assert plan[-1]["metadata"]["name"] == "tremor-probe"
-    kinds = [obj["kind"] for obj in plan]
-    assert kinds.index("ValidatingAdmissionPolicy") < kinds.index("Pod")
+    assert all(obj["kind"] != "Pod" for obj in plan)
+    assert plan[-1]["kind"] == "ValidatingAdmissionPolicyBinding"
 
 
 def test_extra_objects_for_a_step_come_after_the_identities_and_before_the_policy() -> None:

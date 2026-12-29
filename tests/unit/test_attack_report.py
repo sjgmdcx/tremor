@@ -43,6 +43,7 @@ def test_the_experiment_name_must_be_a_plain_file_name(tmp_path: Path) -> None:
 
 
 def test_a_run_writes_its_report_and_returns_its_path(tmp_path: Path) -> None:
+    from tremor.attack_guard import Probe
     from tremor.attack_report import run_and_report
 
     def send(method: str, path: str, body: object) -> tuple[int, str]:
@@ -55,7 +56,8 @@ def test_a_run_writes_its_report_and_returns_its_path(tmp_path: Path) -> None:
         "range",
         labels,
         api_group="tremor.example.github.io",
-        probes=[("the internet", False)],
+        decoy=[Probe("the internet", "1.1.1.1", 443, "unreachable")],
+        control=[Probe("the internet", "1.1.1.1", 443, "reachable")],
         experiment="list-secrets-check",
         report_dir=tmp_path,
         network_log=tmp_path / "network.jsonl",

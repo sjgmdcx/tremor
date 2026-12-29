@@ -868,10 +868,14 @@ def sink_problem(args: argparse.Namespace, tool_config: ToolConfig) -> str | Non
 def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     """Build a decoy range, run one built-in attack step inside it, then take the range away.
 
-    Only an approved run goes ahead. The range is created from the setup plan, its undo step is
-    written to the fault ledger before anything is created, and it is removed when the run ends.
-    The decoy's token is requested for ten minutes and held in memory only. Probe targets come
-    from TREMOR_ATTACK_PROBES (name=host:port, comma separated), never from the experiment.
+    The same approval checks as every other fault apply: the approval record must match the
+    file's bytes, and its approver must be on the list in the tool config. The range is
+    created from the setup plan, and its undo step is written to the fault ledger before
+    anything is created, so it is removed even if the run is killed. The decoy's token lasts
+    ten minutes and is held in memory only. The probe targets, the control namespace and the
+    probe image come from the environment, not the experiment: TREMOR_ATTACK_PROBES
+    (name=host:port, comma separated), TREMOR_ATTACK_CONTROL_NAMESPACE and TREMOR_PROBE_IMAGE
+    (needs python3).
     """
     import os
     import uuid
@@ -884,6 +888,7 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     from tremor.apigroup import api_group
     from tremor.attack_executor import decoy_configuration, live_send
     from tremor.attack_guard import PROTECTED_NAMESPACES, GuardError
+    from tremor.attack_probe_pod import pod_probes
     from tremor.attack_run import parse_probe_targets, run_attack_experiment
     from tremor.attack_setup import namespace_object, setup_plan
     from tremor.decoy_setup import (
@@ -903,6 +908,40 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     if not isinstance(exp.fault, AttackStepFault):
         print("refused: not an attack-step experiment", file=sys.stderr)
         return EXIT_USAGE
+    tool_config = _tool_config_or_none()
+    if tool_config is None:
+        return EXIT_USAGE
+    try:
+        approved_by = require_approval(args.file, args.approvals_dir).approved_by
+    except ApprovalError as exc:
+        print(f"not approved: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    if not tool_config.approvals.allows(approved_by):
+        print(
+            f"not approved: {approved_by!r} is not in approvals.approvers in the tool "
+            f"config ({default_config_path()}); someone on that list must approve it",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    namespace = exp.blast_radius.namespace
+    if namespace in PROTECTED_NAMESPACES:
+        print(f"refused: {namespace} is a protected namespace; nothing was run", file=sys.stderr)
+        return EXIT_USAGE
+    control_namespace = os.environ.get("TREMOR_ATTACK_CONTROL_NAMESPACE", "")
+    probe_image = os.environ.get("TREMOR_PROBE_IMAGE", "")
+    if not control_namespace or control_namespace == namespace:
+        print(
+            "refused: TREMOR_ATTACK_CONTROL_NAMESPACE must name a namespace other than the "
+            "decoy namespace, with no deny-all policy; nothing was run",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    if not probe_image:
+        print(
+            "refused: TREMOR_PROBE_IMAGE must name an image with python3; nothing was run",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
     try:
         targets = parse_probe_targets(os.environ.get("TREMOR_ATTACK_PROBES", ""))
     except ValueError as exc:
@@ -913,13 +952,6 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
             "refused: no probe targets were given, so isolation is not shown; nothing was run",
             file=sys.stderr,
         )
-        return EXIT_USAGE
-    namespace = exp.blast_radius.namespace
-    if namespace in PROTECTED_NAMESPACES:
-        print(f"refused: {namespace} is a protected namespace; nothing was run", file=sys.stderr)
-        return EXIT_USAGE
-    tool_config = _tool_config_or_none()
-    if tool_config is None:
         return EXIT_USAGE
     context = getattr(args, "context", None)
     try:
@@ -944,8 +976,6 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     ledger = _ledger_preflight(context, args.ledger_namespace, tool_config)
     if ledger is None:
         return EXIT_USAGE
-    namespace_of_ledger = args.ledger_namespace or default_ledger_namespace(tool_config)
-
     group = api_group()
     fault = ledger.open(
         run_id=uuid.uuid4().hex[:12], experiment=exp, engine="attack-step", context=context
@@ -966,16 +996,17 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
         token = mint_decoy_token(core, namespace)
         host = client.configuration.host
         decoy = ApiClient(decoy_configuration(host, ca_file=client.configuration.ssl_ca_cert))
+        probe = pod_probes(core, namespace, control_namespace, image=probe_image, targets=targets)
         path = run_attack_experiment(
             exp.fault.step,
             namespace,
             send=live_send(decoy.rest_client, host, token),
             api_group=group,
-            targets=targets,
             labels=labels,
             experiment=stem,
             report_dir=report_dir,
             network_log=report_dir / f"network-{stem}.jsonl",
+            probe=probe,
         )
         print(f"attack report written: {path}")
     except GuardError as exc:
@@ -991,7 +1022,7 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
             fault.close()
         else:
             fault.leave_open(detail)
-            print(f"run: tremor recover --ledger-namespace {namespace_of_ledger}", file=sys.stderr)
+            print(f"run: tremor recover --ledger-namespace {fault.location}", file=sys.stderr)
             code = EXIT_RUN_FAILED
     return code
 

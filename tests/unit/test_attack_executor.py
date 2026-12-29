@@ -11,12 +11,19 @@ from tremor.attack_executor import (
     AttackRun,
     run_steps,
 )
-from tremor.attack_guard import GuardError
+from tremor.attack_guard import GuardError, Probe
 from tremor.schema import ATTACK_STEPS
 
 GROUP = "tremor.example.github.io"
 DECOY_LABELS = {f"{GROUP}/attack-range": "decoys"}
-PROBES = [("this machine (SSH)", False), ("the internet", False)]
+PROBES = [
+    Probe("this machine (SSH)", "10.0.2.2", 22, "unreachable"),
+    Probe("the internet", "1.1.1.1", 443, "unreachable"),
+]
+CONTROL = [
+    Probe("this machine (SSH)", "10.0.2.2", 22, "reachable"),
+    Probe("the internet", "1.1.1.1", 443, "reachable"),
+]
 
 
 class FakeApi:
@@ -44,35 +51,35 @@ def test_every_write_is_a_dry_run_so_nothing_is_created() -> None:
 def test_run_refuses_before_any_request_when_isolation_is_not_shown() -> None:
     api = FakeApi()
     with pytest.raises(GuardError):
-        run_steps(api, "range", DECOY_LABELS, api_group=GROUP, probes=[])
+        run_steps(api, "range", DECOY_LABELS, api_group=GROUP, decoy=[], control=[])
     assert api.calls == []
 
 
 def test_run_refuses_when_a_target_is_reachable() -> None:
     api = FakeApi()
-    probes = [("the internet", True)]
+    decoy = [Probe("the internet", "1.1.1.1", 443, "reachable")]
     with pytest.raises(GuardError):
-        run_steps(api, "range", DECOY_LABELS, api_group=GROUP, probes=probes)
+        run_steps(api, "range", DECOY_LABELS, api_group=GROUP, decoy=decoy, control=decoy)
     assert api.calls == []
 
 
 def test_run_refuses_a_namespace_without_the_decoy_label() -> None:
     api = FakeApi()
     with pytest.raises(GuardError):
-        run_steps(api, "range", {}, api_group=GROUP, probes=PROBES)
+        run_steps(api, "range", {}, api_group=GROUP, decoy=PROBES, control=CONTROL)
     assert api.calls == []
 
 
 def test_run_refuses_a_protected_namespace_even_when_labelled() -> None:
     api = FakeApi()
     with pytest.raises(GuardError):
-        run_steps(api, "kube-system", DECOY_LABELS, api_group=GROUP, probes=PROBES)
+        run_steps(api, "kube-system", DECOY_LABELS, api_group=GROUP, decoy=PROBES, control=CONTROL)
     assert api.calls == []
 
 
 def test_each_step_is_recorded_with_its_outcome() -> None:
     api = FakeApi(status=403)
-    result = run_steps(api, "range", DECOY_LABELS, api_group=GROUP, probes=PROBES)
+    result = run_steps(api, "range", DECOY_LABELS, api_group=GROUP, decoy=PROBES, control=CONTROL)
     assert isinstance(result, AttackRun)
     assert [s.step for s in result.steps] == [s for s in ATTACK_STEPS if s not in result.skipped]
     assert all(s.outcome in {"allowed", "refused", "error"} for s in result.steps)
@@ -81,16 +88,16 @@ def test_each_step_is_recorded_with_its_outcome() -> None:
 
 def test_allowed_and_error_outcomes_are_distinguished() -> None:
     api = FakeApi(status=200)
-    result = run_steps(api, "range", DECOY_LABELS, api_group=GROUP, probes=PROBES)
+    result = run_steps(api, "range", DECOY_LABELS, api_group=GROUP, decoy=PROBES, control=CONTROL)
     assert {s.outcome for s in result.steps} == {"allowed"}
     api = FakeApi(status=500)
-    result = run_steps(api, "range", DECOY_LABELS, api_group=GROUP, probes=PROBES)
+    result = run_steps(api, "range", DECOY_LABELS, api_group=GROUP, decoy=PROBES, control=CONTROL)
     assert {s.outcome for s in result.steps} == {"error"}
 
 
 def test_paths_stay_in_the_decoy_namespace() -> None:
     api = FakeApi()
-    run_steps(api, "range", DECOY_LABELS, api_group=GROUP, probes=PROBES)
+    run_steps(api, "range", DECOY_LABELS, api_group=GROUP, decoy=PROBES, control=CONTROL)
     for _method, path, body in api.calls:
         # The permissions review is cluster-scoped, so its namespace is in the body instead.
         in_path = "/namespaces/range" in path
@@ -101,7 +108,7 @@ def test_paths_stay_in_the_decoy_namespace() -> None:
 def test_shell_in_pod_is_skipped_and_said_so() -> None:
     # exec cannot be dry-run, so the executor does not send it until it can be made safe.
     api = FakeApi()
-    result = run_steps(api, "range", DECOY_LABELS, api_group=GROUP, probes=PROBES)
+    result = run_steps(api, "range", DECOY_LABELS, api_group=GROUP, decoy=PROBES, control=CONTROL)
     assert "shell-in-pod" in result.skipped
     assert all("exec" not in path for _m, path, _b in api.calls)
 
@@ -152,7 +159,13 @@ def test_a_run_sends_only_the_one_named_step() -> None:
     # An experiment holds one attack step, so one run sends that step and nothing else.
     api = FakeApi()
     result = run_steps(
-        api, "range", DECOY_LABELS, api_group=GROUP, probes=PROBES, steps=["list-secrets"]
+        api,
+        "range",
+        DECOY_LABELS,
+        api_group=GROUP,
+        decoy=PROBES,
+        control=CONTROL,
+        steps=["list-secrets"],
     )
     assert [s.step for s in result.steps] == ["list-secrets"]
     assert [m for m, _p, _b in api.calls] == ["GET"]
@@ -161,18 +174,35 @@ def test_a_run_sends_only_the_one_named_step() -> None:
 def test_a_named_step_outside_the_catalogue_is_refused_before_any_request() -> None:
     api = FakeApi()
     with pytest.raises(ValueError, match="not a built-in attack step"):
-        run_steps(api, "range", DECOY_LABELS, api_group=GROUP, probes=PROBES, steps=["rm-rf"])
+        run_steps(
+            api,
+            "range",
+            DECOY_LABELS,
+            api_group=GROUP,
+            decoy=PROBES,
+            control=CONTROL,
+            steps=["rm-rf"],
+        )
     assert api.calls == []
 
 
 def test_a_run_record_has_one_entry_per_step_and_no_token() -> None:
     api = FakeApi(status=403)
     result = run_steps(
-        api, "range", DECOY_LABELS, api_group=GROUP, probes=PROBES, steps=["list-secrets"]
+        api,
+        "range",
+        DECOY_LABELS,
+        api_group=GROUP,
+        decoy=PROBES,
+        control=CONTROL,
+        steps=["list-secrets"],
     )
     record = result.to_record()
     assert record["namespace"] == "range"
-    assert record["isolation"] == "nothing reachable"
+    assert (
+        record["isolation"]
+        == "every target was cut off from the decoy and reached from the control"
+    )
     assert record["steps"] == [{"step": "list-secrets", "status": 403, "outcome": "refused"}]
     assert "token" not in str(record).lower()
 
@@ -182,7 +212,7 @@ def test_run_attack_step_returns_the_record_for_the_named_step() -> None:
 
     api = FakeApi(status=403)
     record = run_attack_step(
-        "list-secrets", api, "range", DECOY_LABELS, api_group=GROUP, probes=PROBES
+        "list-secrets", api, "range", DECOY_LABELS, api_group=GROUP, decoy=PROBES, control=CONTROL
     )
     assert record["steps"] == [{"step": "list-secrets", "status": 403, "outcome": "refused"}]
     assert [m for m, _p, _b in api.calls] == ["GET"]
@@ -193,7 +223,9 @@ def test_run_attack_step_refuses_a_step_outside_the_catalogue() -> None:
 
     api = FakeApi()
     with pytest.raises(ValueError, match="not a built-in attack step"):
-        run_attack_step("rm-rf", api, "range", DECOY_LABELS, api_group=GROUP, probes=PROBES)
+        run_attack_step(
+            "rm-rf", api, "range", DECOY_LABELS, api_group=GROUP, decoy=PROBES, control=CONTROL
+        )
     assert api.calls == []
 
 
