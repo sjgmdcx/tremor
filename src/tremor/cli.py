@@ -875,7 +875,8 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     ten minutes and is held in memory only. The probe targets, the control namespace and the
     probe image come from the environment, not the experiment: TREMOR_ATTACK_PROBES
     (name=host:port, comma separated), TREMOR_ATTACK_CONTROL_NAMESPACE and TREMOR_PROBE_IMAGE
-    (needs python3).
+    (needs python3). The web steps also need TREMOR_DECOY_WEB_IMAGE, an image with Python and
+    Tremor installed, for the decoy site.
     """
     import os
     import uuid
@@ -904,10 +905,12 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
         delete_decoy_range_undoer,
         mint_decoy_token,
     )
+    from tremor.decoy_web import web_target_plan
     from tremor.engines.base import EngineError
     from tremor.kube import api_client
     from tremor.ledger import RESOLVED
     from tremor.schema import AttackStepFault
+    from tremor.web_probes import WEB_STEPS
 
     if not args.approved:
         print("refused: an attack-step run needs --approved; nothing was run", file=sys.stderr)
@@ -936,6 +939,14 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
         return EXIT_USAGE
     control_namespace = os.environ.get("TREMOR_ATTACK_CONTROL_NAMESPACE", "")
     probe_image = os.environ.get("TREMOR_PROBE_IMAGE", "")
+    web_image = os.environ.get("TREMOR_DECOY_WEB_IMAGE", "")
+    if exp.fault.step in WEB_STEPS and not web_image:
+        print(
+            "refused: TREMOR_DECOY_WEB_IMAGE must name an image with Python and Tremor; "
+            "nothing was run",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
     if not control_namespace or control_namespace == namespace:
         print(
             "refused: TREMOR_ATTACK_CONTROL_NAMESPACE must name a namespace other than the "
@@ -996,6 +1007,8 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     code = EXIT_OK
     try:
         extra = shell_step_objects(namespace) if exp.fault.step == "shell-in-pod" else []
+        if exp.fault.step in WEB_STEPS:
+            extra = [*extra, *web_target_plan(namespace, api_group=group, image=web_image)]
         apply_setup(
             setup_plan(namespace, api_group=group, extra=extra),
             lambda obj: utils.create_from_dict(client, obj),  # type: ignore[no-untyped-call]
@@ -1022,6 +1035,7 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
             exec_send=live_exec(decoy),
             runner_send=live_runner_send(client),
             anonymous_send=live_anonymous_send(decoy.rest_client, host),
+            attacker_image=probe_image,
         )
         print(f"attack report written: {path}")
     except GuardError as exc:
