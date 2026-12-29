@@ -14,7 +14,7 @@ from collections.abc import Iterator
 
 import pytest
 
-from tremor.attack_setup import DECOY_SA, PROBE_SA, setup_plan
+from tremor.attack_setup import DECOY_SA, PROBE_SA, dry_run_name, setup_plan
 from tremor.decoy_setup import apply_setup
 
 pytestmark = pytest.mark.skipif(
@@ -47,11 +47,17 @@ def applied() -> Iterator[None]:
     count = apply_setup(setup_plan(NAMESPACE), _apply)
     assert count == len(setup_plan(NAMESPACE))
     yield
-    subprocess.run(  # noqa: S603
-        ["kubectl", "delete", "namespace", NAMESPACE, "--wait=false"],  # noqa: S607
-        check=False,
-        capture_output=True,
-    )
+    # The admission policy and its binding are cluster-scoped, so the namespace alone is not enough.
+    for args in (
+        ["delete", "validatingadmissionpolicybinding", dry_run_name(NAMESPACE)],
+        ["delete", "validatingadmissionpolicy", dry_run_name(NAMESPACE)],
+        ["delete", "namespace", NAMESPACE, "--wait=false"],
+    ):
+        subprocess.run(  # noqa: S603
+            ["kubectl", *args],  # noqa: S607
+            check=False,
+            capture_output=True,
+        )
 
 
 def _can(account: str, verb: str, resource: str) -> bool:
