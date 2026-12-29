@@ -26,8 +26,10 @@ def test_an_attack_step_refuses_without_probe_targets_before_touching_a_cluster(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.delenv("TREMOR_ATTACK_PROBES", raising=False)
+    from tremor.schema import AttackStepFault
+
     exp = SimpleNamespace(
-        fault=SimpleNamespace(step="list-secrets"),
+        fault=AttackStepFault(type="attack-step", step="list-secrets"),
         blast_radius=SimpleNamespace(namespace="range"),
     )
     code = _run_attack_step(exp, _args(tmp_path, approved=True))  # type: ignore[arg-type]
