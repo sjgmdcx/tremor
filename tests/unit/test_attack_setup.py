@@ -72,3 +72,22 @@ def test_probe_pod_has_no_token_no_privilege_and_the_probe_account() -> None:
     assert spec["hostNetwork"] is False
     assert spec["containers"][0]["securityContext"]["privileged"] is False
     assert spec["containers"][0]["securityContext"]["allowPrivilegeEscalation"] is False
+
+
+def test_decoy_role_allows_a_binding_to_cluster_admin_only_inside_the_namespace() -> None:
+    ids = decoy_identities("range")
+    rules = [rule for role in ids["decoy"]["roles"] for rule in role["rules"]]
+    binding_rules = [
+        rule
+        for rule in rules
+        if "rolebindings" in rule["resources"] and "create" in rule["verbs"]
+    ]
+    assert binding_rules, "the decoy needs create on rolebindings to attempt the step"
+    bind_rules = [rule for rule in rules if "clusterroles" in rule["resources"]]
+    assert bind_rules, "a binding to cluster-admin needs the bind verb on it"
+    for rule in bind_rules:
+        assert rule["verbs"] == ["bind"]
+        assert rule["resourceNames"] == ["cluster-admin"]
+    for binding in ids["decoy"]["roleBindings"]:
+        assert binding["kind"] == "RoleBinding"
+        assert binding["metadata"]["namespace"] == "range"
