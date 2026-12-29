@@ -76,16 +76,17 @@ def server() -> Iterator[tuple[str, list[str]]]:
     httpd = make_server("127.0.0.1", 0, lines.append, now=lambda: FIXED)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
-    host, port = httpd.server_address[:2]
     try:
-        yield f"http://{host}:{port}", lines
+        yield f"http://127.0.0.1:{httpd.server_port}", lines
     finally:
         httpd.shutdown()
         httpd.server_close()
 
 
 def _request(url: str, method: str = "GET") -> int:
-    req = urllib.request.Request(url, method=method, headers={"User-Agent": "probe-test"})
+    req = urllib.request.Request(  # noqa: S310
+        url, method=method, headers={"User-Agent": "probe-test"}
+    )
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310
             return int(resp.status)
@@ -144,7 +145,9 @@ def test_the_target_pod_is_unprivileged_has_no_token_and_no_rights() -> None:
 
 def test_only_attacker_pods_may_reach_the_target() -> None:
     ingress = [
-        o for o in _by_kind(_target_objects(), "NetworkPolicy") if "Ingress" in o["spec"]["policyTypes"]
+        o
+        for o in _by_kind(_target_objects(), "NetworkPolicy")
+        if "Ingress" in o["spec"]["policyTypes"]
     ]
     (policy,) = ingress
     spec = policy["spec"]
@@ -156,7 +159,9 @@ def test_only_attacker_pods_may_reach_the_target() -> None:
 
 def test_attacker_egress_is_opened_to_the_target_alone() -> None:
     egress = [
-        o for o in _by_kind(_target_objects(), "NetworkPolicy") if "Egress" in o["spec"]["policyTypes"]
+        o
+        for o in _by_kind(_target_objects(), "NetworkPolicy")
+        if "Egress" in o["spec"]["policyTypes"]
     ]
     (policy,) = egress
     spec = policy["spec"]
