@@ -19,14 +19,17 @@ class _StopBeforeTheWire(Exception):
     """Raised where the request would leave the process, so the test ends there."""
 
 
-def test_the_exec_handshake_carries_the_decoy_authorization(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_exec_handshake_carries_the_decoy_authorization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     seen: dict[str, Any] = {}
     decoy = ApiClient(
         Configuration(), header_name="Authorization", header_value="Bearer decoy-token"
     )
 
-    def capture_call_api(*_args: Any, **kwargs: Any) -> None:
-        seen.update(kwargs)
+    def capture_call_api(*args: Any, **kwargs: Any) -> None:
+        # The generated method passes its header parameters as one of its positional arguments.
+        seen["headers"] = [a for a in (*args, *kwargs.values()) if isinstance(a, dict)]
         raise _StopBeforeTheWire
 
     def run_the_real_method(func: Any, *args: Any, **kwargs: Any) -> None:
@@ -36,4 +39,4 @@ def test_the_exec_handshake_carries_the_decoy_authorization(monkeypatch: pytest.
     monkeypatch.setattr(stream, "stream", run_the_real_method)
     with pytest.raises(_StopBeforeTheWire):
         live_exec(decoy)("range", "attack-shell", ["sh", "-c", "echo ok"])
-    assert seen["header_params"]["authorization"] == "Bearer decoy-token"
+    assert any(h.get("authorization") == "Bearer decoy-token" for h in seen["headers"])

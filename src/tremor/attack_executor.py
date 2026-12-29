@@ -508,7 +508,7 @@ def live_exec(api_client: Any) -> ExecSend:
     from kubernetes.client.exceptions import ApiException
 
     core = CoreV1Api(api_client)
-    # The websocket handshake sends only the headers given to stream(), not the client's own.
+    # The generated method takes its headers as _headers; the handshake sends only those.
     auth = {
         k.lower(): v for k, v in api_client.default_headers.items() if k.lower() == "authorization"
     }
@@ -525,7 +525,7 @@ def live_exec(api_client: Any) -> ExecSend:
                 stdin=False,
                 stdout=True,
                 tty=False,
-                headers=auth,
+                _headers=auth,
             )
         except ApiException as exc:
             return int(exc.status or 0), ""
