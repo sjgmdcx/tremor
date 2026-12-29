@@ -140,3 +140,15 @@ def test_the_full_plan_ends_with_the_probe_pod() -> None:
     assert plan[-1]["metadata"]["name"] == "tremor-probe"
     kinds = [obj["kind"] for obj in plan]
     assert kinds.index("ValidatingAdmissionPolicy") < kinds.index("Pod")
+
+
+def test_extra_objects_for_a_step_come_after_the_identities_and_before_the_policy() -> None:
+    from tremor.attack_setup import setup_plan
+
+    extra = {"kind": "Role", "metadata": {"name": "shell-step"}}
+    plan = setup_plan("range", api_group="tremor.example.io", extra=[extra])
+    kinds = [obj["kind"] for obj in plan]
+    assert plan.index(extra) < kinds.index("ValidatingAdmissionPolicy")
+    assert plan.index(extra) > kinds.index("ServiceAccount")
+    base = setup_plan("range", api_group="tremor.example.io")
+    assert extra not in base
