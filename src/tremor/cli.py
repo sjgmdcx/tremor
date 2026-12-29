@@ -888,6 +888,9 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
 
     from tremor.apigroup import api_group
     from tremor.attack_executor import (
+        FAKE_SHELL_STEP,
+        FAKE_WRITE_STEP,
+        break_in_step_objects,
         decoy_configuration,
         live_anonymous_send,
         live_exec,
@@ -1006,7 +1009,12 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     report_dir = Path(args.report_dir)
     code = EXIT_OK
     try:
-        extra = shell_step_objects(namespace) if exp.fault.step == "shell-in-pod" else []
+        if exp.fault.step == "shell-in-pod":
+            extra = shell_step_objects(namespace)
+        elif exp.fault.step in (FAKE_SHELL_STEP, FAKE_WRITE_STEP):
+            extra = break_in_step_objects(namespace)
+        else:
+            extra = []
         if exp.fault.step in WEB_STEPS:
             extra = [*extra, *web_target_plan(namespace, api_group=group, image=web_image)]
         apply_setup(

@@ -46,7 +46,7 @@ class FakeCluster:
         self.calls.append((method, path))
         if method == "POST" and path == POD_PATH:
             return self.create, ""
-        if method == "GET" and path.startswith(POD_PATH) and path.count("/") == 5:
+        if method == "GET" and path.startswith(POD_PATH + "/"):
             return 200, json.dumps({"status": {"phase": "Running"}})
         if method == "DELETE":
             return self.delete, ""
@@ -170,6 +170,4 @@ def test_the_break_in_objects_reach_the_setup_plan_only_when_passed_as_extra() -
     plain = setup_plan("range", api_group=GROUP)
     with_break_in = setup_plan("range", api_group=GROUP, extra=break_in_step_objects("range"))
     assert not any(o.get("metadata", {}).get("name") == "tremor-decoy-break-in" for o in plain)
-    assert any(
-        o.get("metadata", {}).get("name") == "tremor-decoy-break-in" for o in with_break_in
-    )
+    assert any(o.get("metadata", {}).get("name") == "tremor-decoy-break-in" for o in with_break_in)

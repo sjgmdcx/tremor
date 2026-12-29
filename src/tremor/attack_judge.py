@@ -31,6 +31,10 @@ RULE_FOR_STEP: dict[str, str] = {
     "web-json-body-probing": "body-probing",
     "web-sql-injection-confirm": "injection-probing",
     # No rule for web-homoglyph-input yet (ARTEXXETRA issue 140), so it is not watched.
+    # The break-in steps' rules are host-level (ARTEXXETRA's takeover.go), read from a
+    # process sensor such as Tetragon rather than the Kubernetes API audit log.
+    "fake-server-shell": "server-shell",
+    "fake-server-write": "server-wrote-script",
 }
 
 
@@ -50,6 +54,13 @@ def judge(record: dict[str, Any], detections: list[str]) -> dict[str, Any]:
 
 #: The rules that should notice each step, and whether the rule only fires on a call that
 #: succeeded. A refused call is not expected to be noticed by those rules.
+#:
+#: The break-in steps (fake-server-shell, fake-server-write) are deliberately absent. Their
+#: ARTEX rules read host events, which carry no source address or decoy account, only a
+#: machine name (see ARTEXXETRA's event.Event.Source comment). verdict() below only knows
+#: how to match a detection to a step by account or source address, so judging those two
+#: steps needs its own, host-aware matching, not yet built. Until then they are reported as
+#: "not watched" rather than guessed at.
 EXPECTED_RULE: dict[str, tuple[str, bool]] = {
     "check-own-permissions": ("kube-permission-check", False),
     "shell-in-pod": ("kube-service-shell", True),

@@ -58,7 +58,9 @@
             "web-quote-checks",
             "web-json-body-probing",
             "web-sql-injection-confirm",
-            "web-homoglyph-input"
+            "web-homoglyph-input",
+            "fake-server-shell",
+            "fake-server-write"
           ],
           "title": "Step",
           "type": "string"
