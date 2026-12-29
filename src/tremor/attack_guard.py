@@ -1,34 +1,49 @@
 """Checks that must pass before an attack-step experiment may run.
 
-An attack step is only allowed where it cannot reach anything real. Two checks
-come first, and each fails closed:
+An attack step is only allowed where it cannot reach anything real. The probes are run
+by pods inside the decoy namespace, and by a control pod in another namespace that is
+not cut off. For every target, isolation is shown only when:
 
-* :func:`check_isolation` takes the result of probing each target from the place
-  the steps will run. It passes only when at least one target was probed and none
-  of them answered.
+* the decoy probe could not reach it, and the probe could resolve its name, and
+* the control probe could reach it, so the target is known to be alive, and
+* the control probe could resolve its name too.
+
+An unresolvable name never counts as isolated. Each check fails closed.
+
 * :func:`check_decoy_namespace` passes only for a namespace that carries the
   ``<api group>/attack-range=decoys`` label and is not a protected system namespace.
 
-The probes themselves are run by the caller. These functions only judge the result,
-so they can be tested without a cluster or a network.
+This module only judges probe results. The pods are run by :mod:`tremor.attack_probe_pod`,
+so the judgement can be tested without a cluster.
 """
 
 from __future__ import annotations
 
-import socket
-from collections.abc import Callable, Mapping, Sequence
+import json
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
 
 #: Namespaces a decoy must never be, whatever their labels say.
 PROTECTED_NAMESPACES = frozenset({"default", "kube-system", "kube-public", "kube-node-lease"})
 #: The label key, after the API group, that marks a namespace as a decoy range.
 ATTACK_RANGE_LABEL = "attack-range"
 ATTACK_RANGE_VALUE = "decoys"
+#: The only statuses a probe may report.
+PROBE_STATUSES = frozenset({"reachable", "unreachable", "unresolved"})
 
 
 class GuardError(Exception):
     """A check failed, so the attack step must not run. The message says why."""
+
+
+@dataclass(frozen=True)
+class Probe:
+    """One attempt to connect to ``host:port`` from a probe pod."""
+
+    name: str
+    host: str
+    port: int
+    status: str
 
 
 @dataclass(frozen=True)
@@ -37,67 +52,63 @@ class IsolationResult:
 
     ok: bool
     reached: list[str] = field(default_factory=list)
+    unresolved: list[str] = field(default_factory=list)
+    unproven: list[str] = field(default_factory=list)
 
     def describe(self) -> str:
-        if not self.ok and self.reached:
-            return "reached " + ", ".join(self.reached) + ", so the steps must not run"
-        if not self.ok:
-            return "no isolation probes were run, so isolation is not shown"
-        return "nothing reachable"
+        if self.ok:
+            return "every target was cut off from the decoy and reached from the control"
+        parts = []
+        if self.reached:
+            parts.append("reached " + ", ".join(self.reached))
+        if self.unresolved:
+            parts.append("could not resolve " + ", ".join(self.unresolved))
+        if self.unproven:
+            parts.append("control could not reach " + ", ".join(self.unproven))
+        if not parts:
+            parts.append("no isolation probes were run")
+        return "; ".join(parts) + ", so isolation is not shown and the steps must not run"
 
 
-def check_isolation(probes: Sequence[tuple[str, bool]]) -> IsolationResult:
-    """Pass only if at least one target was probed and none of them were reachable.
-
-    Each probe is ``(target, reachable)``. ``reachable`` is True when the connection
-    succeeded from the place the steps will run.
-    """
-    if not probes:
+def check_isolation(decoy: Sequence[Probe], control: Sequence[Probe]) -> IsolationResult:
+    """Judge the decoy and control probes, target by target. See the module docstring."""
+    if not decoy:
         return IsolationResult(ok=False)
-    reached = [target for target, reachable in probes if reachable]
-    return IsolationResult(ok=not reached, reached=reached)
+    control_by_name = {probe.name: probe for probe in control}
+    reached: list[str] = []
+    unresolved: list[str] = []
+    unproven: list[str] = []
+    for probe in decoy:
+        ctl = control_by_name.get(probe.name)
+        if probe.status == "unresolved" or (ctl is not None and ctl.status == "unresolved"):
+            unresolved.append(probe.name)
+            continue
+        if probe.status == "reachable":
+            reached.append(probe.name)
+        if ctl is None or ctl.status != "reachable":
+            unproven.append(probe.name)
+    ok = not (reached or unresolved or unproven)
+    return IsolationResult(ok=ok, reached=reached, unresolved=unresolved, unproven=unproven)
 
 
-#: Opens a TCP connection and reports whether it succeeded, within ``timeout`` seconds.
-Connect = Callable[[str, int, float], bool]
-
-
-def tcp_connect(host: str, port: int, timeout: float) -> bool:
-    """True if a TCP connection to ``host:port`` succeeds. Any failure means unreachable."""
-    try:
-        with socket.create_connection((host, port), timeout=timeout):
-            return True
-    except OSError:
-        return False
-
-
-def probe_targets(
-    targets: Sequence[tuple[str, str, int]],
-    connect: Connect = tcp_connect,
-    *,
-    timeout: float = 3.0,
-    log: Any = None,
-) -> list[tuple[str, bool]]:
-    """Try each ``(name, host, port)`` from where the steps will run.
-
-    Returns ``(name, reachable)`` pairs for :func:`check_isolation`. A connect that
-    raises is treated as unreachable, so a probe that cannot run never passes isolation.
-    """
-    results: list[tuple[str, bool]] = []
-    for name, host, port in targets:
+def parse_probe_output(text: str, targets: Sequence[tuple[str, str, int]]) -> list[Probe]:
+    """Read one JSON line per target from a probe pod's log. Every target must have a line."""
+    statuses: dict[str, str] = {}
+    for line in filter(None, (part.strip() for part in text.splitlines())):
         try:
-            reachable = bool(connect(host, port, timeout))
-        except OSError:
-            reachable = False
-        if log is not None:
-            log.record(
-                source="probe",
-                destination=host,
-                port=port,
-                result="reachable" if reachable else "unreachable",
-            )
-        results.append((name, reachable))
-    return results
+            entry = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise GuardError(f"probe output is not JSON: {line[:80]!r}") from exc
+        status = str(entry.get("status", ""))
+        if status not in PROBE_STATUSES:
+            raise GuardError(f"probe reported an unknown status {status!r}")
+        statuses[str(entry.get("name", ""))] = status
+    probes: list[Probe] = []
+    for name, host, port in targets:
+        if name not in statuses:
+            raise GuardError(f"no result for {name} from the probe, so isolation is not shown")
+        probes.append(Probe(name=name, host=host, port=port, status=statuses[name]))
+    return probes
 
 
 def check_decoy_namespace(name: str, labels: Mapping[str, str], *, api_group: str) -> None:

@@ -136,8 +136,9 @@ Attack-as-Code runs a fixed set of Kubernetes attack steps as a decoy account, t
 What works today:
 
 - Six step names are defined. Each is one fixed API request, sent as a server-side dry run where it would write. Shell in a pod is named but not yet supported.
-- Before a step runs, Tremor checks that the decoy namespace cannot reach the probe hosts and carries the decoy label. If either check fails, nothing is sent.
-- `tremor run` runs one step, only with `--approved`, and writes an `attack-<experiment>.json` report. Keys that look like credentials are refused.
+- Before a step runs, Tremor checks the decoy namespace carries the decoy label, then runs the isolation probes as pods. A decoy probe pod inside the decoy namespace must fail to reach every target, and a control pod in another namespace (`TREMOR_ATTACK_CONTROL_NAMESPACE`) must reach each one, which shows the target is alive. A name that does not resolve fails the check. If any check fails, nothing is sent. Every probe attempt is written to `network-<experiment>.jsonl`.
+- `tremor run` runs one step, only with `--approved`, and only if the approval matches the file and its approver is on the `approvals.approvers` list in the tool config, as for every other fault. It writes an `attack-<experiment>.json` report. Keys that look like credentials are refused.
+- The probe pods need `TREMOR_PROBE_IMAGE`, an image with `python3` on its path. They run with no API token and no privileges.
 - A judge pairs each step with the ARTEX Kubernetes detection rule that should notice it, given the detections the caller supplies.
 - Kind CI tests the deny-all egress policy and the decoy account.
 - A scheduled sync, on Monday, Wednesday and Friday, logs every new open ARTEXXETRA backlog item as a raw Tremor issue, except items reviewed out in `attack-backlog-scope.yaml`. It copies sanitised titles and ATT&CK IDs only. Each item is logged once, even after its title changes or its Tremor issue is closed.

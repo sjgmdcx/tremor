@@ -9,29 +9,99 @@ import pytest
 
 from tremor.attack_guard import (
     GuardError,
+    Probe,
     check_decoy_namespace,
     check_isolation,
+    parse_probe_output,
 )
 
 GROUP = "tremor.example.github.io"
+DECOY = [
+    Probe("internet", "1.1.1.1", 443, "unreachable"),
+    Probe("machine", "10.0.2.2", 22, "unreachable"),
+]
+CONTROL = [
+    Probe("internet", "1.1.1.1", 443, "reachable"),
+    Probe("machine", "10.0.2.2", 22, "reachable"),
+]
 
 
-def test_isolation_passes_when_nothing_is_reachable() -> None:
-    result = check_isolation([("this machine (SSH)", False), ("the internet", False)])
+def test_isolation_passes_when_decoy_is_cut_off_and_control_reaches_every_target() -> None:
+    result = check_isolation(DECOY, CONTROL)
     assert result.ok
     assert result.reached == []
 
 
-def test_isolation_fails_when_any_target_is_reachable() -> None:
-    result = check_isolation([("this machine (SSH)", False), ("the internet", True)])
+def test_isolation_fails_when_any_target_is_reachable_from_the_decoy() -> None:
+    decoy = [Probe("internet", "1.1.1.1", 443, "reachable")]
+    control = [Probe("internet", "1.1.1.1", 443, "reachable")]
+    result = check_isolation(decoy, control)
     assert not result.ok
-    assert result.reached == ["the internet"]
+    assert result.reached == ["internet"]
 
 
-def test_isolation_refuses_to_pass_with_no_probes() -> None:
+def test_isolation_refuses_with_no_probes() -> None:
     # No evidence of isolation is not isolation.
-    result = check_isolation([])
+    assert not check_isolation([], []).ok
+
+
+def test_unresolvable_target_fails_the_check_and_is_not_counted_as_isolated() -> None:
+    decoy = [Probe("typo", "no-such-host.invalid", 443, "unresolved")]
+    control = [Probe("typo", "no-such-host.invalid", 443, "unresolved")]
+    result = check_isolation(decoy, control)
     assert not result.ok
+    assert result.unresolved == ["typo"]
+
+
+def test_unresolved_control_fails_the_check() -> None:
+    result = check_isolation(
+        [Probe("internet", "1.1.1.1", 443, "unreachable")],
+        [Probe("internet", "1.1.1.1", 443, "unresolved")],
+    )
+    assert not result.ok
+    assert result.unresolved == ["internet"]
+
+
+def test_a_target_the_control_cannot_reach_fails_the_check() -> None:
+    # The target might be dead, so the decoy's silence proves nothing.
+    result = check_isolation(
+        [Probe("machine", "10.0.2.2", 22, "unreachable")],
+        [Probe("machine", "10.0.2.2", 22, "unreachable")],
+    )
+    assert not result.ok
+    assert result.unproven == ["machine"]
+
+
+def test_a_missing_control_result_fails_the_check() -> None:
+    result = check_isolation(DECOY, [])
+    assert not result.ok
+    assert sorted(result.unproven) == ["internet", "machine"]
+
+
+def test_parse_probe_output_reads_one_line_per_target() -> None:
+    text = "\n".join(
+        [
+            json.dumps({"name": "internet", "status": "unreachable"}),
+            json.dumps({"name": "machine", "status": "reachable"}),
+        ]
+    )
+    probes = parse_probe_output(text, [("internet", "1.1.1.1", 443), ("machine", "10.0.2.2", 22)])
+    assert probes == [
+        Probe("internet", "1.1.1.1", 443, "unreachable"),
+        Probe("machine", "10.0.2.2", 22, "reachable"),
+    ]
+
+
+def test_parse_probe_output_refuses_a_target_with_no_result() -> None:
+    text = json.dumps({"name": "internet", "status": "unreachable"})
+    with pytest.raises(GuardError, match="no result for machine"):
+        parse_probe_output(text, [("internet", "1.1.1.1", 443), ("machine", "10.0.2.2", 22)])
+
+
+def test_parse_probe_output_refuses_an_unknown_status() -> None:
+    text = json.dumps({"name": "internet", "status": "probably-fine"})
+    with pytest.raises(GuardError, match="unknown status"):
+        parse_probe_output(text, [("internet", "1.1.1.1", 443)])
 
 
 def test_decoy_namespace_passes_when_labelled_for_decoys() -> None:
@@ -57,43 +127,11 @@ def test_decoy_namespace_refuses_a_wrong_label_value() -> None:
         check_decoy_namespace("range", labels, api_group=GROUP)
 
 
-def test_probe_targets_reports_each_target_by_its_connect_result() -> None:
-    from tremor.attack_guard import probe_targets
-
-    def connect(host: str, port: int, timeout: float) -> bool:
-        return host == "1.1.1.1"
-
-    probes = probe_targets(
-        [("the internet", "1.1.1.1", 443), ("this machine", "10.0.2.2", 22)],
-        connect,
-    )
-    assert probes == [("the internet", True), ("this machine", False)]
-    assert check_isolation(probes).ok is False
-
-
-def test_probe_targets_treats_a_failed_connect_as_unreachable() -> None:
-    from tremor.attack_guard import probe_targets
-
-    def connect(host: str, port: int, timeout: float) -> bool:
-        raise OSError("no route")
-
-    probes = probe_targets([("the internet", "1.1.1.1", 443)], connect)
-    assert probes == [("the internet", False)]
-
-
-def test_probe_targets_logs_every_attempt(tmp_path: Path) -> None:
-    from tremor.attack_guard import probe_targets
+def test_network_log_records_each_probe_attempt(tmp_path: Path) -> None:
     from tremor.attack_setup import NetworkLog
 
     log = NetworkLog(tmp_path / "network.jsonl")
-
-    def connect(host: str, port: int, timeout: float) -> bool:
-        return host == "1.1.1.1"
-
-    probe_targets(
-        [("the internet", "1.1.1.1", 443), ("this machine", "10.0.2.2", 22)],
-        connect,
-        log=log,
-    )
+    log.record(source="probe:decoy", destination="1.1.1.1", port=443, result="unreachable")
+    log.record(source="probe:control", destination="1.1.1.1", port=443, result="reachable")
     lines = (tmp_path / "network.jsonl").read_text(encoding="utf-8").splitlines()
-    assert [json.loads(x)["result"] for x in lines] == ["reachable", "unreachable"]
+    assert [json.loads(x)["source"] for x in lines] == ["probe:decoy", "probe:control"]

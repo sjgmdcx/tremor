@@ -18,7 +18,13 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from tremor.attack_guard import GuardError, IsolationResult, check_decoy_namespace, check_isolation
+from tremor.attack_guard import (
+    GuardError,
+    IsolationResult,
+    Probe,
+    check_decoy_namespace,
+    check_isolation,
+)
 from tremor.schema import ATTACK_STEPS
 
 #: Performs one request and returns the HTTP status and body text.
@@ -190,7 +196,8 @@ def run_steps(
     labels: Mapping[str, str],
     *,
     api_group: str,
-    probes: list[tuple[str, bool]],
+    decoy: list[Probe],
+    control: list[Probe],
     steps: list[str] | None = None,
 ) -> AttackRun:
     """Check the guards, then send each supported step once and record its outcome.
@@ -202,7 +209,7 @@ def run_steps(
     unknown = [name for name in chosen if name not in STEP_CATALOGUE]
     if unknown:
         raise ValueError(f"not a built-in attack step: {', '.join(unknown)}")
-    isolation = check_isolation(probes)
+    isolation = check_isolation(decoy, control)
     if not isolation.ok:
         raise GuardError(isolation.describe())
     check_decoy_namespace(namespace, labels, api_group=api_group)
@@ -229,12 +236,13 @@ def run_attack_step(
     labels: Mapping[str, str],
     *,
     api_group: str,
-    probes: list[tuple[str, bool]],
+    decoy: list[Probe],
+    control: list[Probe],
 ) -> dict[str, Any]:
     """Run one named step and return its record. This is the entry point a run uses.
 
     The step must be one the catalogue holds. The guards run before any request.
     """
     return run_steps(
-        send, namespace, labels, api_group=api_group, probes=probes, steps=[step]
+        send, namespace, labels, api_group=api_group, decoy=decoy, control=control, steps=[step]
     ).to_record()
