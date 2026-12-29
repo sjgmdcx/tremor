@@ -174,7 +174,7 @@ def test_an_exec_that_raises_is_an_error_and_the_pod_is_still_deleted() -> None:
     assert step.outcome == "error"
     assert "connection reset" not in str(result.to_record())
     # The class name says what failed, and carries no address or message text.
-    assert "exec failed: RuntimeError" in step.detail
+    assert "exec failed: RuntimeError in exec:" in step.detail
 
 
 def test_a_failed_delete_is_reported_so_a_leftover_pod_is_not_hidden() -> None:
