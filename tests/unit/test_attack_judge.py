@@ -38,7 +38,8 @@ def test_every_kubernetes_rule_artex_has_is_paired_with_a_step() -> None:
         "kube-privileged",
         "kube-cluster-admin",
     }
-    assert artex_rules == set(RULE_FOR_STEP.values())
+    kube_paired = {rule for rule in RULE_FOR_STEP.values() if rule.startswith("kube-")}
+    assert artex_rules == kube_paired
 
 
 def test_a_step_is_noticed_only_when_its_rule_fired() -> None:
