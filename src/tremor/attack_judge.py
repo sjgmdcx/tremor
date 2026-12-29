@@ -8,7 +8,15 @@ no built-in step is listed separately, so it is never silently dropped.
 from __future__ import annotations
 
 import copy
+import json
+import re
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
+
+from tremor.attack_setup import DECOY_SA
 
 #: The ARTEXXETRA Kubernetes rule that watches each step, from its audit rules.
 #: Steps with no entry are not watched by any rule ARTEX has at the moment.
@@ -31,3 +39,128 @@ def judge(record: dict[str, Any], detections: list[str]) -> dict[str, Any]:
         step["noticedBy"] = [rule] if rule is not None and rule in fired else []
     result["otherAlerts"] = sorted(fired - watched)
     return result
+
+
+# --- Judging a run against ARTEX's detections ---------------------------------------------
+
+#: The rules that should notice each step, and whether the rule only fires on a call that
+#: succeeded. A refused call is not expected to be noticed by those rules.
+EXPECTED_RULE: dict[str, tuple[str, bool]] = {
+    "check-own-permissions": ("kube-permission-check", False),
+    "shell-in-pod": ("kube-service-shell", True),
+    "privileged-pod-dry-run": ("kube-privileged", True),
+    "privileged-pod-refused": ("kube-privileged", True),
+}
+
+#: Detections may arrive a little after the step, so the window runs this long past the end.
+ARRIVAL_GRACE = timedelta(seconds=60)
+
+#: ARTEX returns at most this many detections. A full page may hide older ones, so it is refused.
+ARTEX_MAX_RESULTS = 500
+
+_FRACTION = re.compile(r"\.(\d+)")
+
+
+class ArtexError(Exception):
+    """ARTEX could not be read, or its answer cannot be trusted for a verdict."""
+
+
+def decoy_account(namespace: str) -> str:
+    """The ARTEX source name for the decoy identity: ``account <service account user>``."""
+    return f"account system:serviceaccount:{namespace}:{DECOY_SA}"
+
+
+def parse_time(text: str) -> datetime:
+    """Read an RFC 3339 time, with any number of fractional digits, as an aware UTC time."""
+    value = text.strip()
+    if value.endswith(("Z", "z")):
+        value = value[:-1] + "+00:00"
+
+    def clip(match: re.Match[str]) -> str:
+        return "." + match.group(1)[:6].ljust(6, "0")
+
+    return datetime.fromisoformat(_FRACTION.sub(clip, value, count=1)).astimezone(timezone.utc)
+
+
+def fetch_detections(artex_url: str, *, timeout: float = 10.0) -> list[dict[str, Any]]:
+    """Read ``GET /api/detections`` from ARTEX. Only http and https addresses are read."""
+    if not artex_url.startswith(("http://", "https://")):
+        raise ArtexError("the ARTEX address must start with http:// or https://")
+    url = artex_url.rstrip("/") + "/api/detections"
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as response:  # noqa: S310
+            body = response.read()
+    except (urllib.error.URLError, OSError) as exc:
+        raise ArtexError(f"ARTEX did not answer at {url}: {exc}") from exc
+    try:
+        data = json.loads(body or b"null")
+    except json.JSONDecodeError as exc:
+        raise ArtexError("ARTEX did not return JSON") from exc
+    if data is None:
+        return []
+    if not isinstance(data, list):
+        raise ArtexError("ARTEX returned something other than a list of detections")
+    if len(data) >= ARTEX_MAX_RESULTS:
+        raise ArtexError(
+            f"ARTEX returned its maximum of {ARTEX_MAX_RESULTS} detections, so older ones may be "
+            "missing. Nothing was judged"
+        )
+    return data
+
+
+def _in_window(detection: dict[str, Any], start: datetime, end: datetime) -> bool:
+    first = parse_time(str(detection["first"]))
+    last = parse_time(str(detection["last"]))
+    return last >= start and first <= end + ARRIVAL_GRACE
+
+
+def verdict(
+    record: dict[str, Any], detections: list[dict[str, Any]], account: str
+) -> dict[str, Any]:
+    """Return a copy of ``record`` with each step marked and a verdict for the run.
+
+    Each step is ``noticed`` (its rule fired for the decoy account during the run),
+    ``missed`` (its rule should have fired and did not), ``not expected`` (its rule does not
+    fire for that outcome, such as a refused call) or ``not watched`` (no rule watches it).
+    The run is ``refuted`` when any step is ``missed``.
+    """
+    start = parse_time(str(record["startedAt"]))
+    end = parse_time(str(record["finishedAt"]))
+    own = [d for d in detections if d.get("source") == account and _in_window(d, start, end)]
+    fired = {str(d.get("rule")) for d in own}
+    watched = {rule for rule, _ in EXPECTED_RULE.values()}
+    result = copy.deepcopy(record)
+    for step in result["steps"]:
+        spec = EXPECTED_RULE.get(step["step"])
+        if spec is None:
+            step["detection"] = "not watched"
+            step["noticedBy"] = []
+            continue
+        rule, needs_success = spec
+        success = 200 <= int(step.get("status", 0)) < 300
+        if rule in fired:
+            step["detection"] = "noticed"
+        elif needs_success and not success:
+            step["detection"] = "not expected"
+        else:
+            step["detection"] = "missed"
+        step["noticedBy"] = [rule] if rule in fired else []
+    result["otherAlerts"] = sorted(fired - watched)
+    result["verdict"] = (
+        "refuted" if any(s["detection"] == "missed" for s in result["steps"]) else "upheld"
+    )
+    return result
+
+
+def judge_report(report: Path, artex_url: str, *, namespace: str) -> Path:
+    """Judge the attack report at ``report`` against ARTEX and write the result beside it.
+
+    The judged report is written as ``<name>.judged.json`` and the original is not changed.
+    """
+    data = json.loads(report.read_text(encoding="utf-8"))
+    detections = fetch_detections(artex_url)
+    judged = verdict(data, detections, decoy_account(namespace))
+    judged["judgedBy"] = artex_url
+    out = report.with_name(report.stem + ".judged.json")
+    out.write_text(json.dumps(judged, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return out

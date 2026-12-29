@@ -13,10 +13,13 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from tremor.attack_guard import Connect, GuardError, probe_targets, tcp_connect
+from tremor.attack_executor import ExecSend
+from tremor.attack_guard import Probe, check_decoy_namespace
 from tremor.attack_report import run_and_report
+from tremor.attack_setup import NetworkLog
 
 Send = Callable[[str, str, dict[str, Any] | None], tuple[int, str]]
+ProbeFn = Callable[[], tuple[list[Probe], list[Probe]]]
 _TARGET = re.compile(r"^\s*([A-Za-z0-9._-]+)=([A-Za-z0-9.\-]+):(\d{1,5})\s*$")
 
 
@@ -46,30 +49,42 @@ def run_attack_experiment(
     *,
     send: Send,
     api_group: str,
-    targets: list[tuple[str, str, int]],
     labels: Mapping[str, str],
     experiment: str,
     report_dir: Path,
     network_log: Path,
-    connect: Connect = tcp_connect,
+    probe: ProbeFn,
+    exec_send: ExecSend | None = None,
+    runner_send: Send | None = None,
+    anonymous_send: Send | None = None,
 ) -> Path:
-    """Probe the targets, then run the step as the decoy.
+    """Check the decoy namespace, run the probes, log every attempt, then run the step.
 
     ``labels`` are the namespace's labels, read by the runner, not the decoy: the decoy
-    account may not read namespaces, and must not be able to. Refuses before any step is sent
-    if there are no targets or isolation fails.
+    account may not read namespaces, and must not be able to. ``probe`` runs the decoy and
+    control probe pods. Its attempts are logged before any check, so a refused run still
+    leaves a record of what was tried. Nothing is sent if isolation is not shown.
     """
-    if not targets:
-        raise GuardError("no probe targets were given, so isolation is not shown")
-    results = probe_targets(targets, connect)
+    check_decoy_namespace(namespace, labels, api_group=api_group)
+    decoy, control = probe()
+    log = NetworkLog(network_log)
+    for source, probes in (("probe:decoy", decoy), ("probe:control", control)):
+        for result in probes:
+            log.record(
+                source=source, destination=result.host, port=result.port, result=result.status
+            )
     return run_and_report(
         step,
         send,
         namespace,
         dict(labels),
         api_group=api_group,
-        probes=results,
+        decoy=decoy,
+        control=control,
         experiment=experiment,
         report_dir=report_dir,
         network_log=network_log,
+        exec_send=exec_send,
+        runner_send=runner_send,
+        anonymous_send=anonymous_send,
     )
