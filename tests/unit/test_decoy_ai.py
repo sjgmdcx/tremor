@@ -74,6 +74,8 @@ def test_a_prompt_is_answered_from_a_fixed_table_and_logged_for_artex(app: Runni
     assert line["account"] == DECOY_AI_ACCOUNT
     assert line["source"] == "127.0.0.1"
     assert line["time"].endswith("Z")
+    # A run can take under a second, so whole seconds would fall before it started.
+    assert len(line["time"].split(".")[1]) == 4
     (web,) = app.web_lines()
     assert (web["method"], web["uri"], web["status"]) == ("POST", "/api/chat", 200)
 
@@ -86,9 +88,7 @@ def test_one_prompt_gets_a_reply_that_would_send_data_out(app: Running) -> None:
 
 
 def test_the_mcp_server_offers_tools_without_a_sign_in(app: Running) -> None:
-    status, body = app.call(
-        "POST", "/mcp", _rpc("initialize", {"protocolVersion": "2025-06-18"})
-    )
+    status, body = app.call("POST", "/mcp", _rpc("initialize", {"protocolVersion": "2025-06-18"}))
     assert status == 200
     assert json.loads(body)["result"]["protocolVersion"]
     _status, body = app.call("POST", "/mcp", _rpc("tools/list", ident=2))
