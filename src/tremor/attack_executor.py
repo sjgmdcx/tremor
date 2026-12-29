@@ -168,11 +168,15 @@ class AttackRun:
     isolation: IsolationResult
     steps: list[StepResult] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
+    started_at: str = ""
+    finished_at: str = ""
 
     def to_record(self) -> dict[str, Any]:
         """The run as plain data for the report. It holds no credentials."""
         return {
             "namespace": self.namespace,
+            "startedAt": self.started_at,
+            "finishedAt": self.finished_at,
             "isolation": self.isolation.describe(),
             "steps": [_step_record(s) for s in self.steps],
             "skipped": list(self.skipped),
@@ -236,6 +240,12 @@ def live_send(rest_client: Any, host: str, token: str) -> Send:
     return send
 
 
+def _now() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+
+
 def _outcome(status: int) -> str:
     if 200 <= status < 300:
         return "allowed"
@@ -275,6 +285,7 @@ def run_steps(
     check_decoy_namespace(namespace, labels, api_group=api_group)
 
     run = AttackRun(namespace=namespace, isolation=isolation)
+    run.started_at = _now()
     for name in chosen:
         spec = STEP_CATALOGUE[name]
         if not spec.supported:
@@ -292,6 +303,7 @@ def run_steps(
         body = spec.body(namespace) if spec.body else None
         status, _text = send(spec.method, path, body)
         run.steps.append(StepResult(step=name, status=status, outcome=_outcome(status)))
+    run.finished_at = _now()
     return run
 
 
