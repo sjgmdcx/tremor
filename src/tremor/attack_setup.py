@@ -13,9 +13,9 @@ Three identities are kept apart so that none can act as another:
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
-from collections.abc import Sequence
 from typing import Any
 
 #: The names the three identities take in a decoy namespace.
