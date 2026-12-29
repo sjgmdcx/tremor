@@ -26,7 +26,16 @@ jobs:
           kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.29.1/manifests/calico.yaml
           kubectl -n kube-system rollout status ds/calico-node --timeout=300s
           kubectl wait --for=condition=Ready nodes --all --timeout=300s
-      - name: Prove the deny-all policy and the decoy probe
+      - name: Build the decoy web image from this checkout
+        run: |
+          docker build -t tremor-decoy-web:ci -f - . <<'EOF_DOCKERFILE'
+          FROM python:3.13-slim
+          COPY . /src
+          RUN pip install --no-cache-dir /src
+          EOF_DOCKERFILE
+          kind load docker-image tremor-decoy-web:ci --name tremor-attack
+      - name: Prove the deny-all policy, the decoy probe and the decoy web target
         env:
           TREMOR_KIND_ATTACK: "1"
-        run: uv run pytest tests/integration/test_kind_attack_isolation.py tests/integration/test_kind_decoy_setup.py tests/integration/test_kind_attack_run.py -v
+          TREMOR_KIND_RUNNER_IMAGE: tremor-decoy-web:ci
+        run: uv run pytest tests/integration/test_kind_attack_isolation.py tests/integration/test_kind_decoy_setup.py tests/integration/test_kind_attack_run.py tests/integration/test_kind_decoy_web.py -v
