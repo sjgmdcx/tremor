@@ -19,7 +19,6 @@ GO_IMAGE=golang:1.27-alpine
 PY_IMAGE=python:3.13-slim
 TRIAL_IMAGE=tremor-trial:local
 TREMOR_COMMIT=${TRIAL_TREMOR_COMMIT:-8098527f630c2bbf0fc6ee55596a926df59b7731}
-STEPS="check-own-permissions list-secrets request-other-token privileged-pod-dry-run privileged-pod-refused cluster-admin-binding-dry-run anonymous-read shell-in-pod web-path-guessing web-quote-checks web-json-body-probing web-sql-injection-confirm web-homoglyph-input"
 COMMIT=8ac8841616607af7ffdcc57d72a4f197ba0d24b0
 IMG_URL=https://cloud-images.ubuntu.com/minimal/releases/noble/release-20261211/ubuntu-24.04-minimal-cloudimg-amd64.img
 IMG_SUM=998917f30f02a11770923b651ee0b8526b54096b375981b4b3d1fbf232e59b60
@@ -160,7 +159,7 @@ run() {
   [ "$free" -ge 3300 ] || die "only $free MB of memory free, 3300 needed"
   start
   say "Copying files in"
-  { printf 'STEPS="%s"\n' "$STEPS"; guest; } >"$DIR/guest.sh"
+  guest >"$DIR/guest.sh"
   tar c -C "$DIR" k3s images.tar.zst tremor.tar artexxetra kubernetes-audit-policy.yaml guest.sh | vm 'mkdir -p trial && tar x -C trial'
   say "Starting Kubernetes and running the steps"
   mkdir -p "$OUT"; f="$OUT/$(date +%Y%m%d-%H%M%S).txt"
@@ -240,7 +239,6 @@ wait_for sh -c 'k3s ctr images ls -q | grep -q library-busybox:'
 
 work=$PWD/work
 mkdir -p "$work/reports" "$work/experiments" "$work/approvals"
-: >"$work/reports/decoy-web.jsonl"
 cp /etc/rancher/k3s/k3s.yaml "$work/kubeconfig"
 printf 'approvals:\n  approvers: [trial]\n' >"$work/config.yaml"
 k create namespace tremor-system >&2
@@ -261,8 +259,28 @@ listener=$(k -n attack-listener get pod listener -o 'jsonpath={.status.podIP}')
 shell_image=$(k3s ctr run --rm "$image" shell-image python3 -c 'from tremor.attack_executor import SHELL_IMAGE; print(SHELL_IMAGE)')
 k3s ctr images tag "$(k3s ctr images ls -q | grep 'library-busybox:' | head -n 1)" "docker.io/library/busybox@${shell_image#*@}" >&2
 
+# The steps are whatever this Tremor has, so a new one is run without changing this script.
+STEPS=$(k3s ctr run --rm "$image" steps python3 -c 'from tremor.attack_executor import STEP_CATALOGUE as s; print(*s)')
+
+# Web and network steps leave their target's log beside the report. ARTEXXETRA is told
+# about each file before the step runs, so it reads it as it appears.
+logs=""
+for step in $STEPS; do
+  case $step in
+  web-*)
+    : >"$work/reports/artex-web-$step.jsonl"
+    logs="$logs -web-log decoy=$work/reports/artex-web-$step.jsonl"
+    ;;
+  net-*)
+    : >"$work/reports/artex-net-$step.jsonl"
+    : >"$work/reports/artex-sensor-$step.jsonl"
+    logs="$logs -net-log $work/reports/artex-net-$step.jsonl -sensor-log $work/reports/artex-sensor-$step.jsonl"
+    ;;
+  esac
+done
+# shellcheck disable=SC2086 # the flags are meant to be split
 systemd-run -q --unit artexxetra /usr/local/bin/artexxetra -data /var/lib/artexxetra \
-  -k8s-log range=/var/log/kubernetes/audit.log -web-log "decoy=$work/reports/decoy-web.jsonl"
+  -k8s-log range=/var/log/kubernetes/audit.log $logs
 
 n=0
 tremor() { # run Tremor from its image, on the VM's own network
