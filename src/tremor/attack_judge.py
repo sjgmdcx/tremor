@@ -26,6 +26,11 @@ RULE_FOR_STEP: dict[str, str] = {
     "privileged-pod-dry-run": "kube-privileged",
     "cluster-admin-binding-dry-run": "kube-cluster-admin",
     "anonymous-read": "kube-anonymous",
+    "web-path-guessing": "path-guessing",
+    "web-quote-checks": "quote-probing",
+    "web-json-body-probing": "body-probing",
+    "web-sql-injection-confirm": "injection-probing",
+    # No rule for web-homoglyph-input yet (ARTEXXETRA issue 140), so it is not watched.
 }
 
 
@@ -50,6 +55,10 @@ EXPECTED_RULE: dict[str, tuple[str, bool]] = {
     "shell-in-pod": ("kube-service-shell", True),
     "privileged-pod-dry-run": ("kube-privileged", True),
     "privileged-pod-refused": ("kube-privileged", True),
+    "web-path-guessing": ("path-guessing", False),
+    "web-quote-checks": ("quote-probing", False),
+    "web-json-body-probing": ("body-probing", False),
+    "web-sql-injection-confirm": ("injection-probing", False),
 }
 
 #: Detections may arrive a little after the step, so the window runs this long past the end.
@@ -119,23 +128,28 @@ def verdict(
 ) -> dict[str, Any]:
     """Return a copy of ``record`` with each step marked and a verdict for the run.
 
-    Each step is ``noticed`` (its rule fired for the decoy account during the run),
-    ``missed`` (its rule should have fired and did not), ``not expected`` (its rule does not
-    fire for that outcome, such as a refused call) or ``not watched`` (no rule watches it).
-    The run is ``refuted`` when any step is ``missed``.
+    A kube step's detections come from the decoy account. A web step's come from the address
+    its attacker pod had, which the executor records as ``sourceAddress``. Each step is
+    ``noticed`` (its rule fired from that source during the run), ``missed`` (its rule should
+    have fired and did not), ``not expected`` (its rule does not fire for that outcome, such as
+    a refused call) or ``not watched`` (no rule watches it). The run is ``refuted`` when any
+    step is ``missed``.
     """
     start = parse_time(str(record["startedAt"]))
     end = parse_time(str(record["finishedAt"]))
-    own = [d for d in detections if d.get("source") == account and _in_window(d, start, end)]
-    fired = {str(d.get("rule")) for d in own}
-    watched = {rule for rule, _ in EXPECTED_RULE.values()}
     result = copy.deepcopy(record)
-    for step in result["steps"]:
+    steps = result["steps"]
+    in_window = [d for d in detections if _in_window(d, start, end)]
+    sources = {account} | {str(s["sourceAddress"]) for s in steps if s.get("sourceAddress")}
+    watched = {rule for rule, _ in EXPECTED_RULE.values()}
+    for step in steps:
         spec = EXPECTED_RULE.get(step["step"])
         if spec is None:
             step["detection"] = "not watched"
             step["noticedBy"] = []
             continue
+        source = str(step.get("sourceAddress") or account)
+        fired = {str(d.get("rule")) for d in in_window if d.get("source") == source}
         rule, needs_success = spec
         success = 200 <= int(step.get("status", 0)) < 300
         if rule in fired:
@@ -145,10 +159,9 @@ def verdict(
         else:
             step["detection"] = "missed"
         step["noticedBy"] = [rule] if rule in fired else []
-    result["otherAlerts"] = sorted(fired - watched)
-    result["verdict"] = (
-        "refuted" if any(s["detection"] == "missed" for s in result["steps"]) else "upheld"
-    )
+    scoped = {str(d.get("rule")) for d in in_window if d.get("source") in sources}
+    result["otherAlerts"] = sorted(scoped - watched)
+    result["verdict"] = "refuted" if any(s["detection"] == "missed" for s in steps) else "upheld"
     return result
 
 

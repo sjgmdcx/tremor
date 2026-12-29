@@ -311,6 +311,11 @@ AttackStepName = Literal[
     "privileged-pod-refused",
     "cluster-admin-binding-dry-run",
     "anonymous-read",
+    "web-path-guessing",
+    "web-quote-checks",
+    "web-json-body-probing",
+    "web-sql-injection-confirm",
+    "web-homoglyph-input",
 ]
 ATTACK_STEPS: tuple[str, ...] = get_args(AttackStepName)
 
