@@ -2065,6 +2065,21 @@ def _cmd_attack_judge(args: argparse.Namespace) -> int:
     return EXIT_OK if judged["verdict"] == "upheld" else EXIT_RUN_FAILED
 
 
+def _cmd_attack_install_sensor(args: argparse.Namespace) -> int:
+    """Print the Tetragon sensor bundle. Never calls the Kubernetes API: see attack_sensor.py."""
+    from tremor.attack_sensor import sensor_bundle
+
+    if not args.approved:
+        print(
+            "refused: this needs --approved; nothing was printed. Tetragon is a privileged, "
+            "node-wide agent, so review attack_sensor.py before approving it",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    print(sensor_bundle(args.namespace))
+    return EXIT_OK
+
+
 def _cmd_krkn_ai(args: argparse.Namespace) -> int:
     from tremor.krkn_ai import KrknAiError, load_run, load_watch, record_scenarios
 
@@ -2625,6 +2640,18 @@ def _parser() -> argparse.ArgumentParser:
         help="ARTEX's console address. Default: %(default)s",
     )
     attack_judge.set_defaults(func=_cmd_attack_judge)
+
+    install_sensor = sub.add_parser(
+        "attack-install-sensor",
+        help="print, but never apply, the Tetragon sensor the break-in steps need",
+    )
+    install_sensor.add_argument("namespace", help="the decoy namespace to scope the policies to")
+    install_sensor.add_argument(
+        "--approved",
+        action="store_true",
+        help="print the bundle. Tetragon is a privileged, node-wide agent: review it first",
+    )
+    install_sensor.set_defaults(func=_cmd_attack_install_sensor)
 
     krkn_ai = sub.add_parser(
         "krkn-ai", help="record each scenario of a Krkn-AI run that Tremor watched"
