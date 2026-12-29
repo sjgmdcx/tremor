@@ -15,7 +15,9 @@ the attack-step engine still refuses to run.
 from __future__ import annotations
 
 import json
+import re
 import time
+import traceback
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -49,6 +51,7 @@ SHELL_COMMAND = ["sh", "-c", "echo tremor-shell-ok"]
 #: The pod's own lifetime cap, so it ends even if the delete never reaches the API server.
 SHELL_LIFETIME_SECONDS = 300
 _POLLS = 30
+_HANDSHAKE = re.compile(r"Handshake status (\d{3})")
 _POLL_SECONDS = 2.0
 
 
@@ -401,6 +404,15 @@ def _wait_running(send: Send, pod_path: str, pause: Callable[[float], None]) -> 
     return False
 
 
+def _raised_at(exc: BaseException) -> str:
+    """The exception's class and the innermost function that raised it. No message text."""
+    frames = traceback.extract_tb(exc.__traceback__)
+    if not frames:
+        return type(exc).__name__
+    last = frames[-1]
+    return f"{type(exc).__name__} in {last.name}:{last.lineno}"
+
+
 def _shell_in_pod(
     runner_send: Send, exec_send: ExecSend, namespace: str, *, pause: Callable[[float], None]
 ) -> StepResult:
@@ -423,8 +435,9 @@ def _shell_in_pod(
             try:
                 status, _output = exec_send(namespace, SHELL_POD, list(SHELL_COMMAND))
                 outcome, note = _outcome(status), ""
-            except Exception:  # the transport's text may hold addresses, so it is not recorded
-                status, outcome, note = 0, "error", "exec failed"
+            # The transport's text may hold addresses, so only the class and place are kept.
+            except Exception as exc:
+                status, outcome, note = 0, "error", f"exec failed: {_raised_at(exc)}"
     finally:
         try:
             cleaned, _body = runner_send("DELETE", one, None)
@@ -474,34 +487,16 @@ def shell_step_objects(namespace: str) -> list[dict[str, Any]]:
 
 
 def live_runner_send(api_client: Any) -> Send:
-    """A :data:`Send` for the runner's own identity, through the Kubernetes API client.
+    """A :data:`Send` for the runner's own identity, through the Kubernetes REST client.
 
-    The runner authenticates the way its configuration says, so no token is passed here.
-    A refusal is returned as a status. Not yet run against a real API server.
+    The header credentials come from the client's configuration, as its own requests add them.
+    Client certificates are already held by the REST client. A refusal is returned as a status.
     """
-    from kubernetes.client.exceptions import ApiException
-
-    keys = list(api_client.configuration.auth_settings().keys())
-
-    def send(method: str, path: str, body: dict[str, Any] | None) -> tuple[int, str]:
-        headers = {"Accept": "application/json", "Content-Type": "application/json"}
-        try:
-            response = api_client.call_api(
-                path,
-                method,
-                header_params=headers,
-                body=body,
-                auth_settings=keys,
-                _preload_content=False,
-            )
-        except ApiException as exc:
-            return int(exc.status or 0), str(exc.reason or "")
-        read = getattr(response, "read", None)
-        data = read() if callable(read) else getattr(response, "data", b"")
-        text = data.decode("utf-8", "replace") if isinstance(data, bytes) else str(data or "")
-        return int(response.status), text
-
-    return send
+    headers: dict[str, str] = {}
+    for setting in api_client.configuration.auth_settings().values():
+        if setting.get("in") == "header" and setting.get("value") is not None:
+            headers[str(setting["key"])] = str(setting["value"])
+    return _sender(api_client.rest_client, api_client.configuration.host, headers)
 
 
 def live_exec(api_client: Any) -> ExecSend:
@@ -515,6 +510,10 @@ def live_exec(api_client: Any) -> ExecSend:
     from kubernetes.client.exceptions import ApiException
 
     core = CoreV1Api(api_client)
+    # The generated method takes its headers as _headers; the handshake sends only those.
+    auth = {
+        k.lower(): v for k, v in api_client.default_headers.items() if k.lower() == "authorization"
+    }
 
     def exec_send(namespace: str, pod: str, command: list[str]) -> tuple[int, str]:
         try:
@@ -528,8 +527,14 @@ def live_exec(api_client: Any) -> ExecSend:
                 stdin=False,
                 stdout=True,
                 tty=False,
+                _headers=auth,
             )
         except ApiException as exc:
+            # A failed websocket handshake comes back as status 0, with the HTTP status in the
+            # reason. Only that number is kept, never the rest of the text.
+            match = _HANDSHAKE.search(str(exc.reason or ""))
+            if match is not None:
+                return int(match.group(1)), ""
             return int(exc.status or 0), ""
         return 200, str(output)
 
