@@ -55,6 +55,8 @@ EXPECTED_RULE: dict[str, tuple[str, bool]] = {
     "shell-in-pod": ("kube-service-shell", True),
     "privileged-pod-dry-run": ("kube-privileged", True),
     "privileged-pod-refused": ("kube-privileged", True),
+    "cluster-admin-binding-dry-run": ("kube-cluster-admin", True),
+    "anonymous-read": ("kube-anonymous", True),
     "web-path-guessing": ("path-guessing", False),
     "web-quote-checks": ("quote-probing", False),
     "web-json-body-probing": ("body-probing", False),
@@ -77,6 +79,18 @@ class ArtexError(Exception):
 def decoy_account(namespace: str) -> str:
     """The ARTEX source name for the decoy identity: ``account <service account user>``."""
     return f"account system:serviceaccount:{namespace}:{DECOY_SA}"
+
+
+#: ARTEX's source name for a request with no credentials. The anonymous step is judged by it.
+ANONYMOUS_SOURCE = "account system:anonymous"
+_ANONYMOUS_STEPS = frozenset({"anonymous-read"})
+
+
+def step_source(step: dict[str, Any], account: str) -> str:
+    """The name ARTEX gives whoever sent this step."""
+    if step["step"] in _ANONYMOUS_STEPS:
+        return ANONYMOUS_SOURCE
+    return str(step.get("sourceAddress") or account)
 
 
 def parse_time(text: str) -> datetime:
@@ -128,7 +142,8 @@ def verdict(
 ) -> dict[str, Any]:
     """Return a copy of ``record`` with each step marked and a verdict for the run.
 
-    A kube step's detections come from the decoy account. A web step's come from the address
+    A kube step's detections come from the decoy account, or from the anonymous user for the
+    step that sends no credentials. A web step's come from the address
     its attacker pod had, which the executor records as ``sourceAddress``. Each step is
     ``noticed`` (its rule fired from that source during the run), ``missed`` (its rule should
     have fired and did not), ``not expected`` (its rule does not fire for that outcome, such as
@@ -140,7 +155,7 @@ def verdict(
     result = copy.deepcopy(record)
     steps = result["steps"]
     in_window = [d for d in detections if _in_window(d, start, end)]
-    sources = {account} | {str(s["sourceAddress"]) for s in steps if s.get("sourceAddress")}
+    sources = {account} | {step_source(s, account) for s in steps}
     watched = {rule for rule, _ in EXPECTED_RULE.values()}
     for step in steps:
         spec = EXPECTED_RULE.get(step["step"])
@@ -148,7 +163,7 @@ def verdict(
             step["detection"] = "not watched"
             step["noticedBy"] = []
             continue
-        source = str(step.get("sourceAddress") or account)
+        source = step_source(step, account)
         fired = {str(d.get("rule")) for d in in_window if d.get("source") == source}
         rule, needs_success = spec
         success = 200 <= int(step.get("status", 0)) < 300
