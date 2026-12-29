@@ -476,13 +476,13 @@ def shell_step_objects(namespace: str) -> list[dict[str, Any]]:
 def live_runner_send(api_client: Any) -> Send:
     """A :data:`Send` for the runner's own identity, through the Kubernetes REST client.
 
-    The runner's credentials are added to each request the way its configuration says, and
-    the REST client sends it. A refusal is returned as a status.
+    The header credentials come from the client's configuration, as its own requests add them.
+    Client certificates are already held by the REST client. A refusal is returned as a status.
     """
     headers: dict[str, str] = {}
-    api_client.update_params_for_auth(
-        headers, {}, list(api_client.configuration.auth_settings().keys())
-    )
+    for setting in api_client.configuration.auth_settings().values():
+        if setting.get("in") == "header" and setting.get("value") is not None:
+            headers[str(setting["key"])] = str(setting["value"])
     return _sender(api_client.rest_client, api_client.configuration.host, headers)
 
 

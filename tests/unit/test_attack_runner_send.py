@@ -54,5 +54,5 @@ def test_a_runner_request_goes_through_the_rest_client_with_its_credentials() ->
     [call] = api.rest_client.calls
     assert call["method"] == "POST"
     assert call["url"] == "https://api.example:6443/api/v1/namespaces/range/pods?dryRun=All"
-    assert call["headers"]["Authorization"] == "Bearer runner-token"
+    assert call["headers"]["authorization"] == "Bearer runner-token"
     assert call["body"] == {"kind": "Pod"}
