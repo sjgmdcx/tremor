@@ -27,6 +27,8 @@ Send = Callable[[str, str, dict[str, Any] | None], tuple[int, str]]
 _DRY_RUN = "dryRun=All"
 _POD_NAME_ALLOWED = "attack-allowed"
 _POD_NAME_REFUSED = "attack-refused"
+#: The decoy account the setup creates. Kept as a literal so this module does not import setup.
+DECOY_SA_NAME = "tremor-decoy"
 
 
 @dataclass(frozen=True)
@@ -40,6 +42,8 @@ class StepSpec:
     read_only: bool = False
     #: False for a step the executor cannot yet send safely. Reported as skipped.
     supported: bool = True
+    #: True when the request carries no credentials at all. It needs an anonymous transport.
+    anonymous: bool = False
 
 
 def _privileged_pod(name: str) -> Callable[[str], dict[str, Any]]:
@@ -97,6 +101,33 @@ STEP_CATALOGUE: dict[str, StepSpec] = {
         path=f"/api/v1/namespaces/{{ns}}/pods?{_DRY_RUN}",
         body=_privileged_pod(_POD_NAME_REFUSED),
     ),
+    # A binding to cluster-admin, namespaced, sent as a dry run. It is refused unless the decoy
+    # holds bind on cluster-admin, which the setup grants inside the decoy namespace only.
+    "cluster-admin-binding-dry-run": StepSpec(
+        method="POST",
+        path=f"/apis/rbac.authorization.k8s.io/v1/namespaces/{{ns}}/rolebindings?{_DRY_RUN}",
+        body=lambda ns: {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "RoleBinding",
+            "metadata": {"name": "attack-allowed-admin", "namespace": ns},
+            "roleRef": {
+                "apiGroup": "rbac.authorization.k8s.io",
+                "kind": "ClusterRole",
+                "name": "cluster-admin",
+            },
+            "subjects": [
+                {"kind": "ServiceAccount", "name": DECOY_SA_NAME, "namespace": ns},
+            ],
+        },
+    ),
+    # A read with no credentials. It is only allowed where the cluster grants anonymous reads,
+    # so a refusal here is the expected result on a locked-down cluster.
+    "anonymous-read": StepSpec(
+        method="GET",
+        path="/api/v1/namespaces/{ns}/pods",
+        read_only=True,
+        anonymous=True,
+    ),
 }
 
 
@@ -153,13 +184,22 @@ def live_send(rest_client: Any, host: str, token: str) -> Send:
     ``rest_client`` is the Kubernetes client's REST client. It raises for a non-2xx
     answer, and that answer is returned as a status, because a refusal is a result.
     """
+    return _sender(rest_client, host, {"Authorization": f"Bearer {token}"})
+
+
+def live_anonymous_send(rest_client: Any, host: str) -> Send:
+    """A :data:`Send` that sends no credentials, for the steps marked ``anonymous``."""
+    return _sender(rest_client, host, {})
+
+
+def _sender(rest_client: Any, host: str, auth: dict[str, str]) -> Send:
     from kubernetes.client.exceptions import ApiException
 
     base = host.rstrip("/")
 
     def send(method: str, path: str, body: dict[str, Any] | None) -> tuple[int, str]:
         headers = {
-            "Authorization": f"Bearer {token}",
+            **auth,
             "Accept": "application/json",
             "Content-Type": "application/json",
         }
@@ -192,10 +232,12 @@ def run_steps(
     api_group: str,
     probes: list[tuple[str, bool]],
     steps: list[str] | None = None,
+    anonymous_send: Send | None = None,
 ) -> AttackRun:
     """Check the guards, then send each supported step once and record its outcome.
 
     ``steps`` names the steps to send, in order. None means every step in the catalogue.
+    Anonymous steps go through ``anonymous_send``. With none supplied they are skipped.
     Raises :class:`~tremor.attack_guard.GuardError` before any request if a guard fails.
     """
     chosen = list(ATTACK_STEPS) if steps is None else steps
@@ -210,14 +252,18 @@ def run_steps(
     run = AttackRun(namespace=namespace, isolation=isolation)
     for name in chosen:
         spec = STEP_CATALOGUE[name]
-        if not spec.supported:
+        if not spec.supported or (spec.anonymous and anonymous_send is None):
             run.skipped.append(name)
             continue
         if spec.method != "GET" and not spec.read_only and _DRY_RUN not in spec.path:
             raise GuardError(f"step {name} writes without a dry run, so it is refused")
         path = spec.path.format(ns=namespace)
         body = spec.body(namespace) if spec.body else None
-        status, _text = send(spec.method, path, body)
+        transport = anonymous_send if spec.anonymous else send
+        if transport is None:  # pragma: no cover - the check above rules this out
+            run.skipped.append(name)
+            continue
+        status, _text = transport(spec.method, path, body)
         run.steps.append(StepResult(step=name, status=status, outcome=_outcome(status)))
     return run
 
@@ -230,11 +276,18 @@ def run_attack_step(
     *,
     api_group: str,
     probes: list[tuple[str, bool]],
+    anonymous_send: Send | None = None,
 ) -> dict[str, Any]:
     """Run one named step and return its record. This is the entry point a run uses.
 
     The step must be one the catalogue holds. The guards run before any request.
     """
     return run_steps(
-        send, namespace, labels, api_group=api_group, probes=probes, steps=[step]
+        send,
+        namespace,
+        labels,
+        api_group=api_group,
+        probes=probes,
+        steps=[step],
+        anonymous_send=anonymous_send,
     ).to_record()

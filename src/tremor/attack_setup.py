@@ -48,7 +48,22 @@ def decoy_identities(namespace: str) -> dict[str, dict[str, Any]]:
         "apiVersion": "rbac.authorization.k8s.io/v1",
         "kind": "Role",
         "metadata": {"name": "tremor-decoy", "namespace": namespace},
-        "rules": [{"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list"]}],
+        "rules": [
+            {"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list"]},
+            # Lets the decoy attempt a binding to cluster-admin, as a dry run only. Without
+            # bind, the API server refuses it before it is recorded, so no alert would fire.
+            {
+                "apiGroups": ["rbac.authorization.k8s.io"],
+                "resources": ["rolebindings"],
+                "verbs": ["create"],
+            },
+            {
+                "apiGroups": ["rbac.authorization.k8s.io"],
+                "resources": ["clusterroles"],
+                "resourceNames": ["cluster-admin"],
+                "verbs": ["bind"],
+            },
+        ],
     }
     decoy_binding = {
         "apiVersion": "rbac.authorization.k8s.io/v1",
