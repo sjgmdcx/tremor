@@ -137,7 +137,7 @@ What works today:
 
 - Six step names are defined. Each is one fixed API request, sent as a server-side dry run where it would write. Shell in a pod is named but not yet supported.
 - Before a step runs, Tremor checks the decoy namespace carries the decoy label, then runs the isolation probes as pods. A decoy probe pod inside the decoy namespace must fail to reach every target, and a control pod in another namespace (`TREMOR_ATTACK_CONTROL_NAMESPACE`) must reach each one, which shows the target is alive. A name that does not resolve fails the check. If any check fails, nothing is sent. Every probe attempt is written to `network-<experiment>.jsonl`.
-- `tremor run` runs one step, only with `--approved`, and only if the approval matches the file and its approver is on the `approvals.approvers` list in the tool config, as for every other fault. It writes an `attack-<experiment>.json` report. Keys that look like credentials are refused.
+- `tremor run` builds a decoy range for one step, runs it only with `--approved`, and only if the approval matches the file and its approver is on the `approvals.approvers` list in the tool config, as for every other fault. The range is a labelled namespace with deny-all egress, a bystander account with no rights, a decoy account that can create pods only as server-side dry runs, and no pods of its own. The probe pods are created for each run. The namespace must not exist already. The decoy token lasts ten minutes and is held in memory only. The range's undo step is recorded in the fault ledger before anything is created, so `tremor recover` can remove it. It writes an `attack-<experiment>.json` report. Keys that look like credentials are refused.
 - The probe pods need `TREMOR_PROBE_IMAGE`, an image with `python3` on its path. They run with no API token and no privileges.
 - A judge pairs each step with the ARTEX Kubernetes detection rule that should notice it, given the detections the caller supplies.
 - Kind CI tests the deny-all egress policy and the decoy account.
@@ -145,7 +145,6 @@ What works today:
 
 Not built yet:
 
-- `tremor run` does not apply the decoy namespace, identities or probe pod. They must be set up first.
 - The judge does not read detections from ARTEX. It takes them as an input.
 
 ## Related repositories

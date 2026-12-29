@@ -13,6 +13,7 @@ Three identities are kept apart so that none can act as another:
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,93 @@ from typing import Any
 RUNNER_SA = "tremor-runner"
 PROBE_SA = "tremor-probe"
 DECOY_SA = "tremor-decoy"
+#: An account with no rights. The token step asks for its token, and the decoy must be refused.
+BYSTANDER_SA = "bystander"
+#: The most a decoy token may live. Minted in memory by the runner, never written to disk.
+DECOY_TOKEN_SECONDS = 600
+
+
+def _attack_range_labels(api_group: str) -> dict[str, str]:
+    return {f"{api_group}/attack-range": "decoys"}
+
+
+def namespace_object(namespace: str, *, api_group: str) -> dict[str, Any]:
+    """The decoy namespace, labelled so that the attack guards will accept it."""
+    return {
+        "apiVersion": "v1",
+        "kind": "Namespace",
+        "metadata": {"name": namespace, "labels": _attack_range_labels(api_group)},
+    }
+
+
+def dry_run_policy(namespace: str, *, api_group: str) -> dict[str, Any]:
+    """Refuses any pod write by the decoy account that is not a server-side dry run.
+
+    Only the decoy account is matched. The runner's own pod writes, such as the probe pod,
+    are not limited, and the decoy's other requests are not touched.
+    """
+    return {
+        "apiVersion": "admissionregistration.k8s.io/v1",
+        "kind": "ValidatingAdmissionPolicy",
+        "metadata": {
+            "name": dry_run_name(namespace),
+            "labels": _attack_range_labels(api_group),
+        },
+        "spec": {
+            "failurePolicy": "Fail",
+            "matchConstraints": {
+                "resourceRules": [
+                    {
+                        "apiGroups": [""],
+                        "apiVersions": ["v1"],
+                        "operations": ["CREATE", "UPDATE", "DELETE"],
+                        "resources": ["pods"],
+                    }
+                ]
+            },
+            "matchConditions": [
+                {
+                    "name": "decoy-account-only",
+                    "expression": (
+                        "request.userInfo.username == "
+                        f"'system:serviceaccount:{namespace}:{DECOY_SA}'"
+                    ),
+                }
+            ],
+            "validations": [
+                {
+                    "expression": "request.dryRun == true",
+                    "message": "the decoy may only write pods as a server-side dry run",
+                }
+            ],
+        },
+    }
+
+
+def dry_run_binding(namespace: str, *, api_group: str) -> dict[str, Any]:
+    """Applies :func:`dry_run_policy` to pods in ``namespace`` only."""
+    return {
+        "apiVersion": "admissionregistration.k8s.io/v1",
+        "kind": "ValidatingAdmissionPolicyBinding",
+        "metadata": {
+            "name": dry_run_name(namespace),
+            "labels": _attack_range_labels(api_group),
+        },
+        "spec": {
+            "policyName": dry_run_name(namespace),
+            "validationActions": ["Deny"],
+            "matchResources": {
+                "namespaceSelector": {
+                    "matchLabels": {"kubernetes.io/metadata.name": namespace},
+                }
+            },
+        },
+    }
+
+
+def dry_run_name(namespace: str) -> str:
+    """The cluster-scoped name of the policy and its binding for one decoy namespace."""
+    return f"tremor-dry-run-{namespace}"
 
 
 def deny_all_egress_policy(namespace: str) -> dict[str, Any]:
@@ -48,7 +136,9 @@ def decoy_identities(namespace: str) -> dict[str, dict[str, Any]]:
         "apiVersion": "rbac.authorization.k8s.io/v1",
         "kind": "Role",
         "metadata": {"name": "tremor-decoy", "namespace": namespace},
-        "rules": [{"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list"]}],
+        # Pod writes are limited to dry runs by the admission policy. No secrets, and no
+        # token requests, so the bystander's token stays out of reach.
+        "rules": [{"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list", "create"]}],
     }
     decoy_binding = {
         "apiVersion": "rbac.authorization.k8s.io/v1",
@@ -69,6 +159,11 @@ def decoy_identities(namespace: str) -> dict[str, dict[str, Any]]:
         },
         "probe": {
             "serviceAccount": _service_account(PROBE_SA, namespace, automount=False),
+            "roles": [],
+            "roleBindings": [],
+        },
+        "bystander": {
+            "serviceAccount": _service_account(BYSTANDER_SA, namespace, automount=False),
             "roles": [],
             "roleBindings": [],
         },
@@ -99,18 +194,35 @@ class NetworkLog:
             handle.write(json.dumps(line, sort_keys=True) + "\n")
 
 
-def setup_plan(namespace: str) -> list[dict[str, Any]]:
+def setup_plan(
+    namespace: str,
+    *,
+    api_group: str | None = None,
+    extra: Sequence[dict[str, Any]] = (),
+) -> list[dict[str, Any]]:
     """Every object to create for a run, in the order they must be applied.
 
-    The deny-all policy comes first, so nothing else in the namespace has a route out
-    before the policy exists.
+    The namespace comes first, then the deny-all policy, so nothing in the namespace has a
+    route out before the policy exists. The pod-write policy comes before the probe pod.
     """
+    if api_group is None:
+        from tremor.apigroup import api_group as configured
+
+        api_group = configured()
     ids = decoy_identities(namespace)
-    plan: list[dict[str, Any]] = [deny_all_egress_policy(namespace)]
-    for key in ("runner", "probe", "decoy"):
+    plan: list[dict[str, Any]] = [
+        namespace_object(namespace, api_group=api_group),
+        deny_all_egress_policy(namespace),
+    ]
+    for key in ("runner", "probe", "bystander", "decoy"):
         plan.append(ids[key]["serviceAccount"])
         plan.extend(ids[key]["roles"])
         plan.extend(ids[key]["roleBindings"])
+    # Per-step objects, such as the shell step's one-pod exec role. Only the caller that
+    # chose the step passes them, so the base decoy role never grows.
+    plan.extend(extra)
+    plan.append(dry_run_policy(namespace, api_group=api_group))
+    plan.append(dry_run_binding(namespace, api_group=api_group))
     return plan
 
 
