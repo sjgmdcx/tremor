@@ -1,0 +1,63 @@
+"""Feature C: the audit judge reads which ARTEX rules noticed each attack step."""
+
+from __future__ import annotations
+
+import pytest
+
+from tremor.attack_judge import RULE_FOR_STEP, judge
+
+
+def _record() -> dict[str, object]:
+    names = [
+        "check-own-permissions",
+        "list-secrets",
+        "request-other-token",
+        "shell-in-pod",
+        "privileged-pod-dry-run",
+        "privileged-pod-refused",
+    ]
+    return {"namespace": "range", "steps": [{"step": n, "status": 200} for n in names]}
+
+
+def test_each_step_maps_to_the_rule_that_watches_it() -> None:
+    assert RULE_FOR_STEP["check-own-permissions"] == "kube-permission-check"
+    assert RULE_FOR_STEP["shell-in-pod"] == "kube-service-shell"
+    assert RULE_FOR_STEP["privileged-pod-dry-run"] == "kube-privileged"
+
+
+def test_a_step_is_noticed_only_when_its_rule_fired() -> None:
+    result = judge(_record(), ["kube-permission-check", "kube-privileged"])
+    noticed = {s["step"]: s["noticedBy"] for s in result["steps"]}
+    assert noticed["check-own-permissions"] == ["kube-permission-check"]
+    assert noticed["privileged-pod-dry-run"] == ["kube-privileged"]
+    assert noticed["list-secrets"] == []
+    assert noticed["privileged-pod-refused"] == []
+
+
+def test_rules_that_watch_no_step_are_listed_as_other_alerts() -> None:
+    result = judge(_record(), ["kube-anonymous"])
+    assert result["otherAlerts"] == ["kube-anonymous"]
+
+
+def test_judge_does_not_change_the_record_it_was_given() -> None:
+    record = _record()
+    judge(record, ["kube-privileged"])
+    steps = record["steps"]
+    assert isinstance(steps, list)
+    assert "noticedBy" not in steps[0]
+
+
+def test_setup_is_applied_in_plan_order_and_stops_at_the_first_failure() -> None:
+    from tremor.decoy_setup import apply_setup
+
+    plan = [{"kind": "NetworkPolicy"}, {"kind": "Role"}, {"kind": "RoleBinding"}]
+    applied: list[str] = []
+
+    def apply(obj: dict[str, object]) -> None:
+        applied.append(str(obj["kind"]))
+        if obj["kind"] == "Role":
+            raise RuntimeError("forbidden")
+
+    with pytest.raises(RuntimeError, match="forbidden"):
+        apply_setup(plan, apply)
+    assert applied == ["NetworkPolicy", "Role"]
