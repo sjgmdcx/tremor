@@ -1,10 +1,9 @@
-"""Read the live ARTEXXETRA backlog, sync in-scope items, and flag new ones for review.
+"""Log every new open ARTEXXETRA issue as a raw Tremor issue, once.
 
-Every run reads all open ARTEXXETRA issues, because that backlog keeps changing.
-Items on the in-scope list in attack-backlog-scope.yaml become Tremor issues, with
-only publishable fields (see tremor.attack_backlog). Items on neither list are
-flagged in one Tremor review issue, and nothing is synced from them until a person
-adds them to the in-scope list. The script never writes to ARTEXXETRA.
+Each run reads all open ARTEXXETRA issues, skips the ones on the reviewed-out list in
+attack-backlog-scope.yaml, and creates a Tremor issue for every other item not logged
+before. "Logged before" covers open and closed Tremor issues, so closing a raw item never
+brings it back. The script never writes to ARTEXXETRA and never links to it.
 
 Needs: GH_TOKEN with issue write access to this repository. Both repositories are public,
 so the same token can read ARTEXXETRA issues. The owner comes from the workflow context.
@@ -20,17 +19,16 @@ from pathlib import Path
 import yaml
 
 from tremor.attack_backlog import (
+    issue_body,
     issue_title,
+    known_keys,
     plan_new_issues,
     sanitise_issues,
-    split_backlog,
 )
 
 OWNER = os.environ["GITHUB_REPOSITORY_OWNER"]
 ARTEX_REPO = f"{OWNER}/artexxetra"
 TREMOR_REPO = os.environ["GITHUB_REPOSITORY"]
-LABEL = "tremor-scope"
-REVIEW_TITLE = "Review new ARTEXXETRA backlog items"
 
 
 def gh(args: list[str], token: str) -> str:
@@ -46,51 +44,34 @@ def gh(args: list[str], token: str) -> str:
     return result.stdout
 
 
+def paged(path: str, token: str) -> list[dict[str, object]]:
+    """All items from a paginated list. gh prints one JSON array per page, back to back."""
+    raw = gh(["api", path, "--paginate"], token)
+    decoder = json.JSONDecoder()
+    items: list[dict[str, object]] = []
+    index = 0
+    while index < len(raw):
+        if raw[index].isspace():
+            index += 1
+            continue
+        page, index = decoder.raw_decode(raw, index)
+        items.extend(page)
+    return items
+
+
 def main() -> int:
     scope = yaml.safe_load(Path("attack-backlog-scope.yaml").read_text(encoding="utf-8"))
-    in_scope = {int(n) for n in scope["artexxetra_issues"]}
     reviewed_out = {int(n) for n in scope["reviewed_out"]}
-    # Both repositories are public, so reading their issues needs no extra token.
     token = os.environ["GH_TOKEN"]
 
-    live = json.loads(
-        gh(
-            [
-                "api",
-                f"repos/{ARTEX_REPO}/issues?state=open&per_page=100",
-                "--paginate",
-                "--jq",
-                "[.[] | select(.pull_request | not)]",
-            ],
-            token,
-        ).replace("][", ",")
-        or "[]"
-    )
-    matched, unreviewed = split_backlog(live, in_scope=in_scope, reviewed_out=reviewed_out)
-    # Every matched item is in scope by the reviewed list, so tag it with the label.
-    tagged = [{**issue, "labels": [{"name": LABEL}]} for issue in matched]
-    entries = sanitise_issues(tagged, label=LABEL)
+    live = paged(f"repos/{ARTEX_REPO}/issues?state=open&per_page=100", token)
+    entries = sanitise_issues(live)
 
-    listing = gh(
-        [
-            "api",
-            f"repos/{TREMOR_REPO}/issues?state=all&per_page=100",
-            "--paginate",
-            "--jq",
-            ".[].title",
-        ],
-        token,
-    )
-    titles = {line for line in listing.splitlines() if line}
-    created = 0
-    for entry in plan_new_issues(entries, existing_titles=titles):
-        body = (
-            f"Synced from ARTEXXETRA backlog item {entry.number}. "
-            f"ATT&CK: {', '.join(entry.techniques) or 'none listed'}.\n\n"
-            "Scope: an attack Tremor can run from inside a Kubernetes cluster. "
-            "Not built yet. It needs a built-in attack step, and must be testable "
-            "on a Kubernetes cluster before it is built."
-        )
+    ours = paged(f"repos/{TREMOR_REPO}/issues?state=all&per_page=100", token)
+    ours = [issue for issue in ours if not issue.get("pull_request")]
+    planned = plan_new_issues(entries, existing_keys=known_keys(ours), reviewed_out=reviewed_out)
+
+    for entry in planned:
         gh(
             [
                 "api",
@@ -100,34 +81,16 @@ def main() -> int:
                 "-f",
                 f"title={issue_title(entry)}",
                 "-f",
-                f"body={body}",
-            ],
-            token,
-        )
-        created += 1
-
-    if unreviewed and REVIEW_TITLE not in titles:
-        listed = ", ".join(f"#{n}" for n in unreviewed)
-        body = (
-            f"New open ARTEXXETRA backlog items, not yet reviewed: {listed}.\n\n"
-            "Review each one. Add it to the in-scope list, or to the reviewed-out list, "
-            "in attack-backlog-scope.yaml, by a reviewed PR."
-        )
-        gh(
-            [
-                "api",
-                "-X",
-                "POST",
-                f"repos/{TREMOR_REPO}/issues",
-                "-f",
-                f"title={REVIEW_TITLE}",
-                "-f",
-                f"body={body}",
+                f"body={issue_body(entry)}",
             ],
             token,
         )
 
-    print(f"in scope {len(entries)}, created {created}, unreviewed {len(unreviewed)}")
+    open_numbers = {e.number for e in entries}
+    print(
+        f"open items {len(entries)}, reviewed out {len(open_numbers & reviewed_out)}, "
+        f"logged now {len(planned)}"
+    )
     return 0
 
 

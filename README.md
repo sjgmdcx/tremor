@@ -140,7 +140,7 @@ What works today:
 - `tremor run` runs one step, only with `--approved`, and writes an `attack-<experiment>.json` report. Keys that look like credentials are refused.
 - A judge pairs each step with the ARTEX Kubernetes detection rule that should notice it, given the detections the caller supplies.
 - Kind CI tests the deny-all egress policy and the decoy account.
-- A scheduled sync, on Monday, Wednesday and Friday, copies in-scope items from the ARTEXXETRA backlog into Tremor issues. It copies titles and ATT&CK IDs only.
+- A scheduled sync, on Monday, Wednesday and Friday, logs every new open ARTEXXETRA backlog item as a raw Tremor issue, except items reviewed out in `attack-backlog-scope.yaml`. It copies sanitised titles and ATT&CK IDs only. Each item is logged once, even after its title changes or its Tremor issue is closed.
 
 Not built yet:
 
