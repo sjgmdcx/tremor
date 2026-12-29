@@ -129,6 +129,24 @@ These are from the same machine. Three experiments held, and the fourth deleted 
 - Starting and stopping runs from the [console](docs/console.md).
 - Ready-made experiments for more components.
 
+## Attack-as-Code (in progress)
+
+Attack-as-Code runs a fixed set of Kubernetes attack steps as a decoy account, to check whether the cluster notices them. The steps are built into Tremor. An experiment can name a step and nothing else: no commands, scripts or free text.
+
+What works today:
+
+- Six step names are defined. Each is one fixed API request, sent as a server-side dry run where it would write. Shell in a pod is named but not yet supported.
+- Before a step runs, Tremor checks that the decoy namespace cannot reach the probe hosts and carries the decoy label. If either check fails, nothing is sent.
+- `tremor run` runs one step, only with `--approved`, and writes an `attack-<experiment>.json` report. Keys that look like credentials are refused.
+- A judge pairs each step with the ARTEX Kubernetes detection rule that should notice it, given the detections the caller supplies.
+- Kind CI tests the deny-all egress policy and the decoy account.
+- A scheduled sync, on Monday, Wednesday and Friday, copies in-scope items from the ARTEXXETRA backlog into Tremor issues. It copies titles and ATT&CK IDs only.
+
+Not built yet:
+
+- `tremor run` does not apply the decoy namespace, identities or probe pod. They must be set up first.
+- The judge does not read detections from ARTEX. It takes them as an input.
+
 ## Related repositories
 
 - [tremor-experiments](https://github.com/sjgmdcx/tremor-experiments): pre-built experiments for cert-manager, Argo CD, NATS and a small demo service, for both engines. Its CI runs each one on kind.
