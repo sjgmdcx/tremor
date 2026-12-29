@@ -1,13 +1,27 @@
-"""Applies the setup plan in order, and stops at the first object that fails.
+"""The decoy range: create it, attack inside it, and take it away again.
 
-The plan puts the deny-all policy first. Nothing after a failed object is applied, so a
-namespace is never left with identities or a probe but no policy.
+``tremor run`` for an attack step builds the whole range from
+:func:`tremor.attack_setup.setup_plan`, records how to undo it in the fault ledger
+before anything is created, and removes it when the run ends. Each object is applied in
+plan order, and the run stops at the first failure.
+
+The decoy's token is requested for ten minutes and held in memory only. It is never written
+to a file, a report or the ledger.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any
+
+from kubernetes.client.exceptions import ApiException
+
+from tremor.attack_setup import DECOY_SA, DECOY_TOKEN_SECONDS, dry_run_name
+from tremor.engines.base import UndoAction
+from tremor.ledger import UndoResult
+
+#: The undo kind ``tremor recover`` uses to take a decoy range away.
+DECOY_UNDO_KIND = "delete-decoy-range"
 
 
 def apply_setup(plan: list[dict[str, Any]], apply: Callable[[dict[str, Any]], None]) -> int:
@@ -17,3 +31,69 @@ def apply_setup(plan: list[dict[str, Any]], apply: Callable[[dict[str, Any]], No
         apply(obj)
         done += 1
     return done
+
+
+def decoy_undo_action(namespace: str) -> UndoAction:
+    """The undo step to record before the range is created."""
+    policy = dry_run_name(namespace)
+    return UndoAction(
+        kind=DECOY_UNDO_KIND,
+        label=f"decoy namespace {namespace}",
+        manual=(
+            f"kubectl delete validatingadmissionpolicybinding {policy} && "
+            f"kubectl delete validatingadmissionpolicy {policy} && "
+            f"kubectl delete namespace {namespace}"
+        ),
+        params={"namespace": namespace, "policy": policy, "binding": policy},
+    )
+
+
+def delete_decoy_range_undoer(
+    admission: Any, core: Any
+) -> Callable[[UndoAction], tuple[UndoResult, str]]:
+    """Remove the binding, the policy and the namespace, in that order. Safe to repeat.
+
+    Something already gone counts as done. Any other failure is reported, and the rest of the
+    steps are not tried, so nothing is left behind by a silent skip.
+    """
+
+    def undo(action: UndoAction) -> tuple[UndoResult, str]:
+        p = action.params
+        steps: list[tuple[str, Callable[[], Any]]] = [
+            (
+                f"admission binding {p['binding']}",
+                lambda: admission.delete_validating_admission_policy_binding(p["binding"]),
+            ),
+            (
+                f"admission policy {p['policy']}",
+                lambda: admission.delete_validating_admission_policy(p["policy"]),
+            ),
+            (f"namespace {p['namespace']}", lambda: core.delete_namespace(p["namespace"])),
+        ]
+        deleted = 0
+        for what, delete in steps:
+            try:
+                delete()
+                deleted += 1
+            except ApiException as exc:
+                if exc.status == 404:
+                    continue
+                return "failed", f"could not delete {what}: {exc.reason}"
+        if deleted == 0:
+            return "already-undone", "the decoy range is already gone"
+        return "undone", f"deleted namespace {p['namespace']} and its admission policy"
+
+    return undo
+
+
+def mint_decoy_token(core: Any, namespace: str) -> str:
+    """A ten minute token for the decoy account. Returned to the caller and nowhere else."""
+    from kubernetes.client import AuthenticationV1TokenRequest, V1TokenRequestSpec
+
+    body = AuthenticationV1TokenRequest(
+        spec=V1TokenRequestSpec(expiration_seconds=DECOY_TOKEN_SECONDS)
+    )
+    response = core.create_namespaced_service_account_token(
+        name=DECOY_SA, namespace=namespace, body=body
+    )
+    return str(response.status.token)

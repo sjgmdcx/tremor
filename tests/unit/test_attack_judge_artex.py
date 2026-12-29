@@ -190,13 +190,18 @@ def test_a_run_record_says_when_it_started_and_finished() -> None:
         return 403, ""
 
     labels = {"tremor.example.github.io/attack-range": "decoys"}
+    from tremor.attack_guard import Probe
+
+    decoy = [Probe("the internet", "1.1.1.1", 443, "unreachable")]
+    control = [Probe("the internet", "1.1.1.1", 443, "reachable")]
     record = run_attack_step(
         "list-secrets",
         send,
         NS,
         labels,
         api_group="tremor.example.github.io",
-        probes=[("the internet", False)],
+        decoy=decoy,
+        control=control,
     )
     start = parse_time(record["startedAt"])
     end = parse_time(record["finishedAt"])

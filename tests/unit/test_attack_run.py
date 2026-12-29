@@ -61,11 +61,11 @@ def test_running_an_experiment_refuses_without_probe_targets(tmp_path: Path) -> 
             "range",
             send=send,
             api_group=GROUP,
-            targets=[],
-            labels={},
+            labels={"tremor.example.github.io/attack-range": "decoys"},
             experiment="list-secrets-check",
             report_dir=tmp_path,
             network_log=tmp_path / "network.jsonl",
+            probe=lambda: ([], []),
         )
     assert calls == []
     assert not (tmp_path / "attack-list-secrets-check.json").exists()
