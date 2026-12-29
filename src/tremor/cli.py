@@ -291,7 +291,12 @@ def build_undoers(context: str | None) -> dict[str, Undoer]:
             )
         return chaosd_undoer(HttpsChaosdClient(config.chaosd))(action)
 
+    from tremor.decoy_setup import DECOY_UNDO_KIND, delete_decoy_range_undoer
+
     builtin: dict[str, Undoer] = {
+        DECOY_UNDO_KIND: lambda a: delete_decoy_range_undoer(
+            client.AdmissionregistrationV1Api(api_client()), client.CoreV1Api(api_client())
+        )(a),
         "delete-chaos-object": lambda a: chaos_object_undoer(client.CustomObjectsApi(api_client()))(
             a
         ),
@@ -861,72 +866,134 @@ def sink_problem(args: argparse.Namespace, tool_config: ToolConfig) -> str | Non
 
 
 def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
-    """Run one built-in attack step. Only an approved run goes ahead, and nothing else changes.
+    """Build a decoy range, run one built-in attack step inside it, then take the range away.
 
-    The decoy token and the probe targets come from the environment, not the experiment:
-    TREMOR_DECOY_TOKEN_FILE and TREMOR_ATTACK_PROBES (name=host:port, comma separated).
+    Only an approved run goes ahead. The range is created from the setup plan, its undo step is
+    written to the fault ledger before anything is created, and it is removed when the run ends.
+    The decoy's token is requested for ten minutes and held in memory only. Probe targets come
+    from TREMOR_ATTACK_PROBES (name=host:port, comma separated), never from the experiment.
     """
     import os
+    import uuid
+
+    from kubernetes import client as k8s
+    from kubernetes import utils
+    from kubernetes.client import ApiClient
+    from kubernetes.client.exceptions import ApiException
 
     from tremor.apigroup import api_group
-    from tremor.attack_executor import live_send
-    from tremor.attack_guard import GuardError
+    from tremor.attack_executor import decoy_configuration, live_send
+    from tremor.attack_guard import PROTECTED_NAMESPACES, GuardError
     from tremor.attack_run import parse_probe_targets, run_attack_experiment
+    from tremor.attack_setup import namespace_object, setup_plan
+    from tremor.decoy_setup import (
+        apply_setup,
+        decoy_undo_action,
+        delete_decoy_range_undoer,
+        mint_decoy_token,
+    )
     from tremor.engines.base import EngineError
     from tremor.kube import api_client
+    from tremor.ledger import RESOLVED
     from tremor.schema import AttackStepFault
 
     if not args.approved:
         print("refused: an attack-step run needs --approved; nothing was run", file=sys.stderr)
         return EXIT_USAGE
-    token_file = os.environ.get("TREMOR_DECOY_TOKEN_FILE", "")
-    if not token_file or not Path(token_file).is_file():
-        print(
-            "refused: TREMOR_DECOY_TOKEN_FILE must name the decoy token; nothing was run",
-            file=sys.stderr,
-        )
-        return EXIT_USAGE
-    try:
-        targets = parse_probe_targets(os.environ.get("TREMOR_ATTACK_PROBES", ""))
-        client = api_client(getattr(args, "context", None))
-    except (ValueError, EngineError) as exc:
-        print(f"refused: {exc}; nothing was run", file=sys.stderr)
-        return EXIT_USAGE
-    token = Path(token_file).read_text(encoding="utf-8").strip()
-    from kubernetes.client import ApiClient
-
-    from tremor.attack_executor import decoy_configuration
-
-    host = client.configuration.host
-    decoy = ApiClient(decoy_configuration(host, ca_file=client.configuration.ssl_ca_cert))
-    send = live_send(decoy.rest_client, host, token)
-    stem = Path(args.file).stem
-    report_dir = Path(args.report_dir)
     if not isinstance(exp.fault, AttackStepFault):
         print("refused: not an attack-step experiment", file=sys.stderr)
         return EXIT_USAGE
-    from kubernetes import client as k8s
-
-    namespace = exp.blast_radius.namespace
-    meta = k8s.CoreV1Api(client).read_namespace(namespace).metadata
-    labels = dict((meta.labels if meta else None) or {})
     try:
+        targets = parse_probe_targets(os.environ.get("TREMOR_ATTACK_PROBES", ""))
+    except ValueError as exc:
+        print(f"refused: {exc}; nothing was run", file=sys.stderr)
+        return EXIT_USAGE
+    if not targets:
+        print(
+            "refused: no probe targets were given, so isolation is not shown; nothing was run",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    namespace = exp.blast_radius.namespace
+    if namespace in PROTECTED_NAMESPACES:
+        print(f"refused: {namespace} is a protected namespace; nothing was run", file=sys.stderr)
+        return EXIT_USAGE
+    tool_config = _tool_config_or_none()
+    if tool_config is None:
+        return EXIT_USAGE
+    context = getattr(args, "context", None)
+    try:
+        client = api_client(context)
+    except EngineError as exc:
+        print(f"refused: {exc}; nothing was run", file=sys.stderr)
+        return EXIT_USAGE
+    core = k8s.CoreV1Api(client)
+    try:
+        core.read_namespace(namespace)
+    except ApiException as exc:
+        if exc.status != 404:
+            print(f"refused: cannot read namespace {namespace}: {exc.reason}", file=sys.stderr)
+            return EXIT_USAGE
+    else:
+        print(
+            f"refused: namespace {namespace} already exists; a decoy range is created fresh and "
+            "never reused, so nothing was run",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    ledger = _ledger_preflight(context, args.ledger_namespace, tool_config)
+    if ledger is None:
+        return EXIT_USAGE
+    namespace_of_ledger = args.ledger_namespace or default_ledger_namespace(tool_config)
+
+    group = api_group()
+    fault = ledger.open(
+        run_id=uuid.uuid4().hex[:12], experiment=exp, engine="attack-step", context=context
+    )
+    undo_action = decoy_undo_action(namespace)
+    undo = delete_decoy_range_undoer(k8s.AdmissionregistrationV1Api(client), core)
+    # Recorded before the first change, so a run killed midway can still be recovered.
+    fault.record(undo_action)
+    stem = Path(args.file).stem
+    report_dir = Path(args.report_dir)
+    code = EXIT_OK
+    try:
+        apply_setup(
+            setup_plan(namespace, api_group=group),
+            lambda obj: utils.create_from_dict(client, obj),  # type: ignore[no-untyped-call]
+        )
+        labels = dict(namespace_object(namespace, api_group=group)["metadata"]["labels"])
+        token = mint_decoy_token(core, namespace)
+        host = client.configuration.host
+        decoy = ApiClient(decoy_configuration(host, ca_file=client.configuration.ssl_ca_cert))
         path = run_attack_experiment(
             exp.fault.step,
             namespace,
-            send=send,
-            api_group=api_group(),
+            send=live_send(decoy.rest_client, host, token),
+            api_group=group,
             targets=targets,
             labels=labels,
             experiment=stem,
             report_dir=report_dir,
             network_log=report_dir / f"network-{stem}.jsonl",
         )
+        print(f"attack report written: {path}")
     except GuardError as exc:
-        print(f"refused: {exc}; nothing was run", file=sys.stderr)
-        return EXIT_USAGE
-    print(f"attack report written: {path}")
-    return 0
+        print(f"refused: {exc}", file=sys.stderr)
+        code = EXIT_USAGE
+    except (ApiException, EngineError, OSError) as exc:
+        print(f"attack step failed: {exc}", file=sys.stderr)
+        code = EXIT_RUN_FAILED
+    finally:
+        result, detail = undo(undo_action)
+        print(f"decoy range: {detail}", file=sys.stderr)
+        if result in RESOLVED:
+            fault.close()
+        else:
+            fault.leave_open(detail)
+            print(f"run: tremor recover --ledger-namespace {namespace_of_ledger}", file=sys.stderr)
+            code = EXIT_RUN_FAILED
+    return code
 
 
 def _cmd_run(args: argparse.Namespace) -> int:

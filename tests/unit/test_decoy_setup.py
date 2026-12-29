@@ -40,7 +40,8 @@ class FakeCluster:
 
     def create_namespaced_service_account_token(self, name: str, namespace: str, body: Any) -> Any:
         self.token_bodies.append(body)
-        return SimpleNamespace(status=SimpleNamespace(token="short-lived-token"))
+        token = "short-lived-token"  # noqa: S105
+        return SimpleNamespace(status=SimpleNamespace(token=token))
 
 
 def test_the_undo_step_is_recorded_for_the_decoy_range() -> None:
@@ -83,6 +84,6 @@ def test_the_undoer_reports_a_failure_it_cannot_undo() -> None:
 def test_the_decoy_token_is_requested_for_ten_minutes_and_returned_in_memory() -> None:
     cluster = FakeCluster()
     token = mint_decoy_token(cluster, "range")
-    assert token == "short-lived-token"
+    assert token == "short-lived-token"  # noqa: S105
     (body,) = cluster.token_bodies
     assert body.spec.expiration_seconds == 600
