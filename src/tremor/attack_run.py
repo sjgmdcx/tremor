@@ -17,8 +17,6 @@ from tremor.attack_executor import ExecSend
 from tremor.attack_guard import Probe, check_decoy_namespace
 from tremor.attack_report import run_and_report
 from tremor.attack_setup import NetworkLog
-from tremor.decoy_web import WEB_TARGET_NAME
-from tremor.web_probes import parse_web_log
 
 Send = Callable[[str, str, dict[str, Any] | None], tuple[int, str]]
 ProbeFn = Callable[[], tuple[list[Probe], list[Probe]]]
@@ -34,26 +32,6 @@ def parse_probe_targets(text: str) -> list[tuple[str, str, int]]:
             raise ValueError(f"probe target {entry!r} must be name=host:port")
         targets.append((match.group(1), match.group(2), int(match.group(3))))
     return targets
-
-
-#: The file in the report directory that collects the decoy site's requests, for ARTEX to read.
-SITE_LOG_NAME = "decoy-web.jsonl"
-
-
-def save_site_log(send: Send, namespace: str, path: Path) -> int:
-    """Append the decoy site's request lines to ``path``, and return how many there were.
-
-    This has to happen before the decoy range is removed, because the site's log goes with
-    it. ARTEX reads the file as a web log, so lines that are not requests are left out.
-    """
-    status, text = send("GET", f"/api/v1/namespaces/{namespace}/pods/{WEB_TARGET_NAME}/log", None)
-    if not 200 <= status <= 299:
-        raise OSError(f"cannot read the decoy site's log: {status} {text}")
-    lines = [line for line in text.splitlines() if parse_web_log(line)]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as log:
-        log.writelines(f"{line}\n" for line in lines)
-    return len(lines)
 
 
 def namespace_labels(send: Send, namespace: str) -> dict[str, str]:

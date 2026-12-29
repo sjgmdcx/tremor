@@ -876,7 +876,7 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     probe image come from the environment, not the experiment: TREMOR_ATTACK_PROBES
     (name=host:port, comma separated), TREMOR_ATTACK_CONTROL_NAMESPACE and TREMOR_PROBE_IMAGE
     (needs python3). The web steps also need TREMOR_DECOY_WEB_IMAGE, an image with Python and
-    Tremor installed, for the decoy site.
+    Tremor installed, for the decoy site and, for the network steps, the decoy listener.
     """
     import os
     import uuid
@@ -897,13 +897,9 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     )
     from tremor.attack_guard import PROTECTED_NAMESPACES, GuardError
     from tremor.attack_probe_pod import pod_probes
-    from tremor.attack_run import (
-        SITE_LOG_NAME,
-        parse_probe_targets,
-        run_attack_experiment,
-        save_site_log,
-    )
+    from tremor.attack_run import parse_probe_targets, run_attack_experiment
     from tremor.attack_setup import namespace_object, setup_plan
+    from tremor.decoy_net import net_target_plan
     from tremor.decoy_setup import (
         apply_setup,
         decoy_undo_action,
@@ -914,6 +910,7 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     from tremor.engines.base import EngineError
     from tremor.kube import api_client
     from tremor.ledger import RESOLVED
+    from tremor.net_probes import NET_STEPS
     from tremor.schema import AttackStepFault
     from tremor.web_probes import WEB_STEPS
 
@@ -945,7 +942,7 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     control_namespace = os.environ.get("TREMOR_ATTACK_CONTROL_NAMESPACE", "")
     probe_image = os.environ.get("TREMOR_PROBE_IMAGE", "")
     web_image = os.environ.get("TREMOR_DECOY_WEB_IMAGE", "")
-    if exp.fault.step in WEB_STEPS and not web_image:
+    if exp.fault.step in (*WEB_STEPS, *NET_STEPS) and not web_image:
         print(
             "refused: TREMOR_DECOY_WEB_IMAGE must name an image with Python and Tremor; "
             "nothing was run",
@@ -1014,6 +1011,8 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
         extra = shell_step_objects(namespace) if exp.fault.step == "shell-in-pod" else []
         if exp.fault.step in WEB_STEPS:
             extra = [*extra, *web_target_plan(namespace, api_group=group, image=web_image)]
+        if exp.fault.step in NET_STEPS:
+            extra = [*extra, *net_target_plan(namespace, api_group=group, image=web_image)]
         apply_setup(
             setup_plan(namespace, api_group=group, extra=extra),
             lambda obj: utils.create_from_dict(client, obj),  # type: ignore[no-untyped-call]
@@ -1043,10 +1042,6 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
             attacker_image=probe_image,
         )
         print(f"attack report written: {path}")
-        if exp.fault.step in WEB_STEPS:
-            site_log = report_dir / SITE_LOG_NAME
-            count = save_site_log(live_runner_send(client), namespace, site_log)
-            print(f"decoy site log: {count} requests added to {site_log}")
     except GuardError as exc:
         print(f"refused: {exc}", file=sys.stderr)
         code = EXIT_USAGE

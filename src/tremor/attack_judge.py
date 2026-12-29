@@ -30,6 +30,8 @@ RULE_FOR_STEP: dict[str, str] = {
     "web-quote-checks": "quote-probing",
     "web-json-body-probing": "body-probing",
     "web-sql-injection-confirm": "injection-probing",
+    "net-port-scan": "port-scan",
+    "net-dns-lookups": "dns-tunnel",
     # No rule for web-homoglyph-input yet (ARTEXXETRA issue 140), so it is not watched.
 }
 
@@ -61,6 +63,8 @@ EXPECTED_RULE: dict[str, tuple[str, bool]] = {
     "web-quote-checks": ("quote-probing", False),
     "web-json-body-probing": ("body-probing", False),
     "web-sql-injection-confirm": ("injection-probing", False),
+    "net-port-scan": ("port-scan", False),
+    "net-dns-lookups": ("dns-tunnel", False),
 }
 
 #: Detections may arrive a little after the step, so the window runs this long past the end.
@@ -143,8 +147,8 @@ def verdict(
     """Return a copy of ``record`` with each step marked and a verdict for the run.
 
     A kube step's detections come from the decoy account, or from the anonymous user for the
-    step that sends no credentials. A web step's come from the address
-    its attacker pod had, which the executor records as ``sourceAddress``. Each step is
+    step that sends no credentials. A web or network step's come from the address its attacker
+    pod had, which the executor records as ``sourceAddress``. Each step is
     ``noticed`` (its rule fired from that source during the run), ``missed`` (its rule should
     have fired and did not), ``not expected`` (its rule does not fire for that outcome, such as
     a refused call) or ``not watched`` (no rule watches it). The run is ``refuted`` when any
