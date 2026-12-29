@@ -20,6 +20,7 @@ from tremor.engines.base import (
     NATIVE_ENGINE,
     TOXIPROXY_ENGINE,
     Engine,
+    EngineError,
 )
 from tremor.engines.registry import EngineRequest, EngineSpec, FaultSupport, UndoMethod
 from tremor.schema import (
@@ -48,6 +49,9 @@ def _support(*fields: str, halt: bool = True, undo: UndoMethod = "reverts") -> F
 
 def _native(request: EngineRequest) -> Engine:
     fault_type = request.experiment.fault.type
+    if fault_type == "attack-step":
+        # Declared so the schema is honoured, but nothing runs until the executor is built.
+        raise EngineError("the attack-step executor is not built yet, so the run is refused")
     if fault_type in CONTROL_PLANE_FAULT_TYPES:
         from tremor.engines.control_plane import ControlPlaneEngine
 
@@ -142,6 +146,7 @@ KUBERNETES = EngineSpec(
         "pod-delete": _support(
             *_PICKED, _BUDGETS, "fault.gracePeriodSeconds", halt=False, undo="heals"
         ),
+        "attack-step": _support(*_LIMITED, "fault.step"),
         "scale-down": _support(*_LIMITED, _BUDGETS, "fault.workload", "fault.replicas"),
         "rollout-restart": _support(*_LIMITED, _BUDGETS, "fault.workload"),
         "node-cordon": _support(*_WATCHED),

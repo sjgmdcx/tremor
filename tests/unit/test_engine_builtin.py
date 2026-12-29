@@ -67,7 +67,10 @@ def _request(valid_yaml: str, fault_type: str) -> EngineRequest:
     return EngineRequest("ctx", exp.model_copy(update={"fault": fault}), ToolConfig())
 
 
-@pytest.mark.parametrize("fault_type", sorted(builtin.KUBERNETES.faults))
+# attack-step is refused until its executor exists; test_attack_step_engine covers it.
+@pytest.mark.parametrize(
+    "fault_type", sorted(f for f in builtin.KUBERNETES.faults if f != "attack-step")
+)
 def test_the_native_engine_uses_the_right_class(
     valid_yaml: str, built: list[tuple[type, dict[str, Any]]], fault_type: str
 ) -> None:
