@@ -474,34 +474,16 @@ def shell_step_objects(namespace: str) -> list[dict[str, Any]]:
 
 
 def live_runner_send(api_client: Any) -> Send:
-    """A :data:`Send` for the runner's own identity, through the Kubernetes API client.
+    """A :data:`Send` for the runner's own identity, through the Kubernetes REST client.
 
-    The runner authenticates the way its configuration says, so no token is passed here.
-    A refusal is returned as a status. Not yet run against a real API server.
+    The runner's credentials are added to each request the way its configuration says, and
+    the REST client sends it. A refusal is returned as a status.
     """
-    from kubernetes.client.exceptions import ApiException
-
-    keys = list(api_client.configuration.auth_settings().keys())
-
-    def send(method: str, path: str, body: dict[str, Any] | None) -> tuple[int, str]:
-        headers = {"Accept": "application/json", "Content-Type": "application/json"}
-        try:
-            response = api_client.call_api(
-                path,
-                method,
-                header_params=headers,
-                body=body,
-                auth_settings=keys,
-                _preload_content=False,
-            )
-        except ApiException as exc:
-            return int(exc.status or 0), str(exc.reason or "")
-        read = getattr(response, "read", None)
-        data = read() if callable(read) else getattr(response, "data", b"")
-        text = data.decode("utf-8", "replace") if isinstance(data, bytes) else str(data or "")
-        return int(response.status), text
-
-    return send
+    headers: dict[str, str] = {}
+    api_client.update_params_for_auth(
+        headers, {}, list(api_client.configuration.auth_settings().keys())
+    )
+    return _sender(api_client.rest_client, api_client.configuration.host, headers)
 
 
 def live_exec(api_client: Any) -> ExecSend:
