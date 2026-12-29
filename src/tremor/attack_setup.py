@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from collections.abc import Sequence
 from typing import Any
 
 #: The names the three identities take in a decoy namespace.
@@ -193,7 +194,12 @@ class NetworkLog:
             handle.write(json.dumps(line, sort_keys=True) + "\n")
 
 
-def setup_plan(namespace: str, *, api_group: str | None = None) -> list[dict[str, Any]]:
+def setup_plan(
+    namespace: str,
+    *,
+    api_group: str | None = None,
+    extra: Sequence[dict[str, Any]] = (),
+) -> list[dict[str, Any]]:
     """Every object to create for a run, in the order they must be applied.
 
     The namespace comes first, then the deny-all policy, so nothing in the namespace has a
@@ -212,6 +218,9 @@ def setup_plan(namespace: str, *, api_group: str | None = None) -> list[dict[str
         plan.append(ids[key]["serviceAccount"])
         plan.extend(ids[key]["roles"])
         plan.extend(ids[key]["roleBindings"])
+    # Per-step objects, such as the shell step's one-pod exec role. Only the caller that
+    # chose the step passes them, so the base decoy role never grows.
+    plan.extend(extra)
     plan.append(dry_run_policy(namespace, api_group=api_group))
     plan.append(dry_run_binding(namespace, api_group=api_group))
     plan.append(probe_pod(namespace))
