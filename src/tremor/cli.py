@@ -897,7 +897,12 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     )
     from tremor.attack_guard import PROTECTED_NAMESPACES, GuardError
     from tremor.attack_probe_pod import pod_probes
-    from tremor.attack_run import parse_probe_targets, run_attack_experiment
+    from tremor.attack_run import (
+        SITE_LOG_NAME,
+        parse_probe_targets,
+        run_attack_experiment,
+        save_site_log,
+    )
     from tremor.attack_setup import namespace_object, setup_plan
     from tremor.decoy_setup import (
         apply_setup,
@@ -1038,6 +1043,10 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
             attacker_image=probe_image,
         )
         print(f"attack report written: {path}")
+        if exp.fault.step in WEB_STEPS:
+            site_log = report_dir / SITE_LOG_NAME
+            count = save_site_log(live_runner_send(client), namespace, site_log)
+            print(f"decoy site log: {count} requests added to {site_log}")
     except GuardError as exc:
         print(f"refused: {exc}", file=sys.stderr)
         code = EXIT_USAGE
