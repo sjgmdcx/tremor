@@ -42,7 +42,7 @@ def test_attack_judge_writes_the_judged_report_from_the_artex_address(
     from tremor.cli import main
 
     class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             self.send_response(200)
             self.end_headers()
             self.wfile.write(b"[]")
@@ -60,7 +60,9 @@ def test_attack_judge_writes_the_judged_report_from_the_artex_address(
                     "namespace": "range",
                     "startedAt": "2026-12-29T10:00:00Z",
                     "finishedAt": "2026-12-29T10:00:30Z",
-                    "steps": [{"step": "check-own-permissions", "status": 201, "outcome": "allowed"}],
+                    "steps": [
+                        {"step": "check-own-permissions", "status": 201, "outcome": "allowed"}
+                    ],
                     "skipped": [],
                 }
             ),

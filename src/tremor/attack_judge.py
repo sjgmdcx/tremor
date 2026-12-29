@@ -124,11 +124,7 @@ def verdict(
     """
     start = parse_time(str(record["startedAt"]))
     end = parse_time(str(record["finishedAt"]))
-    own = [
-        d
-        for d in detections
-        if d.get("source") == account and _in_window(d, start, end)
-    ]
+    own = [d for d in detections if d.get("source") == account and _in_window(d, start, end)]
     fired = {str(d.get("rule")) for d in own}
     watched = {rule for rule, _ in EXPECTED_RULE.values()}
     result = copy.deepcopy(record)
