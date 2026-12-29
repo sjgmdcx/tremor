@@ -725,7 +725,9 @@ def shell_step_objects(namespace: str) -> list[dict[str, Any]]:
                 "apiGroups": [""],
                 "resources": ["pods/exec"],
                 "resourceNames": [SHELL_POD],
-                "verbs": ["create"],
+                # A WebSocket exec is authorised as "get", and newer API servers ask for
+                # "create" as well.
+                "verbs": ["get", "create"],
             }
         ],
     }

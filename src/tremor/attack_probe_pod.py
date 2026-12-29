@@ -20,20 +20,30 @@ from kubernetes.client.exceptions import ApiException
 from tremor.attack_guard import GuardError, Probe, parse_probe_output
 from tremor.attack_setup import PROBE_SA, probe_pod
 
-#: The probe script. It reads ``[[name, host, port], ...]`` from its one argument.
+#: How long the decoy probe keeps trying a target it can still reach. A network plugin applies
+#: a new pod's policy a moment after the pod starts, so the first try can get through.
+POLICY_SETTLE_SECONDS = 20
+
+#: The probe script. It reads ``[[name, host, port], ...]`` from its first argument, and from
+#: its second how many seconds to keep retrying a target that is still reachable.
 PROBE_SCRIPT = """\
-import json, socket, sys
+import json, socket, sys, time
+deadline = time.monotonic() + float(sys.argv[2] if len(sys.argv) > 2 else 0)
 for name, host, port in json.loads(sys.argv[1]):
     try:
         socket.getaddrinfo(host, port)
     except OSError:
         print(json.dumps({"name": name, "status": "unresolved"}), flush=True)
         continue
-    try:
-        with socket.create_connection((host, port), timeout=3):
-            status = "reachable"
-    except OSError:
-        status = "unreachable"
+    while True:
+        try:
+            with socket.create_connection((host, port), timeout=3):
+                status = "reachable"
+        except OSError:
+            status = "unreachable"
+        if status == "unreachable" or time.monotonic() >= deadline:
+            break
+        time.sleep(1)
     print(json.dumps({"name": name, "status": status}), flush=True)
 """
 
@@ -48,9 +58,11 @@ def probe_pod_manifest(
     targets: list[tuple[str, str, int]],
     *,
     service_account: str = PROBE_SA,
+    settle_seconds: int = 0,
 ) -> dict[str, Any]:
     """The probe pod for ``namespace``, running :data:`PROBE_SCRIPT` against ``targets``."""
     command = ["python3", "-c", PROBE_SCRIPT, json.dumps([list(t) for t in targets])]
+    command.append(str(settle_seconds))
     return probe_pod(
         namespace,
         name=name,
@@ -83,7 +95,14 @@ def run_probe_pod(
 ) -> list[Probe]:
     """Run one probe pod to the end and return its results. The pod is always deleted."""
     name = f"tremor-probe-{role}-{uuid.uuid4().hex[:8]}"
-    pod = probe_pod_manifest(namespace, name, image, targets, service_account=service_account)
+    pod = probe_pod_manifest(
+        namespace,
+        name,
+        image,
+        targets,
+        service_account=service_account,
+        settle_seconds=POLICY_SETTLE_SECONDS if role == "decoy" else 0,
+    )
     core.create_namespaced_pod(namespace, pod)
     try:
         phase = _wait_for_end(core, name, namespace, timeout)
