@@ -137,14 +137,13 @@ What works today:
 
 - Six step names are defined. Each is one fixed API request, sent as a server-side dry run where it would write. Shell in a pod is named but not yet supported.
 - Before a step runs, Tremor checks that the decoy namespace cannot reach the probe hosts and carries the decoy label. If either check fails, nothing is sent.
-- `tremor run` runs one step, only with `--approved`, and writes an `attack-<experiment>.json` report. Keys that look like credentials are refused.
+- `tremor run` builds a decoy range for one step, runs it only with `--approved`, removes the range and writes an `attack-<experiment>.json` report. The range is a labelled namespace with deny-all egress, a bystander account with no rights, a decoy account that can create pods only as server-side dry runs, and a probe pod. The namespace must not exist already. The decoy token lasts ten minutes and is held in memory only. The range's undo step is recorded in the fault ledger before anything is created, so `tremor recover` can remove it. Keys that look like credentials are refused.
 - A judge pairs each step with the ARTEX Kubernetes detection rule that should notice it, given the detections the caller supplies.
 - Kind CI tests the deny-all egress policy and the decoy account.
 - A scheduled sync, on Monday, Wednesday and Friday, copies in-scope items from the ARTEXXETRA backlog into Tremor issues. It copies titles and ATT&CK IDs only.
 
 Not built yet:
 
-- `tremor run` does not apply the decoy namespace, identities or probe pod. They must be set up first.
 - The judge does not read detections from ARTEX. It takes them as an input.
 
 ## Related repositories
