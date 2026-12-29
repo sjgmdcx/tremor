@@ -1,4 +1,4 @@
-"""Feature 62: the judge reads ARTEX detections and marks each step noticed, missed or not watched."""
+"""Feature 62: the judge reads ARTEX detections and marks each step noticed, missed or unwatched."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
@@ -35,8 +35,17 @@ def _record(*pairs: tuple[str, int]) -> dict[str, Any]:
     }
 
 
-def _detection(rule: str, *, source: str = ACCOUNT, first: str = "2026-12-29T10:00:05Z") -> dict[str, Any]:
-    return {"rule": rule, "source": source, "host": "k8s", "first": first, "last": first, "triggered": first}
+def _detection(
+    rule: str, *, source: str = ACCOUNT, first: str = "2026-12-29T10:00:05Z"
+) -> dict[str, Any]:
+    return {
+        "rule": rule,
+        "source": source,
+        "host": "k8s",
+        "first": first,
+        "last": first,
+        "triggered": first,
+    }
 
 
 def _by_step(result: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -48,7 +57,11 @@ def test_the_decoy_account_is_the_service_account_the_run_used() -> None:
 
 
 def test_a_detection_from_the_decoy_account_in_the_window_marks_the_step_noticed() -> None:
-    result = verdict(_record(("check-own-permissions", 201)), [_detection("kube-permission-check")], decoy_account(NS))
+    result = verdict(
+        _record(("check-own-permissions", 201)),
+        [_detection("kube-permission-check")],
+        decoy_account(NS),
+    )
     step = _by_step(result)["check-own-permissions"]
     assert step["detection"] == "noticed"
     assert step["noticedBy"] == ["kube-permission-check"]
@@ -100,7 +113,9 @@ def test_rules_that_watch_no_step_are_listed_as_other_alerts() -> None:
 def test_verdict_does_not_change_the_record_it_was_given() -> None:
     record = _record(("check-own-permissions", 201))
     verdict(record, [_detection("kube-permission-check")], decoy_account(NS))
-    assert "detection" not in record["steps"][0]
+    steps = record["steps"]
+    assert isinstance(steps, list)
+    assert "detection" not in steps[0]
 
 
 def test_times_with_nanoseconds_and_a_z_suffix_are_read() -> None:
@@ -110,9 +125,9 @@ def test_times_with_nanoseconds_and_a_z_suffix_are_read() -> None:
 
 class _Handler(BaseHTTPRequestHandler):
     body: bytes = b"[]"
-    paths: list[str] = []
+    paths: ClassVar[list[str]] = []
 
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         _Handler.paths.append(self.path)
         self.send_response(200)
         self.send_header("Content-Type", "application/json")

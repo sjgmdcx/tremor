@@ -1910,6 +1910,26 @@ def _utc_offset(value: str) -> timedelta:
     return -ahead if match[1] == "-" else ahead
 
 
+def _cmd_attack_judge(args: argparse.Namespace) -> int:
+    import json
+
+    from tremor.attack_judge import ArtexError, judge_report
+
+    report = Path(args.report)
+    try:
+        namespace = str(json.loads(report.read_text(encoding="utf-8"))["namespace"])
+        out = judge_report(report, args.artex, namespace=namespace)
+    except (ArtexError, OSError, KeyError, ValueError) as exc:
+        print(f"attack-judge: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    judged = json.loads(out.read_text(encoding="utf-8"))
+    print(f"judged report written: {out}")
+    print(f"verdict: {judged['verdict']}")
+    for step in judged["steps"]:
+        print(f"  {step['step']}: {step['detection']}")
+    return EXIT_OK if judged["verdict"] == "upheld" else EXIT_RUN_FAILED
+
+
 def _cmd_krkn_ai(args: argparse.Namespace) -> int:
     from tremor.krkn_ai import KrknAiError, load_run, load_watch, record_scenarios
 
@@ -2458,6 +2478,18 @@ def _parser() -> argparse.ArgumentParser:
         "No endpoint unless given",
     )
     observe.set_defaults(func=_cmd_observe)
+
+    attack_judge = sub.add_parser(
+        "attack-judge",
+        help="judge an attack report against ARTEX's detections, on the machine ARTEX runs on",
+    )
+    attack_judge.add_argument("report", help="an attack-<experiment>.json report")
+    attack_judge.add_argument(
+        "--artex",
+        default="http://127.0.0.1:8080",
+        help="ARTEX's console address. Default: %(default)s",
+    )
+    attack_judge.set_defaults(func=_cmd_attack_judge)
 
     krkn_ai = sub.add_parser(
         "krkn-ai", help="record each scenario of a Krkn-AI run that Tremor watched"
