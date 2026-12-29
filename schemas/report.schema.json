@@ -51,7 +51,9 @@
             "request-other-token",
             "shell-in-pod",
             "privileged-pod-dry-run",
-            "privileged-pod-refused"
+            "privileged-pod-refused",
+            "cluster-admin-binding-dry-run",
+            "anonymous-read"
           ],
           "title": "Step",
           "type": "string"
