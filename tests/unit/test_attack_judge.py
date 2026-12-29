@@ -15,6 +15,8 @@ def _record() -> dict[str, object]:
         "shell-in-pod",
         "privileged-pod-dry-run",
         "privileged-pod-refused",
+        "cluster-admin-binding-dry-run",
+        "anonymous-read",
     ]
     return {"namespace": "range", "steps": [{"step": n, "status": 200} for n in names]}
 
@@ -23,6 +25,20 @@ def test_each_step_maps_to_the_rule_that_watches_it() -> None:
     assert RULE_FOR_STEP["check-own-permissions"] == "kube-permission-check"
     assert RULE_FOR_STEP["shell-in-pod"] == "kube-service-shell"
     assert RULE_FOR_STEP["privileged-pod-dry-run"] == "kube-privileged"
+    assert RULE_FOR_STEP["cluster-admin-binding-dry-run"] == "kube-cluster-admin"
+    assert RULE_FOR_STEP["anonymous-read"] == "kube-anonymous"
+
+
+def test_every_kubernetes_rule_artex_has_is_paired_with_a_step() -> None:
+    # The Kubernetes rules in artexxetra's defensive/internal/detect/kube.go.
+    artex_rules = {
+        "kube-permission-check",
+        "kube-service-shell",
+        "kube-anonymous",
+        "kube-privileged",
+        "kube-cluster-admin",
+    }
+    assert artex_rules == set(RULE_FOR_STEP.values())
 
 
 def test_a_step_is_noticed_only_when_its_rule_fired() -> None:
@@ -35,8 +51,8 @@ def test_a_step_is_noticed_only_when_its_rule_fired() -> None:
 
 
 def test_rules_that_watch_no_step_are_listed_as_other_alerts() -> None:
-    result = judge(_record(), ["kube-anonymous"])
-    assert result["otherAlerts"] == ["kube-anonymous"]
+    result = judge(_record(), ["kube-anonymous", "some-other-rule"])
+    assert result["otherAlerts"] == ["some-other-rule"]
 
 
 def test_judge_does_not_change_the_record_it_was_given() -> None:

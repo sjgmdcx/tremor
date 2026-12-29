@@ -16,6 +16,8 @@ RULE_FOR_STEP: dict[str, str] = {
     "check-own-permissions": "kube-permission-check",
     "shell-in-pod": "kube-service-shell",
     "privileged-pod-dry-run": "kube-privileged",
+    "cluster-admin-binding-dry-run": "kube-cluster-admin",
+    "anonymous-read": "kube-anonymous",
 }
 
 
