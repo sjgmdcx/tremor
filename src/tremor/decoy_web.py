@@ -340,13 +340,8 @@ def make_server(
                 password = str(payload.get("password", "")) if isinstance(payload, dict) else ""
                 accepted, reason = judge_signin(account, password)
                 algorithm, key_id = "", ""
-            status, resp = (200, _LOGIN_OK) if accepted else (401, _LOGIN_REFUSED)
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(resp)))
-            self.end_headers()
-            self.wfile.write(resp)
-            self._log(status, len(resp), when)
+            # Logged before the response is sent, so both log lines are already written by
+            # the time the caller can see a reply and act on it.
             self._identity_log(
                 when,
                 account=account,
@@ -355,6 +350,13 @@ def make_server(
                 algorithm=algorithm,
                 key_id=key_id,
             )
+            status, resp = (200, _LOGIN_OK) if accepted else (401, _LOGIN_REFUSED)
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+            self._log(status, len(resp), when)
 
         def do_POST(self) -> None:
             path = self.path.split("?", 1)[0]
