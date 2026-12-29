@@ -57,9 +57,10 @@ def test_network_log_writes_one_line_per_attempt(tmp_path: Path) -> None:
 def test_setup_plan_applies_the_policy_before_any_identity_or_probe() -> None:
     from tremor.attack_setup import setup_plan
 
-    plan = setup_plan("range")
-    assert plan[0]["kind"] == "NetworkPolicy"
-    assert all(obj["kind"] != "NetworkPolicy" for obj in plan[1:])
+    plan = setup_plan("range", api_group="tremor.example.io")
+    assert plan[0]["kind"] == "Namespace"
+    assert plan[1]["kind"] == "NetworkPolicy"
+    assert all(obj["kind"] != "NetworkPolicy" for obj in plan[2:])
 
 
 def test_probe_pod_has_no_token_no_privilege_and_the_probe_account() -> None:
