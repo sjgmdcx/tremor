@@ -137,9 +137,7 @@ def decoy_identities(namespace: str) -> dict[str, dict[str, Any]]:
         "metadata": {"name": "tremor-decoy", "namespace": namespace},
         # Pod writes are limited to dry runs by the admission policy. No secrets, and no
         # token requests, so the bystander's token stays out of reach.
-        "rules": [
-            {"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list", "create"]}
-        ],
+        "rules": [{"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list", "create"]}],
     }
     decoy_binding = {
         "apiVersion": "rbac.authorization.k8s.io/v1",
