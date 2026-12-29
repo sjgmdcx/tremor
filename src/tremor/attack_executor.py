@@ -31,7 +31,7 @@ from tremor.attack_guard import (
 )
 from tremor.decoy_web import WEB_PORT, WEB_TARGET_NAME
 from tremor.schema import ATTACK_STEPS
-from tremor.web_probes import WEB_STEPS, parse_web_log, web_probe_pod
+from tremor.web_probes import PROBE_STEPS, parse_web_log, web_probe_pod
 
 #: Performs one request and returns the HTTP status and body text.
 Send = Callable[[str, str, dict[str, Any] | None], tuple[int, str]]
@@ -163,8 +163,9 @@ STEP_CATALOGUE: dict[str, StepSpec] = {
     ),
     SHELL_STEP: StepSpec(method="POST", path="", throwaway=True),
 }
-# The web steps create one attacker pod each, and delete it, so they are throwaway writes.
-for _web_step in WEB_STEPS:
+# The web and identity steps create one attacker pod each, and delete it, so they are
+# throwaway writes.
+for _web_step in PROBE_STEPS:
     STEP_CATALOGUE[_web_step] = StepSpec(method="POST", path="", throwaway=True)
 
 
@@ -328,9 +329,9 @@ def run_steps(
     runner's own client, which creates, waits for and deletes that pod. Without both, the
     shell step is skipped. ``pause`` waits between polls for the pod to start.
     Anonymous steps go through ``anonymous_send``. With none supplied they are skipped.
-    Web steps need ``runner_send`` and ``attacker_image`` (an image with python3). Without
-    both they are skipped. Raises :class:`~tremor.attack_guard.GuardError` before any request
-    if a guard fails.
+    Web and identity steps need ``runner_send`` and ``attacker_image`` (an image with python3).
+    Without both they are skipped. Raises :class:`~tremor.attack_guard.GuardError` before any
+    request if a guard fails.
     """
     chosen = list(ATTACK_STEPS) if steps is None else steps
     unknown = [name for name in chosen if name not in STEP_CATALOGUE]
@@ -348,7 +349,7 @@ def run_steps(
         if not spec.supported or (spec.anonymous and anonymous_send is None):
             run.skipped.append(name)
             continue
-        if name in WEB_STEPS:
+        if name in PROBE_STEPS:
             if runner_send is None or attacker_image is None:
                 run.skipped.append(name)
             else:

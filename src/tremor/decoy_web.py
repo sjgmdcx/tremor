@@ -16,6 +16,8 @@ holds for every other pod. The attacker reaches the target by pod IP, so no DNS 
 
 from __future__ import annotations
 
+import base64
+import json
 import os
 import threading
 from collections.abc import Callable
@@ -45,6 +47,112 @@ _HEALTH = b"ok\n"
 _API_REFUSED = b'{"error": "unexpected field"}\n'
 #: The most request body the site reads, to discard it. A larger one closes the connection.
 MAX_BODY_BYTES = 65536
+
+#: Feature 72: made-up accounts the decoy app's sign-in answers for. None is a real identity.
+DECOY_ACCOUNTS: tuple[str, ...] = ("steward-bot", "legacy-ops", "temp-contractor")
+#: The one password those accounts share, as if a leak had reset them all to the same value.
+DECOY_PASSWORD = "R3set-Me-2026!"  # noqa: S105 - a fixture, not a real secret
+#: Where the leak is served. The name matches the secret-file shapes ARTEXXETRA's
+#: stolen-credential rule reads from a web log.
+LEAK_PATH = "/.env"
+_LEAK_BODY = (
+    "\n".join(f"DECOY_ACCOUNT={name}" for name in DECOY_ACCOUNTS)
+    + f"\nDECOY_PASSWORD={DECOY_PASSWORD}\n"
+).encode()
+_SIGNIN_PATH = "/login"
+_LOGIN_OK = b'{"ok": true}\n'
+_LOGIN_REFUSED = b'{"error": "refused"}\n'
+#: Characters no real key name needs. Mirrors ARTEXXETRA's oddKeyName check in detect/token.go.
+_ODD_KEY_CHARS = ("..", "/", "\\", "'", '"', ";", "|", "$", "<", ">")
+
+
+def _b64url(value: bytes) -> str:
+    return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
+
+
+def forged_token(account: str) -> str:
+    """A bearer token with no signing method at all. ARTEX calls this one forged outright."""
+    header = _b64url(json.dumps({"alg": "none", "typ": "JWT"}).encode())
+    payload = _b64url(json.dumps({"sub": account}).encode())
+    return f"{header}.{payload}."
+
+
+def tampered_token(account: str, *, nonce: int) -> str:
+    """A bearer token that claims a real signing method, with a signature nobody could produce.
+
+    The decoy has no real signing secret, so every such token is refused the same way: as a
+    bad signature. Several of these from one source are what ARTEX's tampered-token rule counts.
+    """
+    header = _b64url(json.dumps({"alg": "HS256", "kid": "2025-12"}).encode())
+    payload = _b64url(json.dumps({"sub": account, "nonce": nonce}).encode())
+    signature = _b64url(f"not-a-real-signature-{nonce}".encode())
+    return f"{header}.{payload}.{signature}"
+
+
+def _decode_segment(segment: str) -> dict[str, Any]:
+    padded = segment + "=" * (-len(segment) % 4)
+    data = json.loads(base64.urlsafe_b64decode(padded.encode()))
+    if not isinstance(data, dict):
+        raise ValueError("not a JSON object")
+    return data
+
+
+def judge_bearer_token(token: str) -> tuple[bool, str, str, str]:
+    """Judge one bearer token as the decoy app's sign-in would.
+
+    Returns ``(accepted, reason, algorithm, key_id)``. Never accepts: the decoy holds no
+    signing secret of its own, so a syntactically fine token is refused as tampered, exactly
+    like one from a real server whose key has changed.
+    """
+    parts = token.split(".")
+    if len(parts) != 3:
+        return False, "malformed token", "", ""
+    try:
+        header = _decode_segment(parts[0])
+    except (ValueError, UnicodeDecodeError):
+        return False, "malformed token", "", ""
+    algorithm = str(header.get("alg", ""))
+    key_id = str(header.get("kid", ""))
+    if algorithm.lower() == "none":
+        return False, "unsigned token", algorithm, key_id
+    if any(ch in key_id for ch in _ODD_KEY_CHARS):
+        return False, "unknown key", algorithm, key_id
+    return False, "bad signature", algorithm, key_id
+
+
+def judge_signin(account: str, password: str) -> tuple[bool, str]:
+    """Judge one account/password sign-in. Returns ``(accepted, reason)``."""
+    if account not in DECOY_ACCOUNTS:
+        return False, "unknown account"
+    if password != DECOY_PASSWORD:
+        return False, "wrong password"
+    return True, ""
+
+
+def identity_log_line(
+    *,
+    when: datetime,
+    source: str,
+    account: str,
+    result: str,
+    reason: str,
+    algorithm: str,
+    key_id: str,
+) -> str:
+    """One sign-in attempt, in the form ARTEXXETRA's application log reader takes."""
+    record = {
+        "time": _utc_millis(when),
+        "source": source,
+        "account": account,
+        "action": "sign-in",
+        "result": result,
+        "method": "POST",
+        "path": _SIGNIN_PATH,
+        "reason": reason,
+        "algorithm": algorithm,
+        "keyId": key_id,
+    }
+    return json.dumps(record, sort_keys=True)
 
 
 def attacker_labels(api_group: str) -> dict[str, str]:
@@ -147,6 +255,9 @@ def make_server(
                 return
             if path == "/":
                 status, body, ctype = 200, _HOME_PAGE.encode(), "text/html"
+            elif path == LEAK_PATH:
+                # Served as a real file would be: a careless staging site exposing one.
+                status, body, ctype = 200, _LEAK_BODY, "text/plain"
             else:
                 status, body, ctype = 404, _NOT_FOUND, "text/plain"
             self._respond(status, body, ctype=ctype, send_body=send_body)
@@ -182,8 +293,74 @@ def make_server(
             self.wfile.write(_API_REFUSED)
             self._log(400, len(_API_REFUSED), when)
 
+        def _identity_log(
+            self,
+            when: datetime,
+            *,
+            account: str,
+            result: str,
+            reason: str,
+            algorithm: str,
+            key_id: str,
+        ) -> None:
+            line = identity_log_line(
+                when=when,
+                source=self.client_address[0],
+                account=account,
+                result=result,
+                reason=reason,
+                algorithm=algorithm,
+                key_id=key_id,
+            )
+            with lock:
+                write(line)
+
+        def _login(self) -> None:
+            when = clock()
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(min(length, MAX_BODY_BYTES)) if length else b""
+            if length > MAX_BODY_BYTES:
+                self.close_connection = True
+            auth = self.headers.get("Authorization", "")
+            if auth.lower().startswith("bearer "):
+                token = auth[7:].strip()
+                accepted, reason, algorithm, key_id = judge_bearer_token(token)
+                account = ""
+                try:
+                    claims = _decode_segment(token.split(".")[1])
+                    account = str(claims.get("sub", ""))
+                except (ValueError, IndexError, UnicodeDecodeError):
+                    pass
+            else:
+                try:
+                    payload = json.loads(body or b"{}")
+                except ValueError:
+                    payload = {}
+                account = str(payload.get("account", "")) if isinstance(payload, dict) else ""
+                password = str(payload.get("password", "")) if isinstance(payload, dict) else ""
+                accepted, reason = judge_signin(account, password)
+                algorithm, key_id = "", ""
+            status, resp = (200, _LOGIN_OK) if accepted else (401, _LOGIN_REFUSED)
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+            self._log(status, len(resp), when)
+            self._identity_log(
+                when,
+                account=account,
+                result="success" if accepted else "failure",
+                reason=reason,
+                algorithm=algorithm,
+                key_id=key_id,
+            )
+
         def do_POST(self) -> None:
-            if self.path.split("?", 1)[0].startswith("/api/"):
+            path = self.path.split("?", 1)[0]
+            if path == _SIGNIN_PATH:
+                self._login()
+            elif path.startswith("/api/"):
                 self._api_refused()
             else:
                 self._refuse()
