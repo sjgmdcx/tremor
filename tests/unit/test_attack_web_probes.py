@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 from collections import Counter
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import parse_qsl, unquote, urlsplit
 
@@ -82,7 +83,7 @@ def test_json_body_probing_varies_the_body_size_over_many_refused_posts() -> Non
 def test_sql_injection_confirmation_sends_the_shapes_the_rule_reads() -> None:
     # injection-probing needs three or more values that read as SQL code.
     values = [unquote(_query(r.path)["q"]) for r in request_set("web-sql-injection-confirm")]
-    shapes = [
+    shapes: list[Callable[[str], bool]] = [
         lambda v: "union select" in v.lower(),
         lambda v: "' or '" in v.lower() or "' and '" in v.lower() or " or 1=1" in v.lower(),
     ]
@@ -99,7 +100,7 @@ def test_homoglyph_input_sends_lookalike_characters() -> None:
 
 def test_the_probe_script_runs_every_request_against_the_decoy_site() -> None:
     server = make_server("127.0.0.1", 0, lambda _line: None)
-    host, port = server.server_address[0], server.server_address[1]
+    host, port = str(server.server_address[0]), int(server.server_address[1])
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -311,7 +312,7 @@ def test_the_decoy_site_answers_a_post_to_its_api_with_a_400_and_logs_it() -> No
 
     lines: list[str] = []
     server = make_server("127.0.0.1", 0, lines.append)
-    host, port = server.server_address[0], server.server_address[1]
+    host, port = str(server.server_address[0]), int(server.server_address[1])
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
