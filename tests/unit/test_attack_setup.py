@@ -78,9 +78,7 @@ def test_decoy_role_allows_a_binding_to_cluster_admin_only_inside_the_namespace(
     ids = decoy_identities("range")
     rules = [rule for role in ids["decoy"]["roles"] for rule in role["rules"]]
     binding_rules = [
-        rule
-        for rule in rules
-        if "rolebindings" in rule["resources"] and "create" in rule["verbs"]
+        rule for rule in rules if "rolebindings" in rule["resources"] and "create" in rule["verbs"]
     ]
     assert binding_rules, "the decoy needs create on rolebindings to attempt the step"
     bind_rules = [rule for rule in rules if "clusterroles" in rule["resources"]]
