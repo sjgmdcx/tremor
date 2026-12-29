@@ -467,7 +467,7 @@ func (d *document) checkBlastRadius() error {
 	if err := unique("excludeLabels", br.ExcludeLabels); err != nil {
 		return err
 	}
-	if (br.LabelSelector == nil) == (br.WorkloadRef == nil) {
+	if br.LabelSelector != nil && br.WorkloadRef != nil {
 		return fmt.Errorf("blastRadius needs exactly one of labelSelector or workloadRef")
 	}
 	return optionalNotBlank("blastRadius.labelSelector", br.LabelSelector)
@@ -475,6 +475,14 @@ func (d *document) checkBlastRadius() error {
 
 func (d *document) checkTargets() error {
 	br, kind := &d.BlastRadius, d.Fault.Type
+	if kind == "attack-step" {
+		// The blast radius is the decoy namespace. An attack step picks no pods.
+		if br.LabelSelector != nil || br.WorkloadRef != nil {
+			return fmt.Errorf("an attack-step blastRadius is its namespace only: no labelSelector or workloadRef, because the step acts on the decoy, not on pods")
+		}
+	} else if (br.LabelSelector == nil) == (br.WorkloadRef == nil) {
+		return fmt.Errorf("blastRadius needs exactly one of labelSelector or workloadRef")
+	}
 	if nodeFaults[kind] {
 		if d.Nodes == nil {
 			return fmt.Errorf("fault %s needs nodes.names, listing each node", pyjson.Quote(kind))
