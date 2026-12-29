@@ -44,7 +44,10 @@
       "web-quote-checks",
       "web-json-body-probing",
       "web-sql-injection-confirm",
-      "web-homoglyph-input"
+      "web-homoglyph-input",
+      "identity-forged-token",
+      "identity-tampered-token",
+      "identity-stolen-credential-replay"
      ],
      "type": "string"
     },
