@@ -863,14 +863,22 @@ def sink_problem(args: argparse.Namespace, tool_config: ToolConfig) -> str | Non
 def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     """Run one built-in attack step. Only an approved run goes ahead, and nothing else changes.
 
-    The decoy token and the probe targets come from the environment, not the experiment:
-    TREMOR_DECOY_TOKEN_FILE and TREMOR_ATTACK_PROBES (name=host:port, comma separated).
+    The same approval checks as every other fault apply: the approval record must match the
+    file's bytes, and its approver must be on the list in the tool config. The decoy token,
+    the probe targets, the control namespace and the probe image come from the environment,
+    not the experiment: TREMOR_DECOY_TOKEN_FILE, TREMOR_ATTACK_PROBES (name=host:port, comma
+    separated), TREMOR_ATTACK_CONTROL_NAMESPACE and TREMOR_PROBE_IMAGE (needs python3).
     """
     import os
 
+    from kubernetes import client as k8s
+    from kubernetes.client import ApiClient
+    from kubernetes.client.exceptions import ApiException
+
     from tremor.apigroup import api_group
-    from tremor.attack_executor import live_send
+    from tremor.attack_executor import decoy_configuration, live_send
     from tremor.attack_guard import GuardError
+    from tremor.attack_probe_pod import pod_probes
     from tremor.attack_run import parse_probe_targets, run_attack_experiment
     from tremor.engines.base import EngineError
     from tremor.kube import api_client
@@ -886,43 +894,75 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return EXIT_USAGE
+    if not isinstance(exp.fault, AttackStepFault):
+        print("refused: not an attack-step experiment", file=sys.stderr)
+        return EXIT_USAGE
+    tool_config = _tool_config_or_none()
+    if tool_config is None:
+        return EXIT_USAGE
+    try:
+        approved_by = require_approval(args.file, args.approvals_dir).approved_by
+    except ApprovalError as exc:
+        print(f"not approved: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    if not tool_config.approvals.allows(approved_by):
+        print(
+            f"not approved: {approved_by!r} is not in approvals.approvers in the tool "
+            f"config ({default_config_path()}); someone on that list must approve it",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    namespace = exp.blast_radius.namespace
+    control_namespace = os.environ.get("TREMOR_ATTACK_CONTROL_NAMESPACE", "")
+    probe_image = os.environ.get("TREMOR_PROBE_IMAGE", "")
+    if not control_namespace or control_namespace == namespace:
+        print(
+            "refused: TREMOR_ATTACK_CONTROL_NAMESPACE must name a namespace other than the "
+            "decoy namespace, with no deny-all policy; nothing was run",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    if not probe_image:
+        print(
+            "refused: TREMOR_PROBE_IMAGE must name an image with python3; nothing was run",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
     try:
         targets = parse_probe_targets(os.environ.get("TREMOR_ATTACK_PROBES", ""))
         client = api_client(getattr(args, "context", None))
     except (ValueError, EngineError) as exc:
         print(f"refused: {exc}; nothing was run", file=sys.stderr)
         return EXIT_USAGE
+    if not targets:
+        print(
+            "refused: no probe targets were given, so isolation is not shown; nothing was run",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
     token = Path(token_file).read_text(encoding="utf-8").strip()
-    from kubernetes.client import ApiClient
-
-    from tremor.attack_executor import decoy_configuration
-
     host = client.configuration.host
     decoy = ApiClient(decoy_configuration(host, ca_file=client.configuration.ssl_ca_cert))
     send = live_send(decoy.rest_client, host, token)
     stem = Path(args.file).stem
     report_dir = Path(args.report_dir)
-    if not isinstance(exp.fault, AttackStepFault):
-        print("refused: not an attack-step experiment", file=sys.stderr)
-        return EXIT_USAGE
-    from kubernetes import client as k8s
-
-    namespace = exp.blast_radius.namespace
-    meta = k8s.CoreV1Api(client).read_namespace(namespace).metadata
+    core = k8s.CoreV1Api(client)
+    meta = core.read_namespace(namespace).metadata
     labels = dict((meta.labels if meta else None) or {})
+    probe = pod_probes(core, namespace, control_namespace, image=probe_image, targets=targets)
     try:
         path = run_attack_experiment(
             exp.fault.step,
             namespace,
             send=send,
             api_group=api_group(),
-            targets=targets,
             labels=labels,
             experiment=stem,
             report_dir=report_dir,
             network_log=report_dir / f"network-{stem}.jsonl",
+            probe=probe,
         )
-    except GuardError as exc:
+    except (GuardError, ApiException) as exc:
         print(f"refused: {exc}; nothing was run", file=sys.stderr)
         return EXIT_USAGE
     print(f"attack report written: {path}")

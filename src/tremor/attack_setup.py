@@ -114,30 +114,39 @@ def setup_plan(namespace: str) -> list[dict[str, Any]]:
     return plan
 
 
-def probe_pod(namespace: str) -> dict[str, Any]:
-    """The pod that probes from inside the decoy namespace. Unprivileged, with no token."""
+def probe_pod(
+    namespace: str,
+    *,
+    name: str = "tremor-probe",
+    image: str = "registry.k8s.io/pause:3.10",
+    command: list[str] | None = None,
+    service_account: str = PROBE_SA,
+) -> dict[str, Any]:
+    """A probe pod in ``namespace``. Unprivileged, with no token. Defaults give a pause pod."""
+    container: dict[str, Any] = {
+        "name": "probe",
+        "image": image,
+        "securityContext": {
+            "privileged": False,
+            "allowPrivilegeEscalation": False,
+            "runAsNonRoot": True,
+            "runAsUser": 65534,
+            "capabilities": {"drop": ["ALL"]},
+        },
+    }
+    if command is not None:
+        container["command"] = command
     return {
         "apiVersion": "v1",
         "kind": "Pod",
-        "metadata": {"name": "tremor-probe", "namespace": namespace},
+        "metadata": {"name": name, "namespace": namespace},
         "spec": {
-            "serviceAccountName": PROBE_SA,
+            "serviceAccountName": service_account,
             "automountServiceAccountToken": False,
             "hostNetwork": False,
             "hostPID": False,
             "hostIPC": False,
             "restartPolicy": "Never",
-            "containers": [
-                {
-                    "name": "probe",
-                    "image": "registry.k8s.io/pause:3.10",
-                    "securityContext": {
-                        "privileged": False,
-                        "allowPrivilegeEscalation": False,
-                        "runAsNonRoot": True,
-                        "capabilities": {"drop": ["ALL"]},
-                    },
-                }
-            ],
+            "containers": [container],
         },
     }
