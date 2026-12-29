@@ -44,7 +44,7 @@ class FakeCluster:
 
 
 def test_the_undo_step_is_recorded_for_the_decoy_range() -> None:
-    action = decoy_undo_action("range", api_group="tremor.example.io")
+    action = decoy_undo_action("range")
     assert action.kind == DECOY_UNDO_KIND
     assert action.params["namespace"] == "range"
     assert action.params["policy"] == "tremor-dry-run-range"
@@ -53,7 +53,7 @@ def test_the_undo_step_is_recorded_for_the_decoy_range() -> None:
 def test_the_undoer_removes_the_binding_the_policy_and_the_namespace_in_that_order() -> None:
     cluster = FakeCluster()
     undo = delete_decoy_range_undoer(cluster, cluster)
-    action = decoy_undo_action("range", api_group="tremor.example.io")
+    action = decoy_undo_action("range")
     assert undo(action) == ("undone", "deleted namespace range and its admission policy")
     assert cluster.calls == [
         "binding:tremor-dry-run-range",
@@ -68,14 +68,14 @@ def test_the_undoer_is_safe_to_repeat_when_everything_is_gone() -> None:
         {"binding:tremor-dry-run-range", "policy:tremor-dry-run-range", "namespace:range"}
     )
     undo = delete_decoy_range_undoer(cluster, cluster)
-    result, _detail = undo(decoy_undo_action("range", api_group="tremor.example.io"))
+    result, _detail = undo(decoy_undo_action("range"))
     assert result == "already-undone"
 
 
 def test_the_undoer_reports_a_failure_it_cannot_undo() -> None:
     cluster = FakeCluster(fail="policy:tremor-dry-run-range")
     undo = delete_decoy_range_undoer(cluster, cluster)
-    result, detail = undo(decoy_undo_action("range", api_group="tremor.example.io"))
+    result, detail = undo(decoy_undo_action("range"))
     assert result == "failed"
     assert "boom" in detail
 
