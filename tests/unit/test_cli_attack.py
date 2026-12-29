@@ -122,3 +122,24 @@ def test_attack_judge_writes_the_judged_report_from_the_artex_address(
     assert "refuted" in capsys.readouterr().out
     judged = json.loads((tmp_path / "attack-x.judged.json").read_text(encoding="utf-8"))
     assert judged["verdict"] == "refuted"
+
+
+def test_install_sensor_refuses_without_approved(capsys: pytest.CaptureFixture[str]) -> None:
+    from tremor.cli import main
+
+    code = main(["attack-install-sensor", "range"])
+    assert code == EXIT_USAGE
+    out = capsys.readouterr()
+    assert "approved" in out.err
+    assert "helm install" not in out.out
+
+
+def test_install_sensor_only_prints_never_applies(capsys: pytest.CaptureFixture[str]) -> None:
+    from tremor.cli import main
+
+    code = main(["attack-install-sensor", "range", "--approved"])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "helm install" in out
+    assert "range" in out
+    assert "privileged" in out
