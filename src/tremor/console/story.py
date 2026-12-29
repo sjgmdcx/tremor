@@ -20,6 +20,11 @@ from tremor.symptoms import Symptom
 _VALUE = re.compile(r"value (\S+) ")
 
 
+def rounded(seconds: float) -> str:
+    """A time to a tenth of a second, as the console's own pages show it."""
+    return f"{round(seconds, 1):g}s"
+
+
 def _seconds(record: dict[str, Any], stamp: Any) -> float | None:
     """Seconds from the start of the run to an ISO timestamp in the record."""
     try:
@@ -103,7 +108,9 @@ def headline(record: dict[str, Any], outcome: str) -> str:
         return f"{text}, as expected" if outcome == "expected" else text
     if outcome == "held":
         restore = record.get("restore")
-        back = f". The blast radius was back in {restore['waitedSeconds']:g}s" if restore else ""
+        back = (
+            f". The blast radius was back in {rounded(restore['waitedSeconds'])}" if restore else ""
+        )
         return f"The hypothesis held{back}"
     if outcome == "refuted":
         return _refuted(record)
@@ -303,7 +310,7 @@ def events(record: dict[str, Any]) -> list[dict[str, Any]]:
             {
                 "seconds": restored,
                 "kind": "restore" if restore["ok"] else "failure",
-                "text": f"{word} after {restore['waitedSeconds']:g}s: {restore['detail']}",
+                "text": f"{word} after {rounded(restore['waitedSeconds'])}: {restore['detail']}",
             }
         )
     found.append(_steady(record, "after", "after the fault"))
