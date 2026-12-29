@@ -45,7 +45,6 @@ class _ApiClient:
         raise AssertionError("the runner's requests must not go through call_api")
 
 
-
 def test_a_runner_request_goes_through_the_rest_client_with_its_credentials() -> None:
     api = _ApiClient()
     send = live_runner_send(api)
