@@ -15,6 +15,8 @@ STEPS = [
     "shell-in-pod",
     "privileged-pod-dry-run",
     "privileged-pod-refused",
+    "cluster-admin-binding-dry-run",
+    "anonymous-read",
 ]
 
 
