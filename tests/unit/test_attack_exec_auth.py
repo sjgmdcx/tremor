@@ -1,4 +1,8 @@
-"""The decoy's exec carries the decoy's token into the websocket handshake."""
+"""The decoy's exec carries the decoy's token into the websocket handshake.
+
+The generated exec method is validated against its real signature, so an unknown keyword
+fails here, as it does on a cluster.
+"""
 
 from __future__ import annotations
 
@@ -11,20 +15,25 @@ from kubernetes.client import ApiClient, Configuration
 from tremor.attack_executor import live_exec
 
 
-def test_the_exec_handshake_carries_the_decoy_authorization(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # The websocket handshake only sends headers passed to stream(), not the client's defaults.
+class _StopBeforeTheWire(Exception):
+    """Raised where the request would leave the process, so the test ends there."""
+
+
+def test_the_exec_handshake_carries_the_decoy_authorization(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, Any] = {}
-
-    def fake_stream(_func: Any, *args: Any, **kwargs: Any) -> str:
-        seen.update(kwargs)
-        return "tremor-shell-ok"
-
-    monkeypatch.setattr(stream, "stream", fake_stream)
     decoy = ApiClient(
         Configuration(), header_name="Authorization", header_value="Bearer decoy-token"
     )
-    status, output = live_exec(decoy)("range", "attack-shell", ["sh", "-c", "echo ok"])
-    assert (status, output) == (200, "tremor-shell-ok")
-    assert seen["headers"] == {"authorization": "Bearer decoy-token"}
+
+    def capture_call_api(*_args: Any, **kwargs: Any) -> None:
+        seen.update(kwargs)
+        raise _StopBeforeTheWire
+
+    def run_the_real_method(func: Any, *args: Any, **kwargs: Any) -> None:
+        func(*args, **kwargs)
+
+    monkeypatch.setattr(decoy, "call_api", capture_call_api)
+    monkeypatch.setattr(stream, "stream", run_the_real_method)
+    with pytest.raises(_StopBeforeTheWire):
+        live_exec(decoy)("range", "attack-shell", ["sh", "-c", "echo ok"])
+    assert seen["header_params"]["authorization"] == "Bearer decoy-token"
