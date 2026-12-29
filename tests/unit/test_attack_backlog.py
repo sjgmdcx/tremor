@@ -69,13 +69,13 @@ def test_nothing_in_the_output_is_a_url() -> None:
 
 def test_new_item_is_planned() -> None:
     entries = [BacklogEntry(number=38, title="Detect unexpected outbound calls", techniques=())]
-    assert plan_new_issues(entries, existing_titles=set(), existing_keys=set(), reviewed_out=set()) == entries
+    assert plan_new_issues(entries, existing_keys=set(), reviewed_out=set()) == entries
 
 
 def test_an_item_already_logged_is_not_planned_again() -> None:
     entry = BacklogEntry(number=27, title="Detect path guessing", techniques=())
     keys = {backlog_key(27)}
-    assert plan_new_issues([entry], existing_titles=set(), existing_keys=keys, reviewed_out=set()) == []
+    assert plan_new_issues([entry], existing_keys=keys, reviewed_out=set()) == []
 
 
 def test_a_title_edited_upstream_is_not_logged_twice() -> None:
@@ -83,13 +83,15 @@ def test_a_title_edited_upstream_is_not_logged_twice() -> None:
     logged = _issue(1, "Attack: Detect path guessing", issue_body(BacklogEntry(27, "x", ())))
     keys = known_keys([logged])
     edited = BacklogEntry(number=27, title="Detect guessed paths", techniques=())
-    assert plan_new_issues([edited], existing_titles=set(), existing_keys=keys, reviewed_out=set()) == []
+    assert plan_new_issues([edited], existing_keys=keys, reviewed_out=set()) == []
 
 
 def test_a_closed_tremor_issue_still_blocks_a_second_log() -> None:
-    closed = _issue(9, "Attack: Detect forged tokens", issue_body(BacklogEntry(43, "x", ())), state="closed")
+    closed = _issue(
+        9, "Attack: Detect forged tokens", issue_body(BacklogEntry(43, "x", ())), state="closed"
+    )
     entry = BacklogEntry(number=43, title="Detect forged tokens", techniques=())
-    assert plan_new_issues([entry], existing_titles=set(), existing_keys=known_keys([closed]), reviewed_out=set()) == []
+    assert plan_new_issues([entry], existing_keys=known_keys([closed]), reviewed_out=set()) == []
 
 
 def test_issues_logged_by_the_earlier_sync_are_recognised() -> None:
@@ -99,12 +101,12 @@ def test_issues_logged_by_the_earlier_sync_are_recognised() -> None:
         "Synced from ARTEXXETRA backlog item 27. ATT&CK: none listed.",
     )
     entry = BacklogEntry(number=27, title="1.3 Detect path guessing", techniques=())
-    assert plan_new_issues([entry], existing_titles=set(), existing_keys=known_keys([legacy]), reviewed_out=set()) == []
+    assert plan_new_issues([entry], existing_keys=known_keys([legacy]), reviewed_out=set()) == []
 
 
 def test_a_reviewed_out_item_is_never_logged() -> None:
     entry = BacklogEntry(number=41, title="3.5 Add decoys", techniques=())
-    assert plan_new_issues([entry], existing_titles=set(), existing_keys=set(), reviewed_out={41}) == []
+    assert plan_new_issues([entry], existing_keys=set(), reviewed_out={41}) == []
 
 
 def test_the_key_is_not_the_item_number() -> None:
@@ -112,7 +114,9 @@ def test_the_key_is_not_the_item_number() -> None:
     assert len(backlog_key(27)) == 16
 
 
-@pytest.mark.parametrize("forbidden", ["ARTEXXETRA", "artexxetra", "http", "backlog item", "github.com"])
+@pytest.mark.parametrize(
+    "forbidden", ["ARTEXXETRA", "artexxetra", "http", "backlog item", "github.com"]
+)
 def test_the_issue_body_has_no_cross_reference(forbidden: str) -> None:
     body = issue_body(BacklogEntry(number=27, title="x", techniques=("T1046",)))
     assert forbidden not in body
@@ -125,4 +129,6 @@ def test_the_issue_body_makes_no_scope_claim() -> None:
 
 
 def test_the_issue_title_has_the_attack_prefix() -> None:
-    assert issue_title(BacklogEntry(number=1, title="Detect x", techniques=())) == "Attack: Detect x"
+    assert (
+        issue_title(BacklogEntry(number=1, title="Detect x", techniques=())) == "Attack: Detect x"
+    )
