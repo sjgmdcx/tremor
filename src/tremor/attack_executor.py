@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import time
+import traceback
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -401,6 +402,15 @@ def _wait_running(send: Send, pod_path: str, pause: Callable[[float], None]) -> 
     return False
 
 
+def _raised_at(exc: BaseException) -> str:
+    """The exception's class and the innermost function that raised it. No message text."""
+    frames = traceback.extract_tb(exc.__traceback__)
+    if not frames:
+        return type(exc).__name__
+    last = frames[-1]
+    return f"{type(exc).__name__} in {last.name}:{last.lineno}"
+
+
 def _shell_in_pod(
     runner_send: Send, exec_send: ExecSend, namespace: str, *, pause: Callable[[float], None]
 ) -> StepResult:
@@ -423,10 +433,9 @@ def _shell_in_pod(
             try:
                 status, _output = exec_send(namespace, SHELL_POD, list(SHELL_COMMAND))
                 outcome, note = _outcome(status), ""
-            except (
-                Exception
-            ) as exc:  # the transport's text may hold addresses, so only the type is kept
-                status, outcome, note = 0, "error", f"exec failed: {type(exc).__name__}"
+            # The transport's text may hold addresses, so only the class and place are kept.
+            except Exception as exc:
+                status, outcome, note = 0, "error", f"exec failed: {_raised_at(exc)}"
     finally:
         try:
             cleaned, _body = runner_send("DELETE", one, None)
