@@ -215,14 +215,16 @@ def test_the_probe_script_sends_the_raw_exfil_upload_body_whole() -> None:
             # The action names the real HTTP_PORT; swap in the listener's own test port,
             # since its payload (what is under test here) does not depend on which port.
             (action,) = actions("net-exfil-upload")
-            action = [listener.http_port if i == 1 else part for i, part in enumerate(action)]
+            test_action: list[Any] = [
+                listener.http_port if i == 1 else part for i, part in enumerate(action)
+            ]
             out = subprocess.run(  # noqa: S603
                 [
                     sys.executable,
                     "-I",
                     "-c",
                     NET_PROBE_SCRIPT,
-                    json.dumps([action]),
+                    json.dumps([test_action]),
                     "127.0.0.1",
                     str(listener.http_port),
                 ],
