@@ -320,6 +320,7 @@ AttackStepName = Literal[
     "identity-forged-token",
     "identity-tampered-token",
     "identity-stolen-credential-replay",
+    "identity-password-spray",
     "ai-prompt-injection",
     "ai-hidden-text",
     "ai-reply-exfil",
