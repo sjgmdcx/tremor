@@ -807,6 +807,7 @@ Start here: [scope](PRD.md), [architecture](ARCHITECTURE.md), [runbook](RUNBOOK.
 | [tests/unit/test_chaos_studio.py](../tests/unit/test_chaos_studio.py) | Tests of chaos studio |
 | [tests/unit/test_cli.py](../tests/unit/test_cli.py) | Tests of cli |
 | [tests/unit/test_cli_attack.py](../tests/unit/test_cli_attack.py) | The attack-step branch of tremor run refuses before it touches a cluster |
+| [tests/unit/test_cli_attack_guards.py](../tests/unit/test_cli_attack_guards.py) | Attack steps obey dry run, the kill switch, change windows and cluster pins |
 | [tests/unit/test_cli_change_windows.py](../tests/unit/test_cli_change_windows.py) | `tremor run` outside a change window: refused, and the refusal is on record |
 | [tests/unit/test_cli_cluster_identity.py](../tests/unit/test_cli_cluster_identity.py) | tremor run records which cluster it ran on and holds a context name to its pin |
 | [tests/unit/test_cli_control_plane.py](../tests/unit/test_cli_control_plane.py) | Control-plane faults in the runner and CLI: opt-in, allowlist and the report written first |
