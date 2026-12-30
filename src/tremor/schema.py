@@ -311,6 +311,7 @@ AttackStepName = Literal[
     "privileged-pod-refused",
     "cluster-admin-binding-dry-run",
     "anonymous-read",
+    "stolen-token-replay",
     "web-path-guessing",
     "web-quote-checks",
     "web-json-body-probing",

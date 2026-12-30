@@ -86,14 +86,25 @@ def delete_decoy_range_undoer(
     return undo
 
 
-def mint_decoy_token(core: Any, namespace: str) -> str:
-    """A ten minute token for the decoy account. Returned to the caller and nowhere else."""
+def mint_token(
+    core: Any, namespace: str, account: str, *, seconds: int = DECOY_TOKEN_SECONDS
+) -> str:
+    """A short-lived token for ``account``. Returned to the caller and nowhere else.
+
+    Used both for the decoy's own token and, for the stolen-token-replay step, to stand in
+    for a token taken from another decoy pod: the runner mints it fresh rather than reading
+    one off a running pod, so no real token is ever read, written to a file, a log or the
+    report.
+    """
     from kubernetes.client import AuthenticationV1TokenRequest, V1TokenRequestSpec
 
-    body = AuthenticationV1TokenRequest(
-        spec=V1TokenRequestSpec(expiration_seconds=DECOY_TOKEN_SECONDS)
-    )
+    body = AuthenticationV1TokenRequest(spec=V1TokenRequestSpec(expiration_seconds=seconds))
     response = core.create_namespaced_service_account_token(
-        name=DECOY_SA, namespace=namespace, body=body
+        name=account, namespace=namespace, body=body
     )
     return str(response.status.token)
+
+
+def mint_decoy_token(core: Any, namespace: str) -> str:
+    """A ten minute token for the decoy account. Returned to the caller and nowhere else."""
+    return mint_token(core, namespace, DECOY_SA)

@@ -11,6 +11,10 @@ The feature list holds the open work, including the live checks that need real a
 
 ## Changelog
 
+### 2026-12-30 (stolen token replay)
+
+- Attack-as-Code: `stolen-token-replay`, a new built-in attack step. A fresh "workload" decoy identity (`tremor-workload`), with only read rights on its own namespace's configmaps, stands in for another decoy pod; the runner mints that account's token itself rather than reading one off a running pod, and the step calls the Kubernetes API once, read-only, with it. Checked sjgmdcx/artexxetra first: its Kubernetes rules (`detect/kube.go`) match on the action alone, and its cloud-identity rules (`detect/cloud.go`) need a multi-day learning period one short run never reaches, so nothing there distinguishes a stolen, replayed token from an ordinary call by the same account. The judge marks it "not watched" rather than guessing at a match.
+
 ### 2026-12-30
 
 - Open work moved from issues to the feature list: live checks #92 to #95, and feature issues #136 and #141. Docs no longer point at the "live check" label.

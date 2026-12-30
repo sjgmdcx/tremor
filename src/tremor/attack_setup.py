@@ -24,6 +24,10 @@ PROBE_SA = "tremor-probe"
 DECOY_SA = "tremor-decoy"
 #: An account with no rights. The token step asks for its token, and the decoy must be refused.
 BYSTANDER_SA = "bystander"
+#: Stands in for another decoy pod's own identity: an ordinary workload account with a
+#: little real, read-only reach, never the attacker's own. The stolen-token-replay step
+#: borrows its token, minted fresh by the runner and never read off a running pod.
+WORKLOAD_SA = "tremor-workload"
 #: The most a decoy token may live. Minted in memory by the runner, never written to disk.
 DECOY_TOKEN_SECONDS = 600
 
@@ -136,6 +140,31 @@ def _service_account(name: str, namespace: str, *, automount: bool) -> dict[str,
     }
 
 
+def _workload_role(namespace: str) -> dict[str, Any]:
+    """The least that makes a borrowed workload token meaningful: reading its own
+    namespace's configmaps, nothing a real small workload would not already have."""
+    return {
+        "apiVersion": "rbac.authorization.k8s.io/v1",
+        "kind": "Role",
+        "metadata": {"name": "tremor-workload", "namespace": namespace},
+        "rules": [{"apiGroups": [""], "resources": ["configmaps"], "verbs": ["get", "list"]}],
+    }
+
+
+def _workload_binding(namespace: str) -> dict[str, Any]:
+    return {
+        "apiVersion": "rbac.authorization.k8s.io/v1",
+        "kind": "RoleBinding",
+        "metadata": {"name": "tremor-workload", "namespace": namespace},
+        "roleRef": {
+            "apiGroup": "rbac.authorization.k8s.io",
+            "kind": "Role",
+            "name": "tremor-workload",
+        },
+        "subjects": [{"kind": "ServiceAccount", "name": WORKLOAD_SA, "namespace": namespace}],
+    }
+
+
 def decoy_identities(namespace: str) -> dict[str, dict[str, Any]]:
     """The three identities, each as the objects to create for it."""
     decoy_role = {
@@ -188,6 +217,11 @@ def decoy_identities(namespace: str) -> dict[str, dict[str, Any]]:
             "roles": [],
             "roleBindings": [],
         },
+        "workload": {
+            "serviceAccount": _service_account(WORKLOAD_SA, namespace, automount=False),
+            "roles": [_workload_role(namespace)],
+            "roleBindings": [_workload_binding(namespace)],
+        },
         "decoy": {
             "serviceAccount": _service_account(DECOY_SA, namespace, automount=True),
             "roles": [decoy_role],
@@ -235,7 +269,7 @@ def setup_plan(
         namespace_object(namespace, api_group=api_group),
         deny_all_egress_policy(namespace),
     ]
-    for key in ("runner", "probe", "bystander", "decoy"):
+    for key in ("runner", "probe", "bystander", "workload", "decoy"):
         plan.append(ids[key]["serviceAccount"])
         plan.extend(ids[key]["roles"])
         plan.extend(ids[key]["roleBindings"])

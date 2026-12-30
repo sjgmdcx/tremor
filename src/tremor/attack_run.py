@@ -57,6 +57,7 @@ def run_attack_experiment(
     exec_send: ExecSend | None = None,
     runner_send: Send | None = None,
     anonymous_send: Send | None = None,
+    stolen_send: Send | None = None,
     attacker_image: str | None = None,
 ) -> Path:
     """Check the decoy namespace, run the probes, log every attempt, then run the step.
@@ -88,5 +89,6 @@ def run_attack_experiment(
         exec_send=exec_send,
         runner_send=runner_send,
         anonymous_send=anonymous_send,
+        stolen_send=stolen_send,
         attacker_image=attacker_image,
     )

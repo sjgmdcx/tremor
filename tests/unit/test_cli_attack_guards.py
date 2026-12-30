@@ -94,6 +94,7 @@ def cluster(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Cluster:
 
     monkeypatch.setattr(decoy_setup, "apply_setup", apply_setup)
     monkeypatch.setattr(decoy_setup, "mint_decoy_token", lambda *_: "token")
+    monkeypatch.setattr(decoy_setup, "mint_token", lambda *_, **__: "token")
     monkeypatch.setattr(decoy_setup, "delete_decoy_range_undoer", lambda *_: undo)
     monkeypatch.setattr(attack_probe_pod, "pod_probes", lambda *_, **__: None)
     monkeypatch.setattr(attack_run, "run_attack_experiment", run_step)

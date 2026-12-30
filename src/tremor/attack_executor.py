@@ -50,6 +50,13 @@ _POD_NAME_REFUSED = "attack-refused"
 
 #: The shell-in-pod step. The pod is throwaway: created in the decoy namespace, exec'd once
 #: with a fixed command, then deleted. Nothing from the experiment file reaches it.
+#: The stolen-token-replay step. Stands in for a decoy pod that reuses another decoy pod's
+#: service account token: the token is minted fresh for :data:`WORKLOAD_SA` by the runner
+#: (never read off a running pod), sent once as one read-only call, then discarded. The
+#: borrowed token is never logged, reported or written anywhere; only the record of the
+#: call and the account name it ran as are kept.
+STOLEN_TOKEN_STEP = "stolen-token-replay"  # noqa: S105
+
 SHELL_STEP = "shell-in-pod"
 SHELL_POD = "attack-shell"
 SHELL_IMAGE = (
@@ -106,6 +113,9 @@ class StepSpec:
     throwaway: bool = False
     #: True when the request carries no credentials at all. It needs an anonymous transport.
     anonymous: bool = False
+    #: True for a step sent with another decoy identity's token, standing in for a token
+    #: taken from a different decoy pod. It needs the stolen transport, never the run's own.
+    stolen: bool = False
 
 
 def _privileged_pod(name: str) -> Callable[[str], dict[str, Any]]:
@@ -191,6 +201,16 @@ STEP_CATALOGUE: dict[str, StepSpec] = {
         path="/api/v1/namespaces/{ns}/pods",
         read_only=True,
         anonymous=True,
+    ),
+    # A read with another decoy identity's token, never the run's own. Listing configmaps
+    # is read-only and meaningful (a borrowed token reaching real namespace data), and it
+    # is not one of ARTEX's existing at-once Kubernetes patterns (self-check, shell,
+    # anonymous, privileged, admin-binding), so it does not get credit for those by accident.
+    STOLEN_TOKEN_STEP: StepSpec(
+        method="GET",
+        path="/api/v1/namespaces/{ns}/configmaps",
+        read_only=True,
+        stolen=True,
     ),
     SHELL_STEP: StepSpec(method="POST", path="", throwaway=True),
     FAKE_SHELL_STEP: StepSpec(method="POST", path="", throwaway=True),
@@ -361,6 +381,13 @@ def _sender(rest_client: Any, host: str, auth: dict[str, str]) -> Send:
     return send
 
 
+def _workload_account(namespace: str) -> str:
+    """The ARTEX source name for the borrowed workload identity, for the judge to match."""
+    from tremor.attack_setup import WORKLOAD_SA
+
+    return f"account system:serviceaccount:{namespace}:{WORKLOAD_SA}"
+
+
 def _now() -> str:
     from datetime import datetime, timezone
 
@@ -388,6 +415,7 @@ def run_steps(
     runner_send: Send | None = None,
     pause: Callable[[float], None] = time.sleep,
     anonymous_send: Send | None = None,
+    stolen_send: Send | None = None,
     attacker_image: str | None = None,
     keep_log: Callable[[str], None] | None = None,
 ) -> AttackRun:
@@ -398,6 +426,9 @@ def run_steps(
     runner's own client, which creates, waits for and deletes that pod. Without both, the
     shell step is skipped. ``pause`` waits between polls for the pod to start.
     Anonymous steps go through ``anonymous_send``. With none supplied they are skipped.
+    The stolen-token-replay step goes through ``stolen_send``, made with another decoy
+    identity's own minted token; without one it is skipped, and it is never sent through
+    ``send``, which is the run's own decoy identity.
     Web, identity, AI and network steps need ``runner_send`` and ``attacker_image`` (an image
     with python3). Without both they are skipped. ``keep_log`` is given the stand-in pod's
     log, which is what ARTEX reads and which goes when the range is removed. Raises
@@ -416,7 +447,11 @@ def run_steps(
     run.started_at = _now()
     for name in chosen:
         spec = STEP_CATALOGUE[name]
-        if not spec.supported or (spec.anonymous and anonymous_send is None):
+        if (
+            not spec.supported
+            or (spec.anonymous and anonymous_send is None)
+            or (spec.stolen and stolen_send is None)
+        ):
             run.skipped.append(name)
             continue
         if name in TARGET_STEPS:
@@ -448,12 +483,20 @@ def run_steps(
             raise GuardError(f"step {name} writes without a dry run, so it is refused")
         path = spec.path.format(ns=namespace)
         body = spec.body(namespace) if spec.body else None
-        transport = anonymous_send if spec.anonymous else send
+        if spec.stolen:
+            transport = stolen_send
+        elif spec.anonymous:
+            transport = anonymous_send
+        else:
+            transport = send
         if transport is None:  # pragma: no cover - the check above rules this out
             run.skipped.append(name)
             continue
         status, _text = transport(spec.method, path, body)
-        run.steps.append(StepResult(step=name, status=status, outcome=_outcome(status)))
+        account = _workload_account(namespace) if spec.stolen else ""
+        run.steps.append(
+            StepResult(step=name, status=status, outcome=_outcome(status), account=account)
+        )
     run.finished_at = _now()
     return run
 
@@ -471,6 +514,7 @@ def run_attack_step(
     runner_send: Send | None = None,
     pause: Callable[[float], None] = time.sleep,
     anonymous_send: Send | None = None,
+    stolen_send: Send | None = None,
     attacker_image: str | None = None,
     keep_log: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
@@ -490,6 +534,7 @@ def run_attack_step(
         runner_send=runner_send,
         pause=pause,
         anonymous_send=anonymous_send,
+        stolen_send=stolen_send,
         attacker_image=attacker_image,
         keep_log=keep_log,
     ).to_record()
