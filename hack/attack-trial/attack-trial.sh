@@ -228,7 +228,7 @@ install -m 755 k3s artexxetra /usr/local/bin/
 mkdir -p /var/lib/rancher/k3s/agent/images /etc/kubernetes /var/log/kubernetes
 cp images.tar.zst tremor.tar /var/lib/rancher/k3s/agent/images/
 cp kubernetes-audit-policy.yaml /etc/kubernetes/audit-policy.yaml
-systemd-run -q --unit k3s -p Delegate=yes -p KillMode=process /usr/local/bin/k3s server \
+systemd-run -q --unit k3s -p Delegate=yes -p KillMode=process -p Restart=on-failure -p RestartSec=5 /usr/local/bin/k3s server \
   --disable traefik,servicelb,metrics-server,local-storage,coredns --disable-helm-controller --flannel-backend=host-gw \
   --node-ip=10.0.2.15 --tls-san=10.0.2.15 \
   --kube-apiserver-arg=audit-policy-file=/etc/kubernetes/audit-policy.yaml \
