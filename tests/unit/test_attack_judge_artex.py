@@ -213,9 +213,16 @@ def test_a_run_record_says_when_it_started_and_finished() -> None:
 ANONYMOUS = "account system:anonymous"
 
 
+#: Their rules read host events, which name a machine and no account or address, so the
+#: verdict cannot match a detection to them and reports them as not watched.
+HOST_LEVEL_STEPS = {"fake-server-shell", "fake-server-write"}
+
+
 def test_every_step_with_a_rule_is_judged_against_it() -> None:
     expected = {step: rule for step, (rule, _) in EXPECTED_RULE.items()}
-    assert RULE_FOR_STEP.items() <= expected.items()
+    judged = {s: r for s, r in RULE_FOR_STEP.items() if s not in HOST_LEVEL_STEPS}
+    assert judged.items() <= expected.items()
+    assert not HOST_LEVEL_STEPS & expected.keys()
 
 
 def test_a_cluster_admin_binding_the_rule_reports_is_noticed() -> None:
