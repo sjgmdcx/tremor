@@ -87,18 +87,39 @@ def delete_decoy_range_undoer(
 
 
 def mint_token(
-    core: Any, namespace: str, account: str, *, seconds: int = DECOY_TOKEN_SECONDS
+    core: Any,
+    namespace: str,
+    account: str,
+    *,
+    seconds: int = DECOY_TOKEN_SECONDS,
+    bound_pod_name: str | None = None,
+    bound_pod_uid: str | None = None,
 ) -> str:
     """A short-lived token for ``account``. Returned to the caller and nowhere else.
 
-    Used both for the decoy's own token and, for the stolen-token-replay step, to stand in
-    for a token taken from another decoy pod: the runner mints it fresh rather than reading
-    one off a running pod, so no real token is ever read, written to a file, a log or the
+    Used for the decoy's own token, and, for the stolen-token-replay step with
+    ``bound_pod_name``/``bound_pod_uid`` set, for the token minted for the throwaway
+    workload pod that step creates. The API server binds such a token to that pod
+    (``boundObjectRef``), so even a call sent from elsewhere carries the pod's name and UID
+    in its own audit log, confirmed against a bare kube-apiserver 1.32 with
+    ``RequestResponse`` auditing. The runner always mints this itself rather than reading a
+    token off a running pod, so no real token is ever read, written to a file, a log or the
     report.
     """
-    from kubernetes.client import AuthenticationV1TokenRequest, V1TokenRequestSpec
+    from kubernetes.client import (
+        AuthenticationV1TokenRequest,
+        V1BoundObjectReference,
+        V1TokenRequestSpec,
+    )
 
-    body = AuthenticationV1TokenRequest(spec=V1TokenRequestSpec(expiration_seconds=seconds))
+    bound_object_ref = None
+    if bound_pod_name is not None:
+        bound_object_ref = V1BoundObjectReference(
+            kind="Pod", api_version="v1", name=bound_pod_name, uid=bound_pod_uid
+        )
+    body = AuthenticationV1TokenRequest(
+        spec=V1TokenRequestSpec(expiration_seconds=seconds, bound_object_ref=bound_object_ref)
+    )
     response = core.create_namespaced_service_account_token(
         name=account, namespace=namespace, body=body
     )

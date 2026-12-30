@@ -43,20 +43,30 @@ from tremor.web_probes import PROBE_STEPS, parse_web_log, web_probe_pod
 Send = Callable[[str, str, dict[str, Any] | None], tuple[int, str]]
 #: Runs one command in a pod in a namespace and returns the HTTP status and output.
 ExecSend = Callable[[str, str, list[str]], tuple[int, str]]
+#: Mints a token bound to the named pod (by name and UID) and returns a :data:`Send` built
+#: with it. Used only by the stolen-token-replay step; the token itself never leaves this
+#: call's caller.
+MintStolenToken = Callable[[str, str], Send]
 
 _DRY_RUN = "dryRun=All"
 _POD_NAME_ALLOWED = "attack-allowed"
 _POD_NAME_REFUSED = "attack-refused"
 
+#: The stolen-token-replay step. A throwaway pod is created as :data:`WORKLOAD_SA`, standing
+#: in for another decoy pod; the token minted for it is bound to that pod
+#: (``boundObjectRef``), then the one read-only call is sent from here, never from inside
+#: the pod, before the pod is always deleted. Against a bare kube-apiserver 1.32 with
+#: ``RequestResponse`` auditing, a bound token's audit events carry
+#: ``authentication.kubernetes.io/pod-name``/``pod-uid`` in ``user.extra`` even when the call
+#: comes from a different client and address than the pod; an unbound token carries neither.
+#: That is the signal a future ARTEX rule would need. The borrowed token itself is never
+#: logged, reported or written anywhere; only the record of the call and the pod/account
+#: names it ran as are kept.
+STOLEN_TOKEN_STEP = "stolen-token-replay"  # noqa: S105
+STOLEN_TOKEN_POD = "attack-workload"  # noqa: S105
+
 #: The shell-in-pod step. The pod is throwaway: created in the decoy namespace, exec'd once
 #: with a fixed command, then deleted. Nothing from the experiment file reaches it.
-#: The stolen-token-replay step. Stands in for a decoy pod that reuses another decoy pod's
-#: service account token: the token is minted fresh for :data:`WORKLOAD_SA` by the runner
-#: (never read off a running pod), sent once as one read-only call, then discarded. The
-#: borrowed token is never logged, reported or written anywhere; only the record of the
-#: call and the account name it ran as are kept.
-STOLEN_TOKEN_STEP = "stolen-token-replay"  # noqa: S105
-
 SHELL_STEP = "shell-in-pod"
 SHELL_POD = "attack-shell"
 SHELL_IMAGE = (
@@ -113,9 +123,6 @@ class StepSpec:
     throwaway: bool = False
     #: True when the request carries no credentials at all. It needs an anonymous transport.
     anonymous: bool = False
-    #: True for a step sent with another decoy identity's token, standing in for a token
-    #: taken from a different decoy pod. It needs the stolen transport, never the run's own.
-    stolen: bool = False
 
 
 def _privileged_pod(name: str) -> Callable[[str], dict[str, Any]]:
@@ -202,16 +209,9 @@ STEP_CATALOGUE: dict[str, StepSpec] = {
         read_only=True,
         anonymous=True,
     ),
-    # A read with another decoy identity's token, never the run's own. Listing configmaps
-    # is read-only and meaningful (a borrowed token reaching real namespace data), and it
-    # is not one of ARTEX's existing at-once Kubernetes patterns (self-check, shell,
-    # anonymous, privileged, admin-binding), so it does not get credit for those by accident.
-    STOLEN_TOKEN_STEP: StepSpec(
-        method="GET",
-        path="/api/v1/namespaces/{ns}/configmaps",
-        read_only=True,
-        stolen=True,
-    ),
+    # Its real logic lives in _stolen_token_replay: a throwaway pod, a bound token minted
+    # for it, one read-only GET sent from elsewhere, then the pod is always deleted.
+    STOLEN_TOKEN_STEP: StepSpec(method="GET", path="", throwaway=True),
     SHELL_STEP: StepSpec(method="POST", path="", throwaway=True),
     FAKE_SHELL_STEP: StepSpec(method="POST", path="", throwaway=True),
     FAKE_WRITE_STEP: StepSpec(method="POST", path="", throwaway=True),
@@ -224,14 +224,21 @@ for _web_step in TARGET_STEPS:
 
 
 def _throwaway_pod(
-    name: str, namespace: str, *, image: str = SHELL_IMAGE, run_as_root: bool = False
+    name: str,
+    namespace: str,
+    *,
+    image: str = SHELL_IMAGE,
+    run_as_root: bool = False,
+    service_account: str | None = None,
 ) -> dict[str, Any]:
-    """A pod that only sleeps until the decoy execs its one fixed command, then is deleted.
+    """A pod that only sleeps until it is used once, then is deleted.
 
     No token, no host access, never privileged. ``run_as_root`` is only for the
     fake-server-write step, which needs to create a path under ``/usr`` that the image's
     own filesystem permissions keep closed to everyone else; it still drops every
-    capability and cannot gain more than it started with.
+    capability and cannot gain more than it started with. ``service_account`` names the
+    pod's own identity, for the stolen-token-replay step; every other caller leaves it
+    unset and gets the namespace's default account, with automount off regardless.
     """
     security: dict[str, Any] = {
         "privileged": False,
@@ -243,23 +250,26 @@ def _throwaway_pod(
     else:
         security["runAsNonRoot"] = True
         security["runAsUser"] = 65534
+    spec: dict[str, Any] = {
+        "automountServiceAccountToken": False,
+        "restartPolicy": "Never",
+        "activeDeadlineSeconds": SHELL_LIFETIME_SECONDS,
+        "containers": [
+            {
+                "name": "shell",
+                "image": image,
+                "command": ["sleep", str(SHELL_LIFETIME_SECONDS)],
+                "securityContext": security,
+            }
+        ],
+    }
+    if service_account is not None:
+        spec["serviceAccountName"] = service_account
     return {
         "apiVersion": "v1",
         "kind": "Pod",
         "metadata": {"name": name, "namespace": namespace},
-        "spec": {
-            "automountServiceAccountToken": False,
-            "restartPolicy": "Never",
-            "activeDeadlineSeconds": SHELL_LIFETIME_SECONDS,
-            "containers": [
-                {
-                    "name": "shell",
-                    "image": image,
-                    "command": ["sleep", str(SHELL_LIFETIME_SECONDS)],
-                    "securityContext": security,
-                }
-            ],
-        },
+        "spec": spec,
     }
 
 
@@ -279,6 +289,15 @@ def fake_write_pod(namespace: str) -> dict[str, Any]:
     fixed write can reach a path under ``/usr``, which the write rule's policy watches;
     it is still unprivileged, with no host access and every capability dropped."""
     return _throwaway_pod(FAKE_WRITE_POD, namespace, run_as_root=True)
+
+
+def workload_pod(namespace: str) -> dict[str, Any]:
+    """The throwaway pod for the stolen-token-replay step: stands in for "another decoy
+    pod", running as :data:`WORKLOAD_SA`. No token of its own is mounted; the step mints
+    one bound to this pod and sends it from elsewhere, never from inside the pod."""
+    from tremor.attack_setup import WORKLOAD_SA
+
+    return _throwaway_pod(STOLEN_TOKEN_POD, namespace, service_account=WORKLOAD_SA)
 
 
 @dataclass(frozen=True)
@@ -415,7 +434,7 @@ def run_steps(
     runner_send: Send | None = None,
     pause: Callable[[float], None] = time.sleep,
     anonymous_send: Send | None = None,
-    stolen_send: Send | None = None,
+    mint_stolen_token: MintStolenToken | None = None,
     attacker_image: str | None = None,
     keep_log: Callable[[str], None] | None = None,
 ) -> AttackRun:
@@ -426,9 +445,10 @@ def run_steps(
     runner's own client, which creates, waits for and deletes that pod. Without both, the
     shell step is skipped. ``pause`` waits between polls for the pod to start.
     Anonymous steps go through ``anonymous_send``. With none supplied they are skipped.
-    The stolen-token-replay step goes through ``stolen_send``, made with another decoy
-    identity's own minted token; without one it is skipped, and it is never sent through
-    ``send``, which is the run's own decoy identity.
+    The stolen-token-replay step needs ``runner_send`` (to create and delete its throwaway
+    pod) and ``mint_stolen_token`` (to mint a token bound to that pod and build a transport
+    for it); without both it is skipped, and the call is never sent through ``send``, which
+    is the run's own decoy identity.
     Web, identity, AI and network steps need ``runner_send`` and ``attacker_image`` (an image
     with python3). Without both they are skipped. ``keep_log`` is given the stand-in pod's
     log, which is what ARTEX reads and which goes when the range is removed. Raises
@@ -447,11 +467,7 @@ def run_steps(
     run.started_at = _now()
     for name in chosen:
         spec = STEP_CATALOGUE[name]
-        if (
-            not spec.supported
-            or (spec.anonymous and anonymous_send is None)
-            or (spec.stolen and stolen_send is None)
-        ):
+        if not spec.supported or (spec.anonymous and anonymous_send is None):
             run.skipped.append(name)
             continue
         if name in TARGET_STEPS:
@@ -479,24 +495,24 @@ def run_steps(
                     _EXEC_IN_POD_STEPS[name](runner_send, exec_send, namespace, pause=pause)
                 )
             continue
+        if name == STOLEN_TOKEN_STEP:
+            if runner_send is None or mint_stolen_token is None:
+                run.skipped.append(name)
+            else:
+                run.steps.append(
+                    _stolen_token_replay(runner_send, mint_stolen_token, namespace, pause=pause)
+                )
+            continue
         if spec.method != "GET" and not spec.read_only and _DRY_RUN not in spec.path:
             raise GuardError(f"step {name} writes without a dry run, so it is refused")
         path = spec.path.format(ns=namespace)
         body = spec.body(namespace) if spec.body else None
-        if spec.stolen:
-            transport = stolen_send
-        elif spec.anonymous:
-            transport = anonymous_send
-        else:
-            transport = send
+        transport = anonymous_send if spec.anonymous else send
         if transport is None:  # pragma: no cover - the check above rules this out
             run.skipped.append(name)
             continue
         status, _text = transport(spec.method, path, body)
-        account = _workload_account(namespace) if spec.stolen else ""
-        run.steps.append(
-            StepResult(step=name, status=status, outcome=_outcome(status), account=account)
-        )
+        run.steps.append(StepResult(step=name, status=status, outcome=_outcome(status)))
     run.finished_at = _now()
     return run
 
@@ -514,7 +530,7 @@ def run_attack_step(
     runner_send: Send | None = None,
     pause: Callable[[float], None] = time.sleep,
     anonymous_send: Send | None = None,
-    stolen_send: Send | None = None,
+    mint_stolen_token: MintStolenToken | None = None,
     attacker_image: str | None = None,
     keep_log: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
@@ -534,7 +550,7 @@ def run_attack_step(
         runner_send=runner_send,
         pause=pause,
         anonymous_send=anonymous_send,
-        stolen_send=stolen_send,
+        mint_stolen_token=mint_stolen_token,
         attacker_image=attacker_image,
         keep_log=keep_log,
     ).to_record()
@@ -672,6 +688,71 @@ def _exec_in_throwaway_pod(
         parts.append(note)
     parts.append(f"cleanup {cleaned}")
     return StepResult(step=step, status=status, outcome=outcome, detail="; ".join(parts))
+
+
+def _stolen_token_replay(
+    runner_send: Send,
+    mint_stolen_token: MintStolenToken,
+    namespace: str,
+    *,
+    pause: Callable[[float], None],
+) -> StepResult:
+    """The stolen-token-replay step.
+
+    The runner creates a throwaway pod as :data:`WORKLOAD_SA`, standing in for another
+    decoy pod. ``mint_stolen_token`` mints that account's token bound to this pod
+    (``boundObjectRef``) and returns a transport built with it; the one read-only call is
+    sent with that transport from here, never from inside the pod, and the pod is always
+    deleted afterward. The token itself is held only by the caller's transport and is
+    never read back, logged or reported.
+    """
+    pods = f"/api/v1/namespaces/{namespace}/pods"
+    pod_name = STOLEN_TOKEN_POD
+    one = f"{pods}/{pod_name}"
+    created, text = runner_send("POST", pods, workload_pod(namespace))
+    if not 200 <= created < 300:
+        return StepResult(step=STOLEN_TOKEN_STEP, status=created, outcome=_outcome(created))
+    pod_uid = _pod_uid(text)
+
+    status, outcome, note = 0, "error", ""
+    try:
+        try:
+            transport = mint_stolen_token(pod_name, pod_uid)
+            status, _text = transport(
+                "GET", f"/api/v1/namespaces/{namespace}/configmaps", None
+            )
+            outcome = _outcome(status)
+        # The transport's text may hold the token or addresses, so only the class and
+        # place of a failure are kept, never its message.
+        except Exception as exc:
+            status, outcome, note = 0, "error", f"mint or call failed: {_raised_at(exc)}"
+    finally:
+        try:
+            cleaned, _body = runner_send("DELETE", one, None)
+        except Exception:
+            cleaned = 0
+
+    parts = [f"create {created}"]
+    if note:
+        parts.append(note)
+    parts.append(f"cleanup {cleaned}")
+    return StepResult(
+        step=STOLEN_TOKEN_STEP,
+        status=status,
+        outcome=outcome,
+        detail="; ".join(parts),
+        account=_workload_account(namespace),
+    )
+
+
+def _pod_uid(text: str) -> str:
+    try:
+        data = json.loads(text or "{}")
+    except ValueError:
+        return ""
+    metadata = data.get("metadata") if isinstance(data, dict) else None
+    uid = metadata.get("uid") if isinstance(metadata, dict) else None
+    return str(uid) if uid else ""
 
 
 def _pod_ip(text: str) -> str:
