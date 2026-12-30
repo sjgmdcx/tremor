@@ -875,9 +875,9 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     ten minutes and is held in memory only. The probe targets, the control namespace and the
     probe image come from the environment, not the experiment: TREMOR_ATTACK_PROBES
     (name=host:port, comma separated), TREMOR_ATTACK_CONTROL_NAMESPACE and TREMOR_PROBE_IMAGE
-    (needs python3). The web and AI steps also need
-    TREMOR_DECOY_WEB_IMAGE, an image with Python and Tremor installed, for the decoy site or
-    the mock AI app.
+    (needs python3). The web, AI and network steps also need
+    TREMOR_DECOY_WEB_IMAGE, an image with Python and Tremor installed, for the decoy site, the
+    mock AI app or the decoy listener.
     """
     import os
     import uuid
@@ -903,6 +903,7 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     from tremor.attack_run import parse_probe_targets, run_attack_experiment
     from tremor.attack_setup import namespace_object, setup_plan
     from tremor.decoy_ai import ai_target_plan
+    from tremor.decoy_net import net_target_plan
     from tremor.decoy_setup import (
         apply_setup,
         decoy_undo_action,
@@ -913,6 +914,7 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     from tremor.engines.base import EngineError
     from tremor.kube import api_client
     from tremor.ledger import RESOLVED
+    from tremor.net_probes import NET_STEPS
     from tremor.schema import AttackStepFault
 
     if not args.approved:
@@ -1011,7 +1013,10 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     try:
         extra = shell_step_objects(namespace) if exp.fault.step == "shell-in-pod" else []
         if exp.fault.step in TARGET_STEPS:
-            plan = ai_target_plan if exp.fault.step in AI_STEPS else web_target_plan
+            if exp.fault.step in NET_STEPS:
+                plan = net_target_plan
+            else:
+                plan = ai_target_plan if exp.fault.step in AI_STEPS else web_target_plan
             extra = [*extra, *plan(namespace, api_group=group, image=web_image)]
         apply_setup(
             setup_plan(namespace, api_group=group, extra=extra),

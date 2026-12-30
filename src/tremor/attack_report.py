@@ -52,25 +52,36 @@ def write_attack_report(
     return path
 
 
-def _write_logs(text: str, report_dir: Path, *, experiment: str) -> dict[str, str]:
-    """Split a stand-in pod's log into the files ARTEXXETRA reads, and return their paths.
+def split_logs(text: str) -> dict[str, list[str]]:
+    """A stand-in pod's log, by the ARTEXXETRA input that reads each line.
 
-    Lines with ``action`` are the application log and lines with ``uri`` the web log. ARTEXXETRA
-    reads each with its own parser. Anything else is dropped.
+    ``sensor`` lines are Zeek DNS records (``-sensor-log``), ``net`` lines are network flows
+    (``-net-log``), ``app`` lines the application log and ``web`` lines the web log. Anything
+    else is dropped.
     """
-    split: dict[str, list[str]] = {"app": [], "web": []}
+    split: dict[str, list[str]] = {"app": [], "web": [], "net": [], "sensor": []}
     for line in text.splitlines():
         try:
             value = json.loads(line)
         except ValueError:
             continue
-        if isinstance(value, dict):
-            if "action" in value:
-                split["app"].append(line)
-            elif "uri" in value:
-                split["web"].append(line)
+        if not isinstance(value, dict):
+            continue
+        if "query" in value and "ts" in value:
+            split["sensor"].append(line)
+        elif "destination" in value and "protocol" in value:
+            split["net"].append(line)
+        elif "action" in value:
+            split["app"].append(line)
+        elif "uri" in value:
+            split["web"].append(line)
+    return split
+
+
+def _write_logs(text: str, report_dir: Path, *, experiment: str) -> dict[str, str]:
+    """Write each kind of line in a stand-in pod's log to its own file, and return the paths."""
     paths: dict[str, str] = {}
-    for kind, lines in split.items():
+    for kind, lines in split_logs(text).items():
         if not lines:
             continue
         if not _NAME.match(experiment):
@@ -103,7 +114,7 @@ def run_and_report(
 
     Guards run inside the executor, so a refused run writes no report and sends nothing.
     ``exec_send`` is only used by the shell-in-pod step. ``runner_send`` also runs the web and
-    AI steps, whose stand-in pod's log is saved beside the report before the range goes.
+    AI and network steps, whose stand-in pod's log is saved beside the report before the range goes.
     """
     from tremor.attack_executor import run_attack_step
 

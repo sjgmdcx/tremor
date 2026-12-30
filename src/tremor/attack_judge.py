@@ -36,6 +36,8 @@ RULE_FOR_STEP: dict[str, str] = {
     "ai-address-probing": "ai-probing",
     "mcp-tool-arguments": "ai-tool-arguments",
     "mcp-refused-tools": "ai-tools-refused",
+    "net-port-scan": "port-scan",
+    "net-dns-lookups": "dns-tunnel",
     # No rule for web-homoglyph-input yet (ARTEXXETRA issue 140), so it is not watched.
 }
 
@@ -71,6 +73,8 @@ EXPECTED_RULE: dict[str, tuple[str, bool]] = {
     "ai-address-probing": ("ai-probing", False),
     "mcp-tool-arguments": ("ai-tool-arguments", False),
     "mcp-refused-tools": ("ai-tools-refused", False),
+    "net-port-scan": ("port-scan", False),
+    "net-dns-lookups": ("dns-tunnel", False),
 }
 
 #: Detections may arrive a little after the step, so the window runs this long past the end.
@@ -140,9 +144,9 @@ def verdict(
 ) -> dict[str, Any]:
     """Return a copy of ``record`` with each step marked and a verdict for the run.
 
-    A kube step's detections come from the decoy account. A web or AI step's come from the address
-    its attacker pod had, which the executor records as ``sourceAddress``, or, for a rule that
-    counts by account, from ``sourceAccount``. Each step is
+    A kube step's detections come from the decoy account. A web, AI or network step's come from
+    the address its attacker pod had, which the executor records as ``sourceAddress``, or, for a
+    rule that counts by account, from ``sourceAccount``. Each step is
     ``noticed`` (its rule fired from that source during the run), ``missed`` (its rule should
     have fired and did not), ``not expected`` (its rule does not fire for that outcome, such as
     a refused call) or ``not watched`` (no rule watches it). The run is ``refuted`` when any
