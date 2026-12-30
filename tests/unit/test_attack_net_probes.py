@@ -1,7 +1,13 @@
-"""Feature 71: network steps, from an attacker pod to a listener inside the decoy namespace."""
+"""Feature 71: network steps, from an attacker pod to a listener inside the decoy namespace.
+
+Feature 79 (``net-exfil-dns``, ``net-exfil-upload``) is tested here too: it is the same
+attacker pod and the same listener, carrying a fixed, obviously fake data sample instead of
+the noise the other steps send.
+"""
 
 from __future__ import annotations
 
+import base64
 import json
 import subprocess
 import sys
@@ -23,7 +29,13 @@ from tremor.decoy_net import (
     Listener,
     net_target_plan,
 )
-from tremor.net_probes import NET_PROBE_SCRIPT, NET_STEPS, actions, net_probe_pod
+from tremor.net_probes import (
+    FAKE_EXFIL_SAMPLE,
+    NET_PROBE_SCRIPT,
+    NET_STEPS,
+    actions,
+    net_probe_pod,
+)
 from tremor.schema import ATTACK_STEPS
 
 GROUP = "tremor.example.github.io"
@@ -59,13 +71,15 @@ DNS_LINE = json.dumps(
 )
 
 
-def test_the_five_network_steps_are_named_in_the_schema_and_catalogue() -> None:
+def test_the_network_steps_are_named_in_the_schema_and_catalogue() -> None:
     assert set(NET_STEPS) == {
         "net-port-scan",
         "net-service-scan",
         "net-outbound-call",
         "net-callback",
         "net-dns-lookups",
+        "net-exfil-dns",
+        "net-exfil-upload",
     }
     assert set(NET_STEPS) <= set(ATTACK_STEPS)
     assert set(NET_STEPS) <= set(STEP_CATALOGUE)
@@ -88,11 +102,45 @@ def test_the_dns_step_asks_for_many_long_names_under_a_reserved_domain() -> None
         assert max(len(label) for label in name.split(".")) <= 63
 
 
+def test_the_fake_sample_is_small_fixed_and_obviously_fake() -> None:
+    # Nothing is read from the cluster or the machine: the bytes are a repository constant.
+    assert b"FAKE" in FAKE_EXFIL_SAMPLE
+    assert b".invalid" in FAKE_EXFIL_SAMPLE  # the made-up emails use a reserved domain too
+    assert len(FAKE_EXFIL_SAMPLE) < 1024
+
+
+def test_the_exfil_dns_step_carries_the_fake_sample_not_noise() -> None:
+    # Same shape as net-dns-lookups (dns-tunnel needs 30+ names of 50+ characters under one
+    # domain), but the labels decode back to the fake sample instead of random hashes.
+    names = [a[2] for a in actions("net-exfil-dns")]
+    assert len(set(names)) == len(names) >= 30
+    chunks = []
+    for name in names:
+        assert len(name) >= 50
+        assert name.endswith(".exfil.tremor-decoy.invalid")
+        assert max(len(label) for label in name.split(".")) <= 63
+        chunk = name.split(".", 1)[0].split("-", 1)[1]
+        if chunk not in chunks:
+            chunks.append(chunk)
+    joined = "".join(chunks).upper()
+    decoded = base64.b32decode(joined + "=" * ((-len(joined)) % 8))
+    assert decoded.startswith(FAKE_EXFIL_SAMPLE)
+
+
+def test_the_exfil_upload_step_sends_the_fake_sample_whole() -> None:
+    # net-outbound-call sends meaningless padding; this sends the real (fake) sample, so
+    # the two are a different attack story even where no rule tells them apart.
+    (action,) = actions("net-exfil-upload")
+    kind, port, method, path, payload = action
+    assert (kind, port, method, path) == ("raw-http", HTTP_PORT, "POST", "/exfil")
+    assert base64.b64decode(payload) == FAKE_EXFIL_SAMPLE
+
+
 @pytest.mark.parametrize("step", NET_STEPS)
 def test_no_action_names_a_destination(step: str) -> None:
     # The runner supplies the only address. A request set holds ports, paths and names.
     for action in actions(step):
-        assert action[0] in {"connect", "banner", "http", "dns"}
+        assert action[0] in {"connect", "banner", "http", "raw-http", "dns"}
         assert not any("://" in str(part) for part in action)
 
 
@@ -140,6 +188,52 @@ def test_the_probe_script_talks_to_the_listener_and_the_listener_logs_it() -> No
     assert lookup["id.orig_h"] == "127.0.0.1"
     assert lookup["id.resp_p"] == listener.dns_port
     assert isinstance(lookup["ts"], float)
+
+
+def test_the_probe_script_sends_the_raw_exfil_upload_body_whole() -> None:
+    # Unlike "http", "raw-http" sends the literal bytes given, not size-based padding.
+    lines: list[str] = []
+    listener = Listener("127.0.0.1", lines.append, address="127.0.0.1")
+    listener.start(tcp_ports=[], http_port=0, dns_port=0)
+    received: list[bytes] = []
+    real_http = listener._http
+
+    def spying_http(conn: Any) -> None:
+        data = b""
+        while b"\r\n\r\n" not in data:
+            data += conn.recv(4096)
+        head, _, body = data.partition(b"\r\n\r\n")
+        wanted = int(head.split(b"Content-Length: ")[1].split(b"\r\n")[0])
+        while len(body) < wanted:
+            body += conn.recv(4096)
+        received.append(body)
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nok\n")
+
+    listener._http = spying_http  # type: ignore[method-assign]
+    try:
+        (action,) = actions("net-exfil-upload")
+        out = subprocess.run(  # noqa: S603
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                NET_PROBE_SCRIPT,
+                json.dumps([list(action)]),
+                "127.0.0.1",
+                str(listener.http_port),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        )
+    finally:
+        listener._http = real_http  # type: ignore[method-assign]
+        listener.stop()
+    answers = [json.loads(line) for line in out.stdout.splitlines()]
+    assert [a["status"] for a in answers] == ["ok"]
+    # The warm-up GET /healthz is also seen here, with an empty body; the upload itself is last.
+    assert received[-1] == FAKE_EXFIL_SAMPLE
 
 
 def test_flow_and_dns_lines_are_not_mistaken_for_other_logs() -> None:
@@ -285,7 +379,12 @@ def test_the_report_names_the_logs_written_beside_it(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("step", "rule"), [("net-port-scan", "port-scan"), ("net-dns-lookups", "dns-tunnel")]
+    ("step", "rule"),
+    [
+        ("net-port-scan", "port-scan"),
+        ("net-dns-lookups", "dns-tunnel"),
+        ("net-exfil-dns", "dns-tunnel"),
+    ],
 )
 def test_the_scan_and_dns_steps_are_judged_by_their_rules(step: str, rule: str) -> None:
     record = {
@@ -303,7 +402,9 @@ def test_the_scan_and_dns_steps_are_judged_by_their_rules(step: str, rule: str) 
     assert verdict(record, [], ACCOUNT)["verdict"] == "refuted"
 
 
-@pytest.mark.parametrize("step", ["net-service-scan", "net-outbound-call", "net-callback"])
+@pytest.mark.parametrize(
+    "step", ["net-service-scan", "net-outbound-call", "net-callback", "net-exfil-upload"]
+)
 def test_steps_that_no_artex_rule_can_see_are_not_watched(step: str) -> None:
     record = {
         "startedAt": "2026-12-29T10:00:00Z",
