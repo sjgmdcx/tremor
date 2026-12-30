@@ -17,6 +17,8 @@ STEPS = [
     "privileged-pod-refused",
     "cluster-admin-binding-dry-run",
     "anonymous-read",
+    "fake-server-shell",
+    "fake-server-write",
 ]
 
 

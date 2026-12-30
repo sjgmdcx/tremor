@@ -72,7 +72,9 @@
             "net-service-scan",
             "net-outbound-call",
             "net-callback",
-            "net-dns-lookups"
+            "net-dns-lookups",
+            "fake-server-shell",
+            "fake-server-write"
           ],
           "title": "Step",
           "type": "string"

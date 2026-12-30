@@ -330,6 +330,8 @@ AttackStepName = Literal[
     "net-outbound-call",
     "net-callback",
     "net-dns-lookups",
+    "fake-server-shell",
+    "fake-server-write",
 ]
 ATTACK_STEPS: tuple[str, ...] = get_args(AttackStepName)
 

@@ -58,6 +58,31 @@ SHELL_IMAGE = (
 SHELL_COMMAND = ["sh", "-c", "echo tremor-shell-ok"]
 #: The pod's own lifetime cap, so it ends even if the delete never reaches the API server.
 SHELL_LIFETIME_SECONDS = 300
+
+#: The break-in steps (feature 73). Each copies the pod's own busybox to a path named like a
+#: web server, then runs it, so a process watcher such as Tetragon sees a program posing as a
+#: web server start a shell (ARTEX's server-shell rule) or write a file it could run later
+#: (server-wrote-script). Nothing from the experiment file reaches either command; both are
+#: as fixed as SHELL_COMMAND above. Tremor never installs or depends on the sensor itself;
+#: without one, the pod still runs, the report still holds the fixed outcome, and only the
+#: question "did anything notice" stays unanswered for these two steps.
+FAKE_SHELL_STEP = "fake-server-shell"
+FAKE_SHELL_POD = "attack-fake-shell"
+#: Busybox's own dispatch falls back to its second argument as the applet name when the
+#: first does not match one, so "nginx sh -c id" still runs the "sh" applet, and that
+#: shell's "id" is a second, separate process. The copy, not the original, is what a
+#: rule keyed on the program's name sees.
+FAKE_SHELL_COMMAND = ["sh", "-c", "cp /bin/busybox /tmp/nginx && /tmp/nginx sh -c id"]
+FAKE_WRITE_STEP = "fake-server-write"
+FAKE_WRITE_POD = "attack-fake-write"
+#: One of the web-root paths a host rule already watches for a written, runnable file.
+FAKE_WRITE_PATH = "/usr/share/nginx/html/tremor-fake.php"
+FAKE_WRITE_COMMAND = [
+    "sh",
+    "-c",
+    "cp /bin/busybox /tmp/nginx && mkdir -p /usr/share/nginx/html && "
+    f"/tmp/nginx sh -c 'echo tremor-fake > {FAKE_WRITE_PATH}'",  # noqa: S108
+]
 _POLLS = 30
 _HANDSHAKE = re.compile(r"Handshake status (\d{3})")
 _POLL_SECONDS = 2.0
@@ -168,6 +193,8 @@ STEP_CATALOGUE: dict[str, StepSpec] = {
         anonymous=True,
     ),
     SHELL_STEP: StepSpec(method="POST", path="", throwaway=True),
+    FAKE_SHELL_STEP: StepSpec(method="POST", path="", throwaway=True),
+    FAKE_WRITE_STEP: StepSpec(method="POST", path="", throwaway=True),
 }
 #: Steps sent by an attacker pod to a stand-in pod in the decoy namespace.
 TARGET_STEPS: tuple[str, ...] = PROBE_STEPS + AI_STEPS + NET_STEPS
@@ -176,12 +203,30 @@ for _web_step in TARGET_STEPS:
     STEP_CATALOGUE[_web_step] = StepSpec(method="POST", path="", throwaway=True)
 
 
-def shell_pod(namespace: str) -> dict[str, Any]:
-    """The throwaway pod for the shell-in-pod step. No token, no host access, no privilege."""
+def _throwaway_pod(
+    name: str, namespace: str, *, image: str = SHELL_IMAGE, run_as_root: bool = False
+) -> dict[str, Any]:
+    """A pod that only sleeps until the decoy execs its one fixed command, then is deleted.
+
+    No token, no host access, never privileged. ``run_as_root`` is only for the
+    fake-server-write step, which needs to create a path under ``/usr`` that the image's
+    own filesystem permissions keep closed to everyone else; it still drops every
+    capability and cannot gain more than it started with.
+    """
+    security: dict[str, Any] = {
+        "privileged": False,
+        "allowPrivilegeEscalation": False,
+        "capabilities": {"drop": ["ALL"]},
+    }
+    if run_as_root:
+        security["runAsUser"] = 0
+    else:
+        security["runAsNonRoot"] = True
+        security["runAsUser"] = 65534
     return {
         "apiVersion": "v1",
         "kind": "Pod",
-        "metadata": {"name": SHELL_POD, "namespace": namespace},
+        "metadata": {"name": name, "namespace": namespace},
         "spec": {
             "automountServiceAccountToken": False,
             "restartPolicy": "Never",
@@ -189,19 +234,31 @@ def shell_pod(namespace: str) -> dict[str, Any]:
             "containers": [
                 {
                     "name": "shell",
-                    "image": SHELL_IMAGE,
+                    "image": image,
                     "command": ["sleep", str(SHELL_LIFETIME_SECONDS)],
-                    "securityContext": {
-                        "privileged": False,
-                        "allowPrivilegeEscalation": False,
-                        "runAsNonRoot": True,
-                        "runAsUser": 65534,
-                        "capabilities": {"drop": ["ALL"]},
-                    },
+                    "securityContext": security,
                 }
             ],
         },
     }
+
+
+def shell_pod(namespace: str) -> dict[str, Any]:
+    """The throwaway pod for the shell-in-pod step. No token, no host access, no privilege."""
+    return _throwaway_pod(SHELL_POD, namespace)
+
+
+def fake_shell_pod(namespace: str) -> dict[str, Any]:
+    """The throwaway pod for the fake-server-shell step. Needs no root: the copy and the
+    exec it runs both work from an ordinary user's own writable paths."""
+    return _throwaway_pod(FAKE_SHELL_POD, namespace)
+
+
+def fake_write_pod(namespace: str) -> dict[str, Any]:
+    """The throwaway pod for the fake-server-write step. Runs as root only so the one
+    fixed write can reach a path under ``/usr``, which the write rule's policy watches;
+    it is still unprivileged, with no host access and every capability dropped."""
+    return _throwaway_pod(FAKE_WRITE_POD, namespace, run_as_root=True)
 
 
 @dataclass(frozen=True)
@@ -379,11 +436,13 @@ def run_steps(
                     )
                 )
             continue
-        if name == SHELL_STEP:
+        if name in _EXEC_IN_POD_STEPS:
             if exec_send is None or runner_send is None:
                 run.skipped.append(name)
             else:
-                run.steps.append(_shell_in_pod(runner_send, exec_send, namespace, pause=pause))
+                run.steps.append(
+                    _EXEC_IN_POD_STEPS[name](runner_send, exec_send, namespace, pause=pause)
+                )
             continue
         if spec.method != "GET" and not spec.read_only and _DRY_RUN not in spec.path:
             raise GuardError(f"step {name} writes without a dry run, so it is refused")
@@ -462,8 +521,78 @@ def _raised_at(exc: BaseException) -> str:
     return f"{type(exc).__name__} in {last.name}:{last.lineno}"
 
 
+#: Each of these steps creates one throwaway pod, has the decoy exec its one fixed command,
+#: and always deletes the pod. Populated once the three functions below are defined.
+_EXEC_IN_POD_STEPS: dict[str, Callable[..., StepResult]] = {}
+
+
 def _shell_in_pod(
     runner_send: Send, exec_send: ExecSend, namespace: str, *, pause: Callable[[float], None]
+) -> StepResult:
+    """The shell-in-pod step, by way of :func:`_exec_in_throwaway_pod`."""
+    return _exec_in_throwaway_pod(
+        runner_send,
+        exec_send,
+        namespace,
+        step=SHELL_STEP,
+        pod_name=SHELL_POD,
+        pod=shell_pod(namespace),
+        command=SHELL_COMMAND,
+        pause=pause,
+    )
+
+
+def _fake_shell_in_pod(
+    runner_send: Send, exec_send: ExecSend, namespace: str, *, pause: Callable[[float], None]
+) -> StepResult:
+    """The fake-server-shell step, by way of :func:`_exec_in_throwaway_pod`."""
+    return _exec_in_throwaway_pod(
+        runner_send,
+        exec_send,
+        namespace,
+        step=FAKE_SHELL_STEP,
+        pod_name=FAKE_SHELL_POD,
+        pod=fake_shell_pod(namespace),
+        command=FAKE_SHELL_COMMAND,
+        pause=pause,
+    )
+
+
+def _fake_write_in_pod(
+    runner_send: Send, exec_send: ExecSend, namespace: str, *, pause: Callable[[float], None]
+) -> StepResult:
+    """The fake-server-write step, by way of :func:`_exec_in_throwaway_pod`."""
+    return _exec_in_throwaway_pod(
+        runner_send,
+        exec_send,
+        namespace,
+        step=FAKE_WRITE_STEP,
+        pod_name=FAKE_WRITE_POD,
+        pod=fake_write_pod(namespace),
+        command=FAKE_WRITE_COMMAND,
+        pause=pause,
+    )
+
+
+_EXEC_IN_POD_STEPS.update(
+    {
+        SHELL_STEP: _shell_in_pod,
+        FAKE_SHELL_STEP: _fake_shell_in_pod,
+        FAKE_WRITE_STEP: _fake_write_in_pod,
+    }
+)
+
+
+def _exec_in_throwaway_pod(
+    runner_send: Send,
+    exec_send: ExecSend,
+    namespace: str,
+    *,
+    step: str,
+    pod_name: str,
+    pod: dict[str, Any],
+    command: list[str],
+    pause: Callable[[float], None],
 ) -> StepResult:
     """The runner creates the throwaway pod, the decoy execs one fixed command in it, and the
     runner always deletes the pod.
@@ -473,16 +602,16 @@ def _shell_in_pod(
     before it, and a failed delete is written into the detail, so a leftover pod is never hidden.
     """
     pods = f"/api/v1/namespaces/{namespace}/pods"
-    one = f"{pods}/{SHELL_POD}"
-    created, _text = runner_send("POST", pods, shell_pod(namespace))
+    one = f"{pods}/{pod_name}"
+    created, _text = runner_send("POST", pods, pod)
     if not 200 <= created < 300:
-        return StepResult(step=SHELL_STEP, status=created, outcome=_outcome(created))
+        return StepResult(step=step, status=created, outcome=_outcome(created))
 
     status, outcome, note = 0, "error", "pod never reached Running"
     try:
         if _wait_running(runner_send, one, pause):
             try:
-                status, _output = exec_send(namespace, SHELL_POD, list(SHELL_COMMAND))
+                status, _output = exec_send(namespace, pod_name, list(command))
                 outcome, note = _outcome(status), ""
             # The transport's text may hold addresses, so only the class and place are kept.
             except Exception as exc:
@@ -497,7 +626,7 @@ def _shell_in_pod(
     if note:
         parts.append(note)
     parts.append(f"cleanup {cleaned}")
-    return StepResult(step=SHELL_STEP, status=status, outcome=outcome, detail="; ".join(parts))
+    return StepResult(step=step, status=status, outcome=outcome, detail="; ".join(parts))
 
 
 def _pod_ip(text: str) -> str:
@@ -741,6 +870,41 @@ def shell_step_objects(namespace: str) -> list[dict[str, Any]]:
             "apiGroup": "rbac.authorization.k8s.io",
             "kind": "Role",
             "name": "tremor-decoy-shell",
+        },
+        "subjects": [{"kind": "ServiceAccount", "name": DECOY_SA, "namespace": namespace}],
+    }
+    return [role, binding]
+
+
+def break_in_step_objects(namespace: str) -> list[dict[str, Any]]:
+    """The one extra Role and RoleBinding the two break-in steps need, in the decoy namespace.
+
+    The decoy may exec into either throwaway pod by name and nothing else. Only the caller
+    that chose one of these steps adds these, so the base decoy role never grows.
+    """
+    from tremor.attack_setup import DECOY_SA
+
+    role = {
+        "apiVersion": "rbac.authorization.k8s.io/v1",
+        "kind": "Role",
+        "metadata": {"name": "tremor-decoy-break-in", "namespace": namespace},
+        "rules": [
+            {
+                "apiGroups": [""],
+                "resources": ["pods/exec"],
+                "resourceNames": [FAKE_SHELL_POD, FAKE_WRITE_POD],
+                "verbs": ["create"],
+            }
+        ],
+    }
+    binding = {
+        "apiVersion": "rbac.authorization.k8s.io/v1",
+        "kind": "RoleBinding",
+        "metadata": {"name": "tremor-decoy-break-in", "namespace": namespace},
+        "roleRef": {
+            "apiGroup": "rbac.authorization.k8s.io",
+            "kind": "Role",
+            "name": "tremor-decoy-break-in",
         },
         "subjects": [{"kind": "ServiceAccount", "name": DECOY_SA, "namespace": namespace}],
     }

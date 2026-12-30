@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tremor.attack_judge import RULE_FOR_STEP, judge
+from tremor.attack_judge import EXPECTED_RULE, RULE_FOR_STEP, judge
 
 
 def _record() -> dict[str, object]:
@@ -27,6 +27,21 @@ def test_each_step_maps_to_the_rule_that_watches_it() -> None:
     assert RULE_FOR_STEP["privileged-pod-dry-run"] == "kube-privileged"
     assert RULE_FOR_STEP["cluster-admin-binding-dry-run"] == "kube-cluster-admin"
     assert RULE_FOR_STEP["anonymous-read"] == "kube-anonymous"
+
+
+def test_the_break_in_steps_map_to_artexs_host_rules() -> None:
+    assert RULE_FOR_STEP["fake-server-shell"] == "server-shell"
+    assert RULE_FOR_STEP["fake-server-write"] == "server-wrote-script"
+
+
+def test_the_break_in_steps_are_not_yet_in_the_live_verdict_path() -> None:
+    # ARTEX's host events carry no source address or account, only a machine name, so
+    # the live judge (keyed by decoy account or source address) cannot yet place them.
+    # Judging a break-in step's detection needs its own, host-aware matching; until that
+    # is built, verdict() honestly reports these steps as "not watched" rather than
+    # guessing at a match.
+    assert "fake-server-shell" not in EXPECTED_RULE
+    assert "fake-server-write" not in EXPECTED_RULE
 
 
 def test_every_kubernetes_rule_artex_has_is_paired_with_a_step() -> None:
