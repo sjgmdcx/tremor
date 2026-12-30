@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tremor.attack_judge import EXPECTED_RULE, RULE_FOR_STEP, judge
+from tremor.attack_judge import EXPECTED_RULE, RULE_FOR_STEP, judge, verdict
 
 
 def _record() -> dict[str, object]:
@@ -34,14 +34,19 @@ def test_the_break_in_steps_map_to_artexs_host_rules() -> None:
     assert RULE_FOR_STEP["fake-server-write"] == "server-wrote-script"
 
 
-def test_the_break_in_steps_are_not_yet_in_the_live_verdict_path() -> None:
-    # ARTEX's host events carry no source address or account, only a machine name, so
-    # the live judge (keyed by decoy account or source address) cannot yet place them.
-    # Judging a break-in step's detection needs its own, host-aware matching; until that
-    # is built, verdict() honestly reports these steps as "not watched" rather than
-    # guessing at a match.
-    assert "fake-server-shell" not in EXPECTED_RULE
-    assert "fake-server-write" not in EXPECTED_RULE
+@pytest.mark.parametrize("step", ["fake-server-shell", "fake-server-write"])
+def test_a_break_in_step_is_reported_as_not_judged(step: str) -> None:
+    # ARTEXXETRA has rules for these, but its host detections carry only a machine name, so
+    # they cannot be matched to the step. "not watched" would wrongly say no rule exists.
+    assert step not in EXPECTED_RULE
+    record = {
+        "startedAt": "2026-12-30T10:00:00Z",
+        "finishedAt": "2026-12-30T10:00:05Z",
+        "steps": [{"step": step, "status": 200}],
+    }
+    result = verdict(record, [], "account x")
+    assert result["steps"][0]["detection"] == "not judged"
+    assert result["verdict"] == "not judged"
 
 
 def test_every_kubernetes_rule_artex_has_is_paired_with_a_step() -> None:

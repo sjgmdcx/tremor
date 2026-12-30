@@ -228,7 +228,7 @@ install -m 755 k3s artexxetra /usr/local/bin/
 mkdir -p /var/lib/rancher/k3s/agent/images /etc/kubernetes /var/log/kubernetes
 cp images.tar.zst tremor.tar /var/lib/rancher/k3s/agent/images/
 cp kubernetes-audit-policy.yaml /etc/kubernetes/audit-policy.yaml
-systemd-run -q --unit k3s -p Delegate=yes -p KillMode=process /usr/local/bin/k3s server \
+systemd-run -q --unit k3s -p Delegate=yes -p KillMode=process -p Restart=on-failure -p RestartSec=5 /usr/local/bin/k3s server \
   --disable traefik,servicelb,metrics-server,local-storage,coredns --disable-helm-controller --flannel-backend=host-gw \
   --node-ip=10.0.2.15 --tls-san=10.0.2.15 \
   --kube-apiserver-arg=audit-policy-file=/etc/kubernetes/audit-policy.yaml \
@@ -331,7 +331,7 @@ reports, steps = pathlib.Path(sys.argv[1]), sys.argv[2].split()
 found = json.load(urllib.request.urlopen("http://127.0.0.1:8080/api/detections")) or []
 (reports / "detections.json").write_text(json.dumps(found, indent=1))
 print("\n4. What happened\n")
-print(f"   {'Step':<32}{'Cluster':<10}{'ARTEXXETRA':<14}Rule")
+print(f"   {'Step':<34}{'Cluster':<10}{'ARTEXXETRA':<14}Rule")
 count = {}
 for step in steps:
     path = reports / f"attack-{step}.judged.json"
@@ -344,8 +344,11 @@ for step in steps:
         else:
             cluster, mark, rules = done[0]["outcome"], done[0]["detection"], ", ".join(done[0]["noticedBy"])
     count[mark] = count.get(mark, 0) + 1
-    print(f"   {step:<32}{cluster:<10}{mark:<14}{rules}")
+    print(f"   {step:<34}{cluster:<10}{mark:<14}{rules}")
 print("\n   " + ", ".join(f"{v} {k}" for k, v in sorted(count.items())))
+if "not judged" in count:
+    print("\n   not judged: the break-in steps. ARTEXXETRA has rules for them, but a host alert names")
+    print("   only a machine, and this trial installs no process sensor, so nothing is claimed either way.")
 PY
 EOF
 }

@@ -158,7 +158,7 @@ def test_the_break_in_role_lets_the_decoy_exec_into_only_these_two_pods() -> Non
     (rule,) = role["rules"]
     assert rule["resources"] == ["pods/exec"]
     assert set(rule["resourceNames"]) == {FAKE_SHELL_POD, FAKE_WRITE_POD}
-    assert rule["verbs"] == ["create"]
+    assert rule["verbs"] == ["get", "create"]
     assert binding["subjects"] == [
         {"kind": "ServiceAccount", "name": "tremor-decoy", "namespace": "range"}
     ]
