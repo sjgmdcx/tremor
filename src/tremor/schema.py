@@ -319,6 +319,17 @@ AttackStepName = Literal[
     "identity-forged-token",
     "identity-tampered-token",
     "identity-stolen-credential-replay",
+    "ai-prompt-injection",
+    "ai-hidden-text",
+    "ai-reply-exfil",
+    "ai-address-probing",
+    "mcp-tool-arguments",
+    "mcp-refused-tools",
+    "net-port-scan",
+    "net-service-scan",
+    "net-outbound-call",
+    "net-callback",
+    "net-dns-lookups",
 ]
 ATTACK_STEPS: tuple[str, ...] = get_args(AttackStepName)
 

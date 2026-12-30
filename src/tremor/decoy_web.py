@@ -141,7 +141,7 @@ def identity_log_line(
 ) -> str:
     """One sign-in attempt, in the form ARTEXXETRA's application log reader takes."""
     record = {
-        "time": _utc_millis(when),
+        "time": utc_millis(when),
         "source": source,
         "account": account,
         "action": "sign-in",
@@ -160,12 +160,12 @@ def attacker_labels(api_group: str) -> dict[str, str]:
     return {f"{api_group}/attack-role": "attacker"}
 
 
-def target_labels() -> dict[str, str]:
-    """The labels on the target pod. Policies select the target by these."""
-    return {"app.kubernetes.io/name": WEB_TARGET_NAME}
+def target_labels(name: str = WEB_TARGET_NAME) -> dict[str, str]:
+    """The labels on a target pod. Policies select the target by these."""
+    return {"app.kubernetes.io/name": name}
 
 
-def _utc_millis(when: datetime) -> str:
+def utc_millis(when: datetime) -> str:
     utc = when.astimezone(timezone.utc)
     return utc.strftime("%Y-%m-%dT%H:%M:%S") + f".{utc.microsecond // 1000:03d}Z"
 
@@ -189,7 +189,7 @@ def access_log_line(
     import json
 
     record = {
-        "time": _utc_millis(when),
+        "time": utc_millis(when),
         "source": source,
         "user": "",
         "method": method,
@@ -384,12 +384,18 @@ def web_target_plan(
     api_group: str,
     image: str,
     port: int = WEB_PORT,
+    name: str = WEB_TARGET_NAME,
+    module: str = "tremor.decoy_web",
 ) -> list[dict[str, Any]]:
-    """The target pod and its two policies, in the order they must be applied."""
+    """The target pod and its two policies, in the order they must be applied.
+
+    ``name`` and ``module`` let another stand-in, such as the mock AI app, use the same
+    pod and the same narrow network rules.
+    """
     pod = {
         "apiVersion": "v1",
         "kind": "Pod",
-        "metadata": {"name": WEB_TARGET_NAME, "namespace": namespace, "labels": target_labels()},
+        "metadata": {"name": name, "namespace": namespace, "labels": target_labels(name)},
         "spec": {
             "serviceAccountName": PROBE_SA,
             "automountServiceAccountToken": False,
@@ -401,7 +407,7 @@ def web_target_plan(
                 {
                     "name": "web",
                     "image": image,
-                    "command": ["python3", "-m", "tremor.decoy_web"],
+                    "command": ["python3", "-m", module],
                     "env": [
                         {"name": PORT_ENV, "value": str(port)},
                         {"name": "PYTHONDONTWRITEBYTECODE", "value": "1"},
@@ -423,9 +429,9 @@ def web_target_plan(
     ingress = {
         "apiVersion": "networking.k8s.io/v1",
         "kind": "NetworkPolicy",
-        "metadata": {"name": "tremor-decoy-web-ingress", "namespace": namespace},
+        "metadata": {"name": f"tremor-{name}-ingress", "namespace": namespace},
         "spec": {
-            "podSelector": {"matchLabels": target_labels()},
+            "podSelector": {"matchLabels": target_labels(name)},
             "policyTypes": ["Ingress"],
             "ingress": [
                 {
@@ -439,13 +445,13 @@ def web_target_plan(
     egress = {
         "apiVersion": "networking.k8s.io/v1",
         "kind": "NetworkPolicy",
-        "metadata": {"name": "tremor-decoy-web-egress", "namespace": namespace},
+        "metadata": {"name": f"tremor-{name}-egress", "namespace": namespace},
         "spec": {
             "podSelector": {"matchLabels": attacker_labels(api_group)},
             "policyTypes": ["Egress"],
             "egress": [
                 {
-                    "to": [{"podSelector": {"matchLabels": target_labels()}}],
+                    "to": [{"podSelector": {"matchLabels": target_labels(name)}}],
                     "ports": [{"protocol": "TCP", "port": port}],
                 }
             ],

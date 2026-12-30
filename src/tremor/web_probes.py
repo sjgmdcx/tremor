@@ -214,15 +214,16 @@ def web_probe_pod(
     step: str,
     target_ip: str,
     port: int,
+    requests: tuple[WebRequest, ...] | None = None,
 ) -> dict[str, Any]:
     """The attacker pod for one web step. It is labelled so the decoy site admits it, runs
     once, has no token and no privileges. The runner deletes it afterwards."""
-    requests = [list(r) for r in request_set(step)]
+    chosen = request_set(step) if requests is None else requests
     command = [
         "python3",
         "-c",
         WEB_PROBE_SCRIPT,
-        json.dumps(requests),
+        json.dumps([list(r) for r in chosen]),
         target_ip,
         str(port),
     ]
