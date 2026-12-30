@@ -49,4 +49,4 @@ Commands for each are in the [runbook](RUNBOOK.md).
 
 ## Not done
 
-Open work is tracked in [issues](https://github.com/sjgmdcx/tremor/issues). The README lists [where it is going](../README.md#where-it-is-going) and the [current limitations](../README.md#limitations): no starting or stopping runs from the console, one cluster per run, no custom fault agents, and `node-stop` on AWS only.
+Open work is tracked in the project feature list. [Issues](https://github.com/sjgmdcx/tremor/issues) are intake only: reports and requests from outside, and items from forked repositories and industry feeds, until they are reviewed and turned into features. The README lists [where it is going](../README.md#where-it-is-going) and the [current limitations](../README.md#limitations): no starting or stopping runs from the console, one cluster per run, no custom fault agents, and `node-stop` on AWS only.

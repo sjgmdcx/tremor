@@ -4,20 +4,21 @@ Session changelog and next steps. Newest first. Pull requests and issues are the
 
 ## Next steps
 
-From the open issues when this was last updated:
+The feature list holds the open work, including the live checks that need real accounts or clusters. Open issues are intake only until they are reviewed:
 
-- [#136](https://github.com/sjgmdcx/tremor/issues/136): attack steps for firewall bypass and request handling.
-- [#123](https://github.com/sjgmdcx/tremor/issues/123): review new ARTEXXETRA backlog items.
-- Live checks that need real accounts or clusters: [#92](https://github.com/sjgmdcx/tremor/issues/92) (managed platforms and vendors), [#93](https://github.com/sjgmdcx/tremor/issues/93) (GitHub tracker), [#94](https://github.com/sjgmdcx/tremor/issues/94) (Go runner), [#95](https://github.com/sjgmdcx/tremor/issues/95) (AWS FIS), [#141](https://github.com/sjgmdcx/tremor/issues/141) (Harness).
+- [#123](https://github.com/sjgmdcx/tremor/issues/123): review of new ARTEXXETRA backlog items.
+- [#180](https://github.com/sjgmdcx/tremor/issues/180), [#181](https://github.com/sjgmdcx/tremor/issues/181) and [#200](https://github.com/sjgmdcx/tremor/issues/200): ARTEXXETRA items awaiting review.
 
 ## Changelog
 
 ### 2026-12-30
 
 - The judge reports the break-in steps as `not judged` rather than `not watched`.
+- Open work moved from issues to the feature list: live checks #92 to #95, and feature issues #136 and #141. Docs no longer point at the "live check" label.
 - Fixed: `attack-step` runs ignored `--dry-run`, the kill switch, change windows and cluster UID pins.
 - Added the runbook, manifest, product scope, architecture and this status page, a rules file for coding agents, and a git-ignored `tmp/` folder.
 - Attack-as-Code: AI app and MCP, network, identity and break-in steps (#155, #156, #158, #159), a fix for the shell step (#157) and the live trial script (#160, #161).
+- Attack-as-Code: a double-submit CSRF form on the decoy web app and a forged-request replay step, `web-csrf-cookie-swap`, that replays a captured token with the cookie swapped (closes #189). ARTEXXETRA has no rule for this yet, so the judge marks it "not watched"; a rule would need to watch refused `/transfer` POSTs where a cookie and body token both arrived non-empty but different, from one source.
 
 ### 2026-12-29
 

@@ -1,6 +1,6 @@
 # Contributing to Tremor
 
-Tremor is an early release, so the most useful contribution is trying it and [saying how it went](https://github.com/sjgmdcx/tremor/issues/new/choose). Results from clusters and platforms we have not tried are worth the most. [What has been tested](README.md#what-has-been-tested) lists the gaps, and the issues labelled [live check](https://github.com/sjgmdcx/tremor/issues?q=is%3Aissue+label%3A%22live+check%22) say how to fill them.
+Tremor is an early release, so the most useful contribution is trying it and [saying how it went](https://github.com/sjgmdcx/tremor/issues/new/choose). Results from clusters and platforms we have not tried are worth the most. [What has been tested](README.md#what-has-been-tested) lists the gaps, and [docs/live-tests.md](docs/live-tests.md) says how to fill them.
 
 Report security problems privately. See [SECURITY.md](SECURITY.md).
 

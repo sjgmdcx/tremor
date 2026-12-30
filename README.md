@@ -99,7 +99,7 @@ CI runs on every pull request, on kind with Kubernetes 1.35 to 1.37 unless a row
 
 No other fault was run there. `node-stop` needs a cloud VM, so kind cannot test it.
 
-The checks that need a real account or cluster are tracked as [issues labelled "live check"](https://github.com/sjgmdcx/tremor/issues?q=is%3Aissue+label%3A%22live+check%22). If you can run one, please say how it went.
+The checks that need a real account or cluster are listed in [What has been tested](#what-has-been-tested), with the steps in [docs/live-tests.md](docs/live-tests.md). If you can run one, please say how it went in a [new issue](https://github.com/sjgmdcx/tremor/issues/new/choose).
 
 ### The console after that run
 
