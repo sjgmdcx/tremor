@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from tremor import cli
+from tremor.changewindow import ChangeWindowSettings
 from tremor.cli import EXIT_USAGE, _run_attack_step
 
 
@@ -18,13 +19,18 @@ def _args(tmp_path: Path, *, approved: bool) -> Namespace:
         report_dir=str(tmp_path),
         approved=approved,
         approvals_dir=str(tmp_path),
+        dry_run=False,
     )
 
 
 def _approved(monkeypatch: pytest.MonkeyPatch) -> None:
     """Pass the approval checks, so the tests reach the checks that come after them."""
     monkeypatch.setattr(cli, "require_approval", lambda _f, _d: SimpleNamespace(approved_by="s"))
-    config = SimpleNamespace(approvals=SimpleNamespace(allows=lambda _who: True))
+    config = SimpleNamespace(
+        approvals=SimpleNamespace(allows=lambda _who: True),
+        change_windows=ChangeWindowSettings(),
+        allowed_contexts=[],
+    )
     monkeypatch.setattr(cli, "_tool_config_or_none", lambda: config)
 
 
@@ -34,6 +40,8 @@ def _exp(namespace: str = "range") -> SimpleNamespace:
     return SimpleNamespace(
         fault=AttackStepFault(type="attack-step", step="list-secrets"),
         blast_radius=SimpleNamespace(namespace=namespace),
+        duration_seconds=30,
+        restore=SimpleNamespace(timeout_seconds=90),
     )
 
 

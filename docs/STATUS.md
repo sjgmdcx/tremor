@@ -10,12 +10,11 @@ From the open issues when this was last updated:
 - [#123](https://github.com/sjgmdcx/tremor/issues/123): review new ARTEXXETRA backlog items.
 - Live checks that need real accounts or clusters: [#92](https://github.com/sjgmdcx/tremor/issues/92) (managed platforms and vendors), [#93](https://github.com/sjgmdcx/tremor/issues/93) (GitHub tracker), [#94](https://github.com/sjgmdcx/tremor/issues/94) (Go runner), [#95](https://github.com/sjgmdcx/tremor/issues/95) (AWS FIS), [#141](https://github.com/sjgmdcx/tremor/issues/141) (Harness).
 
-Known gap, found while writing the runbook: `tremor run` does not apply `--dry-run`, the kill switch, change windows or cluster UID pins to an `attack-step` experiment.
-
 ## Changelog
 
 ### 2026-12-30
 
+- Fixed: `attack-step` runs ignored `--dry-run`, the kill switch, change windows and cluster UID pins.
 - Added the runbook, manifest, product scope, architecture and this status page, a rules file for coding agents, and a git-ignored `tmp/` folder.
 - Attack-as-Code: AI app and MCP, network, identity and break-in steps (#155, #156, #158, #159), a fix for the shell step (#157) and the live trial script (#160, #161).
 

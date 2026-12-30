@@ -70,9 +70,12 @@ from tremor.findings import (
 )
 from tremor.killswitch import (
     KILL_SWITCH_NAME,
+    MAX_CHECK_SECONDS,
     ConfigMapSwitch,
     HaltFlag,
+    HaltWatch,
     KillSwitch,
+    KillSwitchEngaged,
     KillSwitchError,
 )
 from tremor.ledger import (
@@ -865,6 +868,28 @@ def sink_problem(args: argparse.Namespace, tool_config: ToolConfig) -> str | Non
     return _check_platforms(args)
 
 
+class _Halted(BaseException):
+    """The kill switch stopped an attack step.
+
+    A BaseException so that a step's own error handling cannot record it as a failed
+    request and carry on. Cleanup in ``finally`` blocks still runs.
+    """
+
+
+def _unless_halted(watch: HaltWatch, call: Callable[..., Any]) -> Callable[..., Any]:
+    """``call``, made only while the kill switch is off. Deletes always go through."""
+
+    def guarded(*args: Any) -> Any:
+        if not args or args[0] != "DELETE":
+            try:
+                watch.check()
+            except KillSwitchEngaged as exc:
+                raise _Halted(str(exc)) from exc
+        return call(*args)
+
+    return guarded
+
+
 def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     """Build a decoy range, run one built-in attack step inside it, then take the range away.
 
@@ -872,7 +897,13 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     file's bytes, and its approver must be on the list in the tool config. The range is
     created from the setup plan, and its undo step is written to the fault ledger before
     anything is created, so it is removed even if the run is killed. The decoy's token lasts
-    ten minutes and is held in memory only. The probe targets, the control namespace and the
+    ten minutes and is held in memory only.
+
+    Change windows, cluster pins and the kill switch apply as they do to other runs. A dry run
+    is held to all three as well, then stops before anything is created or sent. The switch is
+    read again before each request, so turning it on stops the step and removes the range.
+
+    The probe targets, the control namespace and the
     probe image come from the environment, not the experiment: TREMOR_ATTACK_PROBES
     (name=host:port, comma separated), TREMOR_ATTACK_CONTROL_NAMESPACE and TREMOR_PROBE_IMAGE
     (needs python3). The web, AI and network steps also need
@@ -979,7 +1010,26 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return EXIT_USAGE
+    refusal = refuse_now(tool_config.change_windows, exp)
+    if refusal is not None:
+        if args.dry_run:
+            print(f"refused: {refusal.message}; nothing was run", file=sys.stderr)
+        else:
+            _record_refusal(
+                args,
+                exp,
+                refusal,
+                None,
+                engine="attack-step",
+                file_hash_value=file_hash(args.file),
+                approved_by=approved_by,
+                approval_signatures=(),
+                lifecycle=lifecycle_of(args.file, exp, args.approvals_dir, args.report_dir),
+            )
+        return EXIT_USAGE
     context = getattr(args, "context", None)
+    if not _pin_preflight(args, tool_config, ClusterIdentity(context, read_cluster_uid)):
+        return EXIT_USAGE
     try:
         client = api_client(context)
     except EngineError as exc:
@@ -999,9 +1049,19 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return EXIT_USAGE
+    kill_switch = _switch_preflight(context, args.ledger_namespace, tool_config)
+    if kill_switch is None:
+        return EXIT_USAGE
+    if args.dry_run:
+        print(
+            f"dry run: {exp.fault.step} would run in a new decoy namespace {namespace}; "
+            "nothing was created or sent"
+        )
+        return EXIT_OK
     ledger = _ledger_preflight(context, args.ledger_namespace, tool_config)
     if ledger is None:
         return EXIT_USAGE
+    watch = HaltWatch(kill_switch, interval_seconds=MAX_CHECK_SECONDS, sleep=_sleep, clock=_clock)
     group = api_group()
     fault = ledger.open(
         run_id=uuid.uuid4().hex[:12], experiment=exp, engine="attack-step", context=context
@@ -1026,10 +1086,8 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
             else:
                 plan = ai_target_plan if exp.fault.step in AI_STEPS else web_target_plan
             extra = [*extra, *plan(namespace, api_group=group, image=web_image)]
-        apply_setup(
-            setup_plan(namespace, api_group=group, extra=extra),
-            lambda obj: utils.create_from_dict(client, obj),  # type: ignore[no-untyped-call]
-        )
+        create = _unless_halted(watch, lambda obj: utils.create_from_dict(client, obj))  # type: ignore[no-untyped-call]
+        apply_setup(setup_plan(namespace, api_group=group, extra=extra), create)
         labels = dict(namespace_object(namespace, api_group=group)["metadata"]["labels"])
         token = mint_decoy_token(core, namespace)
         host = client.configuration.host
@@ -1042,19 +1100,22 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
         path = run_attack_experiment(
             exp.fault.step,
             namespace,
-            send=live_send(decoy.rest_client, host, token),
+            send=_unless_halted(watch, live_send(decoy.rest_client, host, token)),
             api_group=group,
             labels=labels,
             experiment=stem,
             report_dir=report_dir,
             network_log=report_dir / f"network-{stem}.jsonl",
-            probe=probe,
-            exec_send=live_exec(decoy),
-            runner_send=live_runner_send(client),
-            anonymous_send=live_anonymous_send(decoy.rest_client, host),
+            probe=_unless_halted(watch, probe),
+            exec_send=_unless_halted(watch, live_exec(decoy)),
+            runner_send=_unless_halted(watch, live_runner_send(client)),
+            anonymous_send=_unless_halted(watch, live_anonymous_send(decoy.rest_client, host)),
             attacker_image=probe_image,
         )
         print(f"attack report written: {path}")
+    except _Halted as exc:
+        print(f"attack step stopped: {exc}", file=sys.stderr)
+        code = EXIT_RUN_FAILED
     except GuardError as exc:
         print(f"refused: {exc}", file=sys.stderr)
         code = EXIT_USAGE
@@ -1135,6 +1196,7 @@ def _record_refusal(
     refusal: Refusal,
     choice: EngineChoice | None,
     *,
+    engine: str | None = None,
     file_hash_value: str,
     approved_by: str | None,
     approval_signatures: Sequence[Proof],
@@ -1147,7 +1209,7 @@ def _record_refusal(
     result = refused_run(
         exp,
         refusal.message,
-        engine=choice.name if choice is not None else EXTERNAL_ENGINE,
+        engine=engine or (choice.name if choice is not None else EXTERNAL_ENGINE),
         context=args.context,
         expect=args.expect,
         started_by=_started_by(args),
