@@ -58,7 +58,13 @@
             "web-quote-checks",
             "web-json-body-probing",
             "web-sql-injection-confirm",
-            "web-homoglyph-input"
+            "web-homoglyph-input",
+            "ai-prompt-injection",
+            "ai-hidden-text",
+            "ai-reply-exfil",
+            "ai-address-probing",
+            "mcp-tool-arguments",
+            "mcp-refused-tools"
           ],
           "title": "Step",
           "type": "string"
