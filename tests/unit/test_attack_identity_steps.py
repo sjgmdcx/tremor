@@ -54,6 +54,7 @@ def test_the_identity_steps_are_named_in_the_schema_and_catalogue() -> None:
         "identity-forged-token",
         "identity-tampered-token",
         "identity-stolen-credential-replay",
+        "identity-password-spray",
     )
     assert set(IDENTITY_STEPS) <= set(ATTACK_STEPS)
     assert set(IDENTITY_STEPS) <= set(STEP_CATALOGUE)

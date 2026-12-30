@@ -788,6 +788,7 @@ Start here: [scope](PRD.md), [architecture](ARCHITECTURE.md), [runbook](RUNBOOK.
 | [tests/unit/test_attack_guard.py](../tests/unit/test_attack_guard.py) | Checks that must pass before an attack-step experiment may run |
 | [tests/unit/test_attack_identity_steps.py](../tests/unit/test_attack_identity_steps.py) | Identity steps sign in to the decoy app with forged or stolen credentials |
 | [tests/unit/test_attack_judge.py](../tests/unit/test_attack_judge.py) | The audit judge reads which ARTEX rules noticed each attack step |
+| [tests/unit/test_attack_password_spray_step.py](../tests/unit/test_attack_password_spray_step.py) | A short fixed password list tried across many decoy accounts, judged against ARTEX's password-spray rule |
 | [tests/unit/test_attack_judge_artex.py](../tests/unit/test_attack_judge_artex.py) | The judge reads ARTEX detections and marks each step noticed, missed or unwatched |
 | [tests/unit/test_attack_net_probes.py](../tests/unit/test_attack_net_probes.py) | Network steps, from an attacker pod to a listener inside the decoy namespace |
 | [tests/unit/test_attack_probe_pod.py](../tests/unit/test_attack_probe_pod.py) | The probe pods run inside the namespace they probe from, and their output is parsed strictly |

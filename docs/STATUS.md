@@ -7,7 +7,7 @@ Session changelog and next steps. Newest first. Pull requests and issues are the
 The feature list holds the open work, including the live checks that need real accounts or clusters. Open issues are intake only until they are reviewed:
 
 - [#123](https://github.com/sjgmdcx/tremor/issues/123): review of new ARTEXXETRA backlog items.
-- [#180](https://github.com/sjgmdcx/tremor/issues/180), [#181](https://github.com/sjgmdcx/tremor/issues/181) and [#200](https://github.com/sjgmdcx/tremor/issues/200): ARTEXXETRA items awaiting review.
+- [#180](https://github.com/sjgmdcx/tremor/issues/180): ARTEXXETRA item awaiting review.
 
 ## Changelog
 
@@ -21,6 +21,7 @@ The feature list holds the open work, including the live checks that need real a
 - Attack-as-Code: AI app and MCP, network, identity and break-in steps (#155, #156, #158, #159), a fix for the shell step (#157) and the live trial script (#160, #161).
 - Attack-as-Code: a double-submit CSRF form on the decoy web app and a forged-request replay step, `web-csrf-cookie-swap`, that replays a captured token with the cookie swapped (closes #189). ARTEXXETRA has no rule for this yet, so the judge marks it "not watched"; a rule would need to watch refused `/transfer` POSTs where a cookie and body token both arrived non-empty but different, from one source.
 - Attack-as-Code: a records page on the decoy web app with a deliberate broken object-level check, and `web-record-id-guessing`, a step that signs in as one decoy account and walks a short fixed range of sequential record IDs to read records belonging to other, made-up owners. Each read is logged with who asked, the record, and its real owner. ARTEXXETRA already has a rule for this shape of traffic (`walking-records`), so the judge is mapped to it.
+- Attack-as-Code: a password-spraying step, `identity-password-spray`, a short fixed list of common passwords tried across ten fictitious decoy accounts, none of which exists (closes #181, #200). Judged against ARTEXXETRA's `password-spray` rule, distinct from feature 72's `identity-stolen-credential-replay` (one leaked password, a few named accounts).
 
 ### 2026-12-29
 

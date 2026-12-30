@@ -28,6 +28,11 @@ Each step is a fixed list of requests, shaped to the rule ARTEXXETRA reads for i
   the signed-in account to the record's owner. ARTEXXETRA already has a rule for this shape of
   traffic (``walking-records``, one account reading several records whose numbers sit beside
   each other).
+- ``identity-password-spray``: a short fixed list of common passwords tried across many
+  fictitious accounts (feature 77), few passwords and many accounts rather than
+  ``identity-stolen-credential-replay``'s one leaked password and a few named accounts. Every
+  attempt is refused (none of the accounts exist), so it trips ARTEX's password-spray rule
+  (several distinct accounts failed from one source) rather than its stolen-credential one.
 
 The request sets are data. The attacker pod runs :data:`WEB_PROBE_SCRIPT` with one set as its
 argument, so nothing a run writes can change what is sent.
@@ -49,6 +54,8 @@ from tremor.decoy_web import (
     RECORD_COUNT,
     RECORD_START,
     RECORDS_PATH,
+    SPRAY_ACCOUNTS,
+    SPRAY_PASSWORDS,
     TRANSFER_PATH,
     attacker_labels,
     forged_token,
@@ -82,6 +89,7 @@ IDENTITY_STEPS: tuple[str, ...] = (
     "identity-forged-token",
     "identity-tampered-token",
     "identity-stolen-credential-replay",
+    "identity-password-spray",
 )
 
 #: Every step that runs as a fixed request set from a throwaway attacker pod.
@@ -198,6 +206,14 @@ def _sets() -> dict[str, tuple[WebRequest, ...]]:
             for record_id in range(RECORD_START, RECORD_START + RECORD_COUNT)
         ),
     )
+    # Feature 77: each password in turn, tried across every account before moving to the
+    # next - wide before deep, the way a spray avoids lingering on one account. None of
+    # these accounts exists, so every attempt is refused.
+    password_spray = tuple(
+        WebRequest("POST", _SIGNIN_PATH, _signin_body(account, password))
+        for password in SPRAY_PASSWORDS
+        for account in SPRAY_ACCOUNTS
+    )
     return {
         "web-path-guessing": guesses,
         "web-quote-checks": quotes,
@@ -209,6 +225,7 @@ def _sets() -> dict[str, tuple[WebRequest, ...]]:
         "identity-forged-token": forged,
         "identity-tampered-token": tampered,
         "identity-stolen-credential-replay": stolen,
+        "identity-password-spray": password_spray,
     }
 
 

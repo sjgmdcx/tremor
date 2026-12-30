@@ -52,6 +52,9 @@ RULE_FOR_STEP: dict[str, str] = {
     # The step's leak (GET) and its sign-ins (POST) come from the same attacker pod, so
     # ARTEX's byTaker path applies (detect/stolen.go) and no prior sign-in history is needed.
     "identity-stolen-credential-replay": "stolen-credential",
+    # Feature 77: several distinct accounts failing from one source inside the window.
+    # Same application-log gap noted above applies here too.
+    "identity-password-spray": "password-spray",
     # No rule for web-homoglyph-input yet (ARTEXXETRA issue 140), so it is not watched.
     # No rule for web-csrf-cookie-swap yet either (raw item, issue #189). A rule would need
     # to watch refused /transfer POSTs where a cookie and body token both arrived non-empty
@@ -104,6 +107,7 @@ EXPECTED_RULE: dict[str, tuple[str, bool]] = {
     "identity-forged-token": ("forged-token", False),
     "identity-tampered-token": ("tampered-token", False),
     "identity-stolen-credential-replay": ("stolen-credential", False),
+    "identity-password-spray": ("password-spray", False),
 }
 
 #: Steps whose ARTEX rules read host events. A host detection carries a machine name and no
