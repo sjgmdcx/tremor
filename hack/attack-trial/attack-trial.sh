@@ -262,21 +262,19 @@ k3s ctr images tag "$(k3s ctr images ls -q | grep 'library-busybox:' | head -n 1
 # The steps are whatever this Tremor has, so a new one is run without changing this script.
 STEPS=$(k3s ctr run --rm "$image" steps python3 -c 'from tremor.attack_executor import STEP_CATALOGUE as s; print(*s)')
 
-# Web and network steps leave their target's log beside the report. ARTEXXETRA is told
-# about each file before the step runs, so it reads it as it appears.
+# A step aimed at a stand-in pod leaves that pod's log beside the report, one file for each
+# kind of line. ARTEXXETRA is told about every file a step could leave before it runs, so it
+# reads each one as it appears. A step that leaves none has empty files.
 logs=""
 for step in $STEPS; do
-  case $step in
-  web-*)
-    : >"$work/reports/artex-web-$step.jsonl"
-    logs="$logs -web-log decoy=$work/reports/artex-web-$step.jsonl"
-    ;;
-  net-*)
-    : >"$work/reports/artex-net-$step.jsonl"
-    : >"$work/reports/artex-sensor-$step.jsonl"
-    logs="$logs -net-log $work/reports/artex-net-$step.jsonl -sensor-log $work/reports/artex-sensor-$step.jsonl"
-    ;;
-  esac
+  for kind in web app net sensor; do
+    f="$work/reports/$kind-$step.jsonl"
+    : >"$f"
+    case $kind in
+    web | app) logs="$logs -$kind-log decoy=$f" ;;
+    *) logs="$logs -$kind-log $f" ;;
+    esac
+  done
 done
 # shellcheck disable=SC2086 # the flags are meant to be split
 systemd-run -q --unit artexxetra /usr/local/bin/artexxetra -data /var/lib/artexxetra \
