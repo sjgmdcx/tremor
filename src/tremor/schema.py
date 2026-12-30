@@ -316,6 +316,7 @@ AttackStepName = Literal[
     "web-json-body-probing",
     "web-sql-injection-confirm",
     "web-homoglyph-input",
+    "web-csrf-cookie-swap",
     "identity-forged-token",
     "identity-tampered-token",
     "identity-stolen-credential-replay",

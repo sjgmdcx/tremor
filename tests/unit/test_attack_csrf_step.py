@@ -72,7 +72,7 @@ def test_the_form_issues_a_double_submit_cookie_matching_its_hidden_field(
     site: tuple[str, int, list[str]],
 ) -> None:
     host, port, _lines = site
-    with urllib.request.urlopen(f"http://{host}:{port}{TRANSFER_FORM_PATH}") as resp:  # noqa: S310
+    with urllib.request.urlopen(f"http://{host}:{port}{TRANSFER_FORM_PATH}") as resp:
         body = resp.read().decode()
         cookie_header = resp.headers.get("Set-Cookie", "")
     match = re.search(rf"{CSRF_COOKIE}=([^;]+)", cookie_header)
@@ -83,7 +83,7 @@ def test_the_form_issues_a_double_submit_cookie_matching_its_hidden_field(
 
 def test_a_matching_cookie_and_token_is_accepted(site: tuple[str, int, list[str]]) -> None:
     host, port, lines = site
-    req = urllib.request.Request(  # noqa: S310
+    req = urllib.request.Request(
         f"http://{host}:{port}{TRANSFER_PATH}",
         data=json.dumps({"csrf_token": "same-value"}).encode(),
         headers={"Content-Type": "application/json", "Cookie": f"{CSRF_COOKIE}=same-value"},
@@ -99,17 +99,15 @@ def test_a_swapped_cookie_is_refused_and_logged_as_mismatched(
     site: tuple[str, int, list[str]],
 ) -> None:
     host, port, lines = site
-    req = urllib.request.Request(  # noqa: S310
+    req = urllib.request.Request(
         f"http://{host}:{port}{TRANSFER_PATH}",
         data=json.dumps({"csrf_token": "token-a"}).encode(),
         headers={"Content-Type": "application/json", "Cookie": f"{CSRF_COOKIE}=token-b"},
         method="POST",
     )
-    try:
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
         urllib.request.urlopen(req)  # noqa: S310
-        pytest.fail("a mismatched cookie and token must be refused")
-    except urllib.error.HTTPError as exc:
-        assert exc.code == 403
+    assert excinfo.value.code == 403
     (entry,) = _csrf_checks(lines)
     assert (entry["result"], entry["reason"]) == ("refused", "cookie does not match token")
 

@@ -18,6 +18,10 @@ Each step is a fixed list of requests, shaped to the rule ARTEXXETRA reads for i
   with the password it exposes under each account the leak names (stolen-credential). ARTEX's
   rule needs sign-in history to judge this, so it may show as not watched until that history
   exists.
+- ``web-csrf-cookie-swap``: a forged-request replay against the decoy's double-submit CSRF
+  form (feature 76). It sends one legitimate-looking pair (cookie and body token equal), then
+  replays the same captured body token with the cookie swapped for a different one. ARTEXXETRA
+  has no rule for this yet (raw item, issue #189), so the judge reports it as not watched.
 
 The request sets are data. The attacker pod runs :data:`WEB_PROBE_SCRIPT` with one set as its
 argument, so nothing a run writes can change what is sent.
@@ -32,9 +36,11 @@ from urllib.parse import quote
 
 from tremor.attack_setup import PROBE_SA, probe_pod
 from tremor.decoy_web import (
+    CSRF_COOKIE,
     DECOY_ACCOUNTS,
     DECOY_PASSWORD,
     LEAK_PATH,
+    TRANSFER_PATH,
     attacker_labels,
     forged_token,
     tampered_token,
@@ -56,6 +62,7 @@ WEB_STEPS: tuple[str, ...] = (
     "web-json-body-probing",
     "web-sql-injection-confirm",
     "web-homoglyph-input",
+    "web-csrf-cookie-swap",
 )
 
 #: Feature 72: the identity steps, imitating forged or stolen sign-ins. Same pod mechanism
@@ -98,6 +105,20 @@ _SIGNIN_PATH = "/login"
 
 def _signin_body(account: str, password: str) -> str:
     return json.dumps({"account": account, "password": password})
+
+
+def _csrf_body(token: str) -> str:
+    return json.dumps({"csrf_token": token})
+
+
+def _csrf_cookie(value: str) -> dict[str, str]:
+    return {"Cookie": f"{CSRF_COOKIE}={value}"}
+
+
+#: A captured double-submit pair's token, replayed first as itself, then under a cookie it
+#: was never issued with. Both values are made up: the decoy never confirms either exists.
+_CAPTURED_TOKEN = "e2c7a140-captured-token"  # noqa: S105 - a fixture value, not a real secret
+_SWAPPED_COOKIE = "1f9b6a02-a-different-session"
 
 
 def _bearer(token: str) -> dict[str, str]:
@@ -144,12 +165,24 @@ def _sets() -> dict[str, tuple[WebRequest, ...]]:
             for account in DECOY_ACCOUNTS
         ),
     )
+    # Feature 76: send the pair as a legitimate double-submit request would (cookie equals
+    # the captured body token), then replay the same body token with the cookie swapped for
+    # a different session's, the way a stolen or logged token would arrive without its cookie.
+    csrf_swap = (
+        WebRequest(
+            "POST", TRANSFER_PATH, _csrf_body(_CAPTURED_TOKEN), _csrf_cookie(_CAPTURED_TOKEN)
+        ),
+        WebRequest(
+            "POST", TRANSFER_PATH, _csrf_body(_CAPTURED_TOKEN), _csrf_cookie(_SWAPPED_COOKIE)
+        ),
+    )
     return {
         "web-path-guessing": guesses,
         "web-quote-checks": quotes,
         "web-json-body-probing": bodies,
         "web-sql-injection-confirm": sql,
         "web-homoglyph-input": homoglyphs,
+        "web-csrf-cookie-swap": csrf_swap,
         "identity-forged-token": forged,
         "identity-tampered-token": tampered,
         "identity-stolen-credential-replay": stolen,
