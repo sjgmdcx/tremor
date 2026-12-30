@@ -20,6 +20,7 @@ The feature list holds the open work, including the live checks that need real a
 - Added the runbook, manifest, product scope, architecture and this status page, a rules file for coding agents, and a git-ignored `tmp/` folder.
 - Attack-as-Code: AI app and MCP, network, identity and break-in steps (#155, #156, #158, #159), a fix for the shell step (#157) and the live trial script (#160, #161).
 - Attack-as-Code: a double-submit CSRF form on the decoy web app and a forged-request replay step, `web-csrf-cookie-swap`, that replays a captured token with the cookie swapped (closes #189). ARTEXXETRA has no rule for this yet, so the judge marks it "not watched"; a rule would need to watch refused `/transfer` POSTs where a cookie and body token both arrived non-empty but different, from one source.
+- Attack-as-Code: a records page on the decoy web app with a deliberate broken object-level check, and `web-record-id-guessing`, a step that signs in as one decoy account and walks a short fixed range of sequential record IDs to read records belonging to other, made-up owners. Each read is logged with who asked, the record, and its real owner. ARTEXXETRA already has a rule for this shape of traffic (`walking-records`), so the judge is mapped to it.
 
 ### 2026-12-29
 
