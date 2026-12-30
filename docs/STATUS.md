@@ -10,7 +10,7 @@ From the open issues when this was last updated:
 - [#123](https://github.com/sjgmdcx/tremor/issues/123): review new ARTEXXETRA backlog items.
 - Live checks that need real accounts or clusters: [#92](https://github.com/sjgmdcx/tremor/issues/92) (managed platforms and vendors), [#93](https://github.com/sjgmdcx/tremor/issues/93) (GitHub tracker), [#94](https://github.com/sjgmdcx/tremor/issues/94) (Go runner), [#95](https://github.com/sjgmdcx/tremor/issues/95) (AWS FIS), [#141](https://github.com/sjgmdcx/tremor/issues/141) (Harness).
 
-Known gap, found while writing the runbook: `tremor run` does not apply `--dry-run`, the kill switch or change windows to an `attack-step` experiment.
+Known gap, found while writing the runbook: `tremor run` does not apply `--dry-run`, the kill switch, change windows or cluster UID pins to an `attack-step` experiment.
 
 ## Changelog
 

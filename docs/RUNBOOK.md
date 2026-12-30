@@ -66,7 +66,7 @@ tremor run experiment.yaml --engine chaos-mesh                # pick the engine
 
 The verdict is `held`, `refuted` or `inconclusive`, and the exit code is 0 when `held`. Reports land in `tremor-reports/<experiment>/<timestamp>/` as `report.md` and `report.json`. `tremor schema` prints the JSON Schema of the latter. See [How a run works](../README.md#how-a-run-works) and [Run record](../README.md#run-record).
 
-Runs outside a [change window](../README.md#change-windows) in the tool config are refused.
+Runs outside a [change window](../README.md#change-windows) in the tool config are refused. Neither that nor `--dry-run` holds for [attack steps](#attack-as-code) yet.
 
 ## Approve before running
 
@@ -128,7 +128,7 @@ tremor recover --context kind-tremor --dry-run
 tremor recover --context kind-tremor                    # undo what dead runs left behind
 ```
 
-Ctrl-C and SIGTERM abort and restore by themselves. `recover` is for runs that were killed outright. Without Tremor to hand, `kubectl -n tremor-system create configmap tremor-halt` stops everything. See [Kill switch](../README.md#kill-switch) and [Fault ledger and recovery](../README.md#fault-ledger-and-recovery).
+Ctrl-C and SIGTERM abort and restore by themselves. `recover` is for runs that were killed outright. Without Tremor to hand, `kubectl -n tremor-system create configmap tremor-halt` stops every run except an [attack step](#attack-as-code), which does not read it yet. See [Kill switch](../README.md#kill-switch) and [Fault ledger and recovery](../README.md#fault-ledger-and-recovery).
 
 ## Run inside the cluster
 
@@ -206,7 +206,7 @@ An agent can read, plan and ask. It can run only an approved file, with a token 
 
 Runs one built-in attack step as a decoy account and checks whether your detection notices. In progress. No free text or commands are accepted. The step names are `AttackStepName` in [schema.py](../src/tremor/schema.py).
 
-> **Every attack run is a real run.** `--dry-run`, the kill switch and change windows are not applied to `attack-step` yet, so do not rely on any of them here.
+> **Every attack run is a real run.** `--dry-run`, the kill switch, change windows and cluster UID pins are not applied to `attack-step` yet, so do not rely on any of them here.
 
 ```yaml
 apiVersion: tremor/v1alpha1
