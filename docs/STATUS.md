@@ -18,6 +18,7 @@ The feature list holds the open work, including the live checks that need real a
 - Added the runbook, manifest, product scope, architecture and this status page, a rules file for coding agents, and a git-ignored `tmp/` folder.
 - Attack-as-Code: AI app and MCP, network, identity and break-in steps (#155, #156, #158, #159), a fix for the shell step (#157) and the live trial script (#160, #161).
 - Attack-as-Code: a double-submit CSRF form on the decoy web app and a forged-request replay step, `web-csrf-cookie-swap`, that replays a captured token with the cookie swapped (closes #189). ARTEXXETRA has no rule for this yet, so the judge marks it "not watched"; a rule would need to watch refused `/transfer` POSTs where a cookie and body token both arrived non-empty but different, from one source.
+- Attack-as-Code: two data-exfiltration steps reusing the network listener, `net-exfil-dns` (a small, fixed, obviously fake data sample, base32-encoded and sent as the same shape of lookups as `net-dns-lookups`) and `net-exfil-upload` (the same sample, whole, as one upload's body). Checked against ARTEXXETRA's repository: its `dns-tunnel` rule watches `net-exfil-dns` by volume, same as `net-dns-lookups`; it has no rule at all for a successful upload's content or size, so `net-exfil-upload` is `not watched`. A rule for that would need to watch a POST body holding a recognisable sensitive-data pattern, or one far larger than its source has ever sent.
 
 ### 2026-12-29
 
