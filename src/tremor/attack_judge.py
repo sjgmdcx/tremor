@@ -3,6 +3,12 @@
 The judge does not decide anything about detection. It only pairs each step with the rule
 that watches it, using the detections the caller collected from ARTEX. A rule that watches
 no built-in step is listed separately, so it is never silently dropped.
+
+A known gap: the identity steps' sign-ins are written in ARTEXXETRA's application-log
+shape (``tremor.decoy_web.identity_log_line``), on the same standard output as the web
+access log. ARTEX takes application and web logs at separate intake addresses, so a log
+shipper must route each line to the right one before the identity rules can judge them.
+Nothing in Tremor does that routing yet.
 """
 
 from __future__ import annotations
@@ -38,6 +44,14 @@ RULE_FOR_STEP: dict[str, str] = {
     "mcp-refused-tools": "ai-tools-refused",
     "net-port-scan": "port-scan",
     "net-dns-lookups": "dns-tunnel",
+    "identity-forged-token": "forged-token",
+    "identity-tampered-token": "tampered-token",
+    # The step's leak (GET) and its sign-ins (POST) come from the same attacker pod, so
+    # ARTEX's byTaker path applies (detect/stolen.go) and no prior sign-in history is
+    # needed. This still needs the decoy app's sign-in log to reach ARTEX as an
+    # application log, separately from its web access log; see attack_judge's module
+    # docstring note on that gap.
+    "identity-stolen-credential-replay": "stolen-credential",
     # No rule for web-homoglyph-input yet (ARTEXXETRA issue 140), so it is not watched.
 }
 
@@ -75,6 +89,9 @@ EXPECTED_RULE: dict[str, tuple[str, bool]] = {
     "mcp-refused-tools": ("ai-tools-refused", False),
     "net-port-scan": ("port-scan", False),
     "net-dns-lookups": ("dns-tunnel", False),
+    "identity-forged-token": ("forged-token", False),
+    "identity-tampered-token": ("tampered-token", False),
+    "identity-stolen-credential-replay": ("stolen-credential", False),
 }
 
 #: Detections may arrive a little after the step, so the window runs this long past the end.
