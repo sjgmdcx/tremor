@@ -95,6 +95,26 @@ def test_the_bystander_account_exists_and_has_no_rights() -> None:
     assert bystander["roleBindings"] == []
 
 
+def test_the_workload_account_exists_with_only_read_rights_on_its_own_namespace() -> None:
+    # Stands in for "another decoy pod": an ordinary workload identity whose token the
+    # stolen-token-replay step borrows. Least rights that still make the call meaningful.
+    from tremor.attack_setup import WORKLOAD_SA, decoy_identities
+
+    ids = decoy_identities("range")
+    workload = ids["workload"]
+    assert workload["serviceAccount"]["metadata"]["name"] == WORKLOAD_SA
+    assert workload["serviceAccount"]["automountServiceAccountToken"] is False
+    (role,) = workload["roles"]
+    assert role["rules"] == [
+        {"apiGroups": [""], "resources": ["configmaps"], "verbs": ["get", "list"]}
+    ]
+    (binding,) = workload["roleBindings"]
+    assert binding["metadata"]["namespace"] == "range"
+    assert binding["subjects"] == [
+        {"kind": "ServiceAccount", "name": WORKLOAD_SA, "namespace": "range"}
+    ]
+
+
 def test_the_decoy_role_allows_pod_writes_but_not_secrets_or_token_requests() -> None:
     from tremor.attack_setup import decoy_identities
 

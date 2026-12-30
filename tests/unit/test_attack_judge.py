@@ -44,6 +44,17 @@ def test_the_break_in_steps_are_not_yet_in_the_live_verdict_path() -> None:
     assert "fake-server-write" not in EXPECTED_RULE
 
 
+def test_stolen_token_replay_is_not_yet_watched_by_any_artex_rule() -> None:
+    # ARTEXXETRA's Kubernetes rules (detect/kube.go) match on the action alone, never on
+    # whether the calling service account's token was used from the pod it was issued to,
+    # and its cloud-identity rules (detect/cloud.go) need a multi-day learning period that
+    # one short run never reaches. No rule distinguishes a stolen, replayed token from an
+    # ordinary call by the same account, so this is honestly "not watched" rather than
+    # mapped to a rule that would not really be testing for the theft.
+    assert "stolen-token-replay" not in RULE_FOR_STEP
+    assert "stolen-token-replay" not in EXPECTED_RULE
+
+
 def test_every_kubernetes_rule_artex_has_is_paired_with_a_step() -> None:
     # The Kubernetes rules in artexxetra's defensive/internal/detect/kube.go.
     artex_rules = {
