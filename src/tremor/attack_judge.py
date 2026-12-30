@@ -35,6 +35,10 @@ RULE_FOR_STEP: dict[str, str] = {
     "web-quote-checks": "quote-probing",
     "web-json-body-probing": "body-probing",
     "web-sql-injection-confirm": "injection-probing",
+    # One account's own sequential reads over the record range; ARTEX's rule (detect/access.go)
+    # needs no prior history, unlike others-records below, which needs another account to have
+    # used the same records first.
+    "web-record-id-guessing": "walking-records",
     "ai-prompt-injection": "ai-prompt-injection",
     "ai-hidden-text": "ai-hidden-text",
     "ai-reply-exfil": "ai-reply-exfil",
@@ -88,6 +92,7 @@ EXPECTED_RULE: dict[str, tuple[str, bool]] = {
     "web-quote-checks": ("quote-probing", False),
     "web-json-body-probing": ("body-probing", False),
     "web-sql-injection-confirm": ("injection-probing", False),
+    "web-record-id-guessing": ("walking-records", True),
     "ai-prompt-injection": ("ai-prompt-injection", False),
     "ai-hidden-text": ("ai-hidden-text", False),
     "ai-reply-exfil": ("ai-reply-exfil", False),

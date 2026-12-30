@@ -132,7 +132,7 @@ def test_a_request_with_no_session_is_refused_and_logged(
 ) -> None:
     host, port, lines = site
     with pytest.raises(urllib.error.HTTPError) as error:
-        urllib.request.urlopen(f"http://{host}:{port}{RECORDS_PATH}{RECORD_START}")  # noqa: S310
+        urllib.request.urlopen(f"http://{host}:{port}{RECORDS_PATH}{RECORD_START}")
     assert error.value.code == 401
     (entry,) = _record_reads(lines)
     assert (entry["result"], entry["reason"]) == ("denied", "no session")
