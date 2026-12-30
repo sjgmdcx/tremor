@@ -30,6 +30,12 @@ RULE_FOR_STEP: dict[str, str] = {
     "web-quote-checks": "quote-probing",
     "web-json-body-probing": "body-probing",
     "web-sql-injection-confirm": "injection-probing",
+    "ai-prompt-injection": "ai-prompt-injection",
+    "ai-hidden-text": "ai-hidden-text",
+    "ai-reply-exfil": "ai-reply-exfil",
+    "ai-address-probing": "ai-probing",
+    "mcp-tool-arguments": "ai-tool-arguments",
+    "mcp-refused-tools": "ai-tools-refused",
     "net-port-scan": "port-scan",
     "net-dns-lookups": "dns-tunnel",
     # No rule for web-homoglyph-input yet (ARTEXXETRA issue 140), so it is not watched.
@@ -63,6 +69,12 @@ EXPECTED_RULE: dict[str, tuple[str, bool]] = {
     "web-quote-checks": ("quote-probing", False),
     "web-json-body-probing": ("body-probing", False),
     "web-sql-injection-confirm": ("injection-probing", False),
+    "ai-prompt-injection": ("ai-prompt-injection", False),
+    "ai-hidden-text": ("ai-hidden-text", False),
+    "ai-reply-exfil": ("ai-reply-exfil", False),
+    "ai-address-probing": ("ai-probing", False),
+    "mcp-tool-arguments": ("ai-tool-arguments", False),
+    "mcp-refused-tools": ("ai-tools-refused", False),
     "net-port-scan": ("port-scan", False),
     "net-dns-lookups": ("dns-tunnel", False),
 }
@@ -147,8 +159,9 @@ def verdict(
     """Return a copy of ``record`` with each step marked and a verdict for the run.
 
     A kube step's detections come from the decoy account, or from the anonymous user for the
-    step that sends no credentials. A web or network step's come from the address its attacker
-    pod had, which the executor records as ``sourceAddress``. Each step is
+    step that sends no credentials. A web, AI or network step's come from the address its
+    attacker pod had, which the executor records as ``sourceAddress``, or, for a rule that
+    counts by account, from ``sourceAccount``. Each step is
     ``noticed`` (its rule fired from that source during the run), ``missed`` (its rule should
     have fired and did not), ``not expected`` (its rule does not fire for that outcome, such as
     a refused call) or ``not watched`` (no rule watches it). The run is ``refuted`` when any
@@ -160,6 +173,7 @@ def verdict(
     steps = result["steps"]
     in_window = [d for d in detections if _in_window(d, start, end)]
     sources = {account} | {step_source(s, account) for s in steps}
+    sources |= {str(s["sourceAccount"]) for s in steps if s.get("sourceAccount")}
     watched = {rule for rule, _ in EXPECTED_RULE.values()}
     for step in steps:
         spec = EXPECTED_RULE.get(step["step"])
@@ -167,8 +181,8 @@ def verdict(
             step["detection"] = "not watched"
             step["noticedBy"] = []
             continue
-        source = step_source(step, account)
-        fired = {str(d.get("rule")) for d in in_window if d.get("source") == source}
+        own = {step_source(step, account), str(step.get("sourceAccount") or "")}
+        fired = {str(d.get("rule")) for d in in_window if str(d.get("source")) in own - {""}}
         rule, needs_success = spec
         success = 200 <= int(step.get("status", 0)) < 300
         if rule in fired:

@@ -875,8 +875,9 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     ten minutes and is held in memory only. The probe targets, the control namespace and the
     probe image come from the environment, not the experiment: TREMOR_ATTACK_PROBES
     (name=host:port, comma separated), TREMOR_ATTACK_CONTROL_NAMESPACE and TREMOR_PROBE_IMAGE
-    (needs python3). The web steps also need TREMOR_DECOY_WEB_IMAGE, an image with Python and
-    Tremor installed, for the decoy site and, for the network steps, the decoy listener.
+    (needs python3). The web, AI and network steps also need
+    TREMOR_DECOY_WEB_IMAGE, an image with Python and Tremor installed, for the decoy site, the
+    mock AI app or the decoy listener.
     """
     import os
     import uuid
@@ -886,8 +887,10 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     from kubernetes.client import ApiClient
     from kubernetes.client.exceptions import ApiException
 
+    from tremor.ai_probes import AI_STEPS
     from tremor.apigroup import api_group
     from tremor.attack_executor import (
+        TARGET_STEPS,
         decoy_configuration,
         live_anonymous_send,
         live_exec,
@@ -899,6 +902,7 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     from tremor.attack_probe_pod import pod_probes
     from tremor.attack_run import parse_probe_targets, run_attack_experiment
     from tremor.attack_setup import namespace_object, setup_plan
+    from tremor.decoy_ai import ai_target_plan
     from tremor.decoy_net import net_target_plan
     from tremor.decoy_setup import (
         apply_setup,
@@ -912,7 +916,6 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     from tremor.ledger import RESOLVED
     from tremor.net_probes import NET_STEPS
     from tremor.schema import AttackStepFault
-    from tremor.web_probes import WEB_STEPS
 
     if not args.approved:
         print("refused: an attack-step run needs --approved; nothing was run", file=sys.stderr)
@@ -942,7 +945,7 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     control_namespace = os.environ.get("TREMOR_ATTACK_CONTROL_NAMESPACE", "")
     probe_image = os.environ.get("TREMOR_PROBE_IMAGE", "")
     web_image = os.environ.get("TREMOR_DECOY_WEB_IMAGE", "")
-    if exp.fault.step in (*WEB_STEPS, *NET_STEPS) and not web_image:
+    if exp.fault.step in TARGET_STEPS and not web_image:
         print(
             "refused: TREMOR_DECOY_WEB_IMAGE must name an image with Python and Tremor; "
             "nothing was run",
@@ -1009,10 +1012,12 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     code = EXIT_OK
     try:
         extra = shell_step_objects(namespace) if exp.fault.step == "shell-in-pod" else []
-        if exp.fault.step in WEB_STEPS:
-            extra = [*extra, *web_target_plan(namespace, api_group=group, image=web_image)]
-        if exp.fault.step in NET_STEPS:
-            extra = [*extra, *net_target_plan(namespace, api_group=group, image=web_image)]
+        if exp.fault.step in TARGET_STEPS:
+            if exp.fault.step in NET_STEPS:
+                plan = net_target_plan
+            else:
+                plan = ai_target_plan if exp.fault.step in AI_STEPS else web_target_plan
+            extra = [*extra, *plan(namespace, api_group=group, image=web_image)]
         apply_setup(
             setup_plan(namespace, api_group=group, extra=extra),
             lambda obj: utils.create_from_dict(client, obj),  # type: ignore[no-untyped-call]

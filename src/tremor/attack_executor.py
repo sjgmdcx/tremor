@@ -23,6 +23,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from tremor.ai_probes import ACCOUNT_STEPS, AI_STEPS, ai_request_set
 from tremor.attack_guard import (
     GuardError,
     IsolationResult,
@@ -30,7 +31,9 @@ from tremor.attack_guard import (
     check_decoy_namespace,
     check_isolation,
 )
-from tremor.decoy_net import NET_TARGET_NAME, split_artex_log
+from tremor.attack_report import split_logs
+from tremor.decoy_ai import AI_PORT, DECOY_AI_ACCOUNT, DECOY_AI_NAME
+from tremor.decoy_net import NET_TARGET_NAME
 from tremor.decoy_web import WEB_PORT, WEB_TARGET_NAME
 from tremor.net_probes import NET_STEPS, net_probe_pod
 from tremor.schema import ATTACK_STEPS
@@ -40,8 +43,6 @@ from tremor.web_probes import WEB_STEPS, parse_web_log, web_probe_pod
 Send = Callable[[str, str, dict[str, Any] | None], tuple[int, str]]
 #: Runs one command in a pod in a namespace and returns the HTTP status and output.
 ExecSend = Callable[[str, str, list[str]], tuple[int, str]]
-#: Keeps one kind ("web", "net" or "sensor") of a target's log lines for ARTEXXETRA.
-LogSink = Callable[[str, list[str]], None]
 
 _DRY_RUN = "dryRun=All"
 _POD_NAME_ALLOWED = "attack-allowed"
@@ -168,10 +169,11 @@ STEP_CATALOGUE: dict[str, StepSpec] = {
     ),
     SHELL_STEP: StepSpec(method="POST", path="", throwaway=True),
 }
-# The web and network steps create one attacker pod each, and delete it, so they are
-# throwaway writes.
-for _pod_step in (*WEB_STEPS, *NET_STEPS):
-    STEP_CATALOGUE[_pod_step] = StepSpec(method="POST", path="", throwaway=True)
+#: Steps sent by an attacker pod to a stand-in pod in the decoy namespace.
+TARGET_STEPS: tuple[str, ...] = WEB_STEPS + AI_STEPS + NET_STEPS
+# Each creates one attacker pod and deletes it, so they are throwaway writes.
+for _web_step in TARGET_STEPS:
+    STEP_CATALOGUE[_web_step] = StepSpec(method="POST", path="", throwaway=True)
 
 
 def shell_pod(namespace: str) -> dict[str, Any]:
@@ -209,8 +211,10 @@ class StepResult:
     outcome: str
     #: What happened beyond the status, such as the cleanup. Empty for most steps.
     detail: str = ""
-    #: The address the step's requests came from, when ARTEX sees it by address (web steps).
+    #: The address the step's requests came from, when ARTEX sees it by address (pod steps).
     source: str = ""
+    #: The source ARTEX names when its rule counts by account, such as ``account NAME``.
+    account: str = ""
 
 
 @dataclass
@@ -240,6 +244,8 @@ def _step_record(step: StepResult) -> dict[str, Any]:
         record["detail"] = step.detail
     if step.source:
         record["sourceAddress"] = step.source
+    if step.account:
+        record["sourceAccount"] = step.account
     return record
 
 
@@ -326,7 +332,7 @@ def run_steps(
     pause: Callable[[float], None] = time.sleep,
     anonymous_send: Send | None = None,
     attacker_image: str | None = None,
-    log_sink: LogSink | None = None,
+    keep_log: Callable[[str], None] | None = None,
 ) -> AttackRun:
     """Check the guards, then send each supported step once and record its outcome.
 
@@ -335,10 +341,10 @@ def run_steps(
     runner's own client, which creates, waits for and deletes that pod. Without both, the
     shell step is skipped. ``pause`` waits between polls for the pod to start.
     Anonymous steps go through ``anonymous_send``. With none supplied they are skipped.
-    Web and network steps need ``runner_send`` and ``attacker_image`` (an image with python3).
-    Without both they are skipped. A network step passes the listener's log to ``log_sink``.
-    Raises :class:`~tremor.attack_guard.GuardError` before any request
-    if a guard fails.
+    Web, AI and network steps need ``runner_send`` and ``attacker_image`` (an image with python3).
+    Without both they are skipped. ``keep_log`` is given the stand-in pod's log, which is
+    what ARTEX reads and which goes when the range is removed. Raises
+    :class:`~tremor.attack_guard.GuardError` before any request if a guard fails.
     """
     chosen = list(ATTACK_STEPS) if steps is None else steps
     unknown = [name for name in chosen if name not in STEP_CATALOGUE]
@@ -356,35 +362,20 @@ def run_steps(
         if not spec.supported or (spec.anonymous and anonymous_send is None):
             run.skipped.append(name)
             continue
-        if name in NET_STEPS:
+        if name in TARGET_STEPS:
             if runner_send is None or attacker_image is None:
                 run.skipped.append(name)
             else:
+                probe = _net_probe_in_pod if name in NET_STEPS else _web_probe_in_pod
                 run.steps.append(
-                    _net_probe_in_pod(
+                    probe(
                         runner_send,
                         namespace,
                         api_group=api_group,
                         image=attacker_image,
                         step=name,
                         pause=pause,
-                        log_sink=log_sink,
-                    )
-                )
-            continue
-        if name in WEB_STEPS:
-            if runner_send is None or attacker_image is None:
-                run.skipped.append(name)
-            else:
-                run.steps.append(
-                    _web_probe_in_pod(
-                        runner_send,
-                        namespace,
-                        api_group=api_group,
-                        image=attacker_image,
-                        step=name,
-                        pause=pause,
-                        log_sink=log_sink,
+                        keep_log=keep_log,
                     )
                 )
             continue
@@ -422,7 +413,7 @@ def run_attack_step(
     pause: Callable[[float], None] = time.sleep,
     anonymous_send: Send | None = None,
     attacker_image: str | None = None,
-    log_sink: LogSink | None = None,
+    keep_log: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Run one named step and return its record. This is the entry point a run uses.
 
@@ -441,7 +432,7 @@ def run_attack_step(
         pause=pause,
         anonymous_send=anonymous_send,
         attacker_image=attacker_image,
-        log_sink=log_sink,
+        keep_log=keep_log,
     ).to_record()
 
 
@@ -522,7 +513,7 @@ def _pod_ip(text: str) -> str:
 def _target_address(
     runner_send: Send, pods: str, name: str, pause: Callable[[float], None]
 ) -> tuple[int, str]:
-    """The target pod's address. It may not have one yet, so it gets a few polls."""
+    """The stand-in pod's address. It may not have one yet, so it gets a few polls."""
     status, address = 0, ""
     for _ in range(_POLLS):
         status, text = runner_send("GET", f"{pods}/{name}", None)
@@ -535,25 +526,35 @@ def _target_address(
 
 @dataclass(frozen=True)
 class _Attacker:
-    """What happened to one attacker pod."""
+    """What happened to one attacker pod, and the stand-in's log."""
 
     created: int
     phase: str = ""
     source: str = ""
     logs: str = ""
     cleaned: int = 0
+    target_log: str = ""
+    #: Why the stand-in's log was not saved. Empty when it was, or was not asked for.
+    note: str = ""
 
 
 def _run_attacker(
-    runner_send: Send, pods: str, pod: dict[str, Any], pause: Callable[[float], None]
+    runner_send: Send,
+    pods: str,
+    pod: dict[str, Any],
+    pause: Callable[[float], None],
+    *,
+    target: str,
+    keep_log: Callable[[str], None] | None,
 ) -> _Attacker:
-    """Create the attacker pod, wait for it to finish, read its log and always delete it."""
+    """Create the attacker pod, wait for it to finish, read its log, hand the ``target``
+    pod's log to ``keep_log``, and always delete the attacker pod."""
     one = f"{pods}/{pod['metadata']['name']}"
     created, _text = runner_send("POST", pods, pod)
     if not 200 <= created < 300:
         return _Attacker(created)
 
-    phase, source, logs = "", "", ""
+    phase, source, logs, target_log, note = "", "", "", "", ""
     try:
         for _ in range(_WEB_POLLS):
             status, text = runner_send("GET", one, None)
@@ -570,20 +571,29 @@ def _run_attacker(
             pause(_POLL_SECONDS)
         if phase in ("Succeeded", "Failed"):
             _status, logs = runner_send("GET", f"{one}/log", None)
+            if keep_log is not None:
+                kept, text = runner_send("GET", f"{pods}/{target}/log", None)
+                if 200 <= kept < 300:
+                    target_log = text
+                    keep_log(text)
+                else:
+                    note = f"{target} log not saved ({kept})"
     finally:
         try:
             cleaned, _body = runner_send("DELETE", one, None)
         except Exception:
             cleaned = 0
-    return _Attacker(created, phase, source, logs, cleaned)
+    return _Attacker(created, phase, source, logs, cleaned, target_log, note)
 
 
-def _attacker_result(step: str, attacker: _Attacker, what: str) -> StepResult:
+def _attacker_result(step: str, attacker: _Attacker, what: list[str]) -> StepResult:
     """The step's record: ``what`` says what the attacker pod got back."""
     ok = attacker.phase == "Succeeded"
-    parts = [f"create {attacker.created}", what]
+    parts = [f"create {attacker.created}", *what]
     if not ok:
         parts.append(f"pod ended {attacker.phase or 'unknown'}")
+    if attacker.note:
+        parts.append(attacker.note)
     parts.append(f"cleanup {attacker.cleaned}")
     return StepResult(
         step=step,
@@ -591,6 +601,7 @@ def _attacker_result(step: str, attacker: _Attacker, what: str) -> StepResult:
         outcome=_outcome(attacker.created) if ok else "error",
         detail="; ".join(parts),
         source=attacker.source,
+        account=f"account {DECOY_AI_ACCOUNT}" if step in ACCOUNT_STEPS else "",
     )
 
 
@@ -610,24 +621,25 @@ def _web_probe_in_pod(
     image: str,
     step: str,
     pause: Callable[[float], None],
-    log_sink: LogSink | None = None,
+    keep_log: Callable[[str], None] | None = None,
 ) -> StepResult:
     """The runner starts one attacker pod with the step's fixed requests, waits for it to
     finish, reads what the site answered, and always deletes the pod.
 
-    The attacker pod has no token and no rights. The decoy site admits only pods labelled as
-    attackers, so the step's requests reach the site and nothing else. The site's log is read
-    before the range is taken away, and handed to ``log_sink``. A log that cannot be read
-    raises :class:`OSError`, because the step would otherwise be judged as missed.
+    The attacker pod has no token and no rights. The stand-in pod admits only pods labelled as
+    attackers, so the step's requests reach it and nothing else.
     """
+    ai = step in AI_STEPS
+    target = DECOY_AI_NAME if ai else WEB_TARGET_NAME
+    port = AI_PORT if ai else WEB_PORT
     pods = f"/api/v1/namespaces/{namespace}/pods"
-    target_status, target_ip = _target_address(runner_send, pods, WEB_TARGET_NAME, pause)
+    target_status, target_ip = _target_address(runner_send, pods, target, pause)
     if not target_ip:
         return StepResult(
             step=step,
             status=target_status,
             outcome="error",
-            detail="decoy web target has no address, so nothing was sent",
+            detail=f"{target} has no address, so nothing was sent",
         )
     pod = web_probe_pod(
         namespace,
@@ -636,20 +648,14 @@ def _web_probe_in_pod(
         api_group=api_group,
         step=step,
         target_ip=target_ip,
-        port=WEB_PORT,
+        port=port,
+        requests=ai_request_set(step) if ai else None,
     )
-    attacker = _run_attacker(runner_send, pods, pod, pause)
+    attacker = _run_attacker(runner_send, pods, pod, pause, target=target, keep_log=keep_log)
     if not 200 <= attacker.created < 300:
         return StepResult(step=step, status=attacker.created, outcome=_outcome(attacker.created))
-    if log_sink is not None:
-        status, text = runner_send("GET", f"{pods}/{WEB_TARGET_NAME}/log", None)
-        if not 200 <= status < 300:
-            raise OSError(f"cannot read the decoy site's log: {status} {text}")
-        lines = [line for line in text.splitlines() if parse_web_log(line)]
-        if lines:
-            log_sink("web", lines)
     answers = parse_web_log(attacker.logs)
-    what = f"{len(answers)} requests; answers {_counts(answers)}"
+    what = [f"{len(answers)} requests", f"answers {_counts(answers)}"]
     return _attacker_result(step, attacker, what)
 
 
@@ -669,11 +675,9 @@ def _net_probe_in_pod(
     image: str,
     step: str,
     pause: Callable[[float], None],
-    log_sink: LogSink | None,
+    keep_log: Callable[[str], None] | None = None,
 ) -> StepResult:
-    """As :func:`_web_probe_in_pod`, against the decoy listener. The listener's log is read
-    before the range is taken away, and handed to ``log_sink``.
-    """
+    """As :func:`_web_probe_in_pod`, against the decoy listener."""
     pods = f"/api/v1/namespaces/{namespace}/pods"
     target_status, target_ip = _target_address(runner_send, pods, NET_TARGET_NAME, pause)
     if not _inside_cluster(target_ip):
@@ -691,20 +695,18 @@ def _net_probe_in_pod(
         step=step,
         target_ip=target_ip,
     )
-    attacker = _run_attacker(runner_send, pods, pod, pause)
+    attacker = _run_attacker(
+        runner_send, pods, pod, pause, target=NET_TARGET_NAME, keep_log=keep_log
+    )
     if not 200 <= attacker.created < 300:
         return StepResult(step=step, status=attacker.created, outcome=_outcome(attacker.created))
-    status, text = runner_send("GET", f"{pods}/{NET_TARGET_NAME}/log", None)
-    net, sensor = split_artex_log(text) if 200 <= status < 300 else ([], [])
-    if log_sink is not None:
-        for kind, lines in (("net", net), ("sensor", sensor)):
-            if lines:
-                log_sink(kind, lines)
     answers = parse_web_log(attacker.logs)
-    what = (
-        f"{len(answers)} actions; results {_counts(answers)}; "
-        f"listener logged {len(net)} connections and {len(sensor)} lookups"
-    )
+    lines = split_logs(attacker.target_log)
+    what = [f"{len(answers)} actions", f"results {_counts(answers)}"]
+    if keep_log is not None and not attacker.note:
+        what.append(
+            f"listener logged {len(lines['net'])} connections and {len(lines['sensor'])} lookups"
+        )
     return _attacker_result(step, attacker, what)
 
 
@@ -725,8 +727,8 @@ def shell_step_objects(namespace: str) -> list[dict[str, Any]]:
                 "apiGroups": [""],
                 "resources": ["pods/exec"],
                 "resourceNames": [SHELL_POD],
-                # A WebSocket exec is authorised as "get", and newer API servers ask for
-                # "create" as well.
+                # The client opens a websocket, which is a GET and is authorised as get.
+                # Kubernetes 1.35 and later also ask for create.
                 "verbs": ["get", "create"],
             }
         ],

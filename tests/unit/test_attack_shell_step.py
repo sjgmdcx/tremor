@@ -237,8 +237,7 @@ def test_the_shell_role_lets_the_decoy_exec_into_the_one_pod_and_nothing_else() 
     (rule,) = role["rules"]
     assert rule["resources"] == ["pods/exec"]
     assert rule["resourceNames"] == [SHELL_POD]
-    # The client opens exec as a WebSocket, which the API server authorises as "get".
-    # Without it a real cluster refuses the shell with 403.
+    # A websocket exec is a GET, so it is authorised as get. Kubernetes 1.35 also asks create.
     assert rule["verbs"] == ["get", "create"]
     assert binding["subjects"] == [
         {"kind": "ServiceAccount", "name": "tremor-decoy", "namespace": "range"}
