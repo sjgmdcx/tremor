@@ -893,7 +893,8 @@ def break_in_step_objects(namespace: str) -> list[dict[str, Any]]:
                 "apiGroups": [""],
                 "resources": ["pods/exec"],
                 "resourceNames": [FAKE_SHELL_POD, FAKE_WRITE_POD],
-                "verbs": ["create"],
+                # As for the shell step: the websocket is a GET, and newer versions ask for create.
+                "verbs": ["get", "create"],
             }
         ],
     }

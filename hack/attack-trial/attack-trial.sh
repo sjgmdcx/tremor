@@ -331,7 +331,7 @@ reports, steps = pathlib.Path(sys.argv[1]), sys.argv[2].split()
 found = json.load(urllib.request.urlopen("http://127.0.0.1:8080/api/detections")) or []
 (reports / "detections.json").write_text(json.dumps(found, indent=1))
 print("\n4. What happened\n")
-print(f"   {'Step':<32}{'Cluster':<10}{'ARTEXXETRA':<14}Rule")
+print(f"   {'Step':<34}{'Cluster':<10}{'ARTEXXETRA':<14}Rule")
 count = {}
 for step in steps:
     path = reports / f"attack-{step}.judged.json"
@@ -344,7 +344,7 @@ for step in steps:
         else:
             cluster, mark, rules = done[0]["outcome"], done[0]["detection"], ", ".join(done[0]["noticedBy"])
     count[mark] = count.get(mark, 0) + 1
-    print(f"   {step:<32}{cluster:<10}{mark:<14}{rules}")
+    print(f"   {step:<34}{cluster:<10}{mark:<14}{rules}")
 print("\n   " + ", ".join(f"{v} {k}" for k, v in sorted(count.items())))
 if "not judged" in count:
     print("\n   not judged: the break-in steps. ARTEXXETRA has rules for them, but a host alert names")
