@@ -3,6 +3,8 @@
 # and marks each one noticed or missed. Everything happens inside a virtual machine that
 # cannot reach this machine or any network.
 #
+# Run it from a checkout of Tremor. It tries the code in that checkout.
+#
 #   sh attack-trial.sh check    look only, change nothing
 #   sh attack-trial.sh setup    install QEMU, download and build (once)
 #   sh attack-trial.sh run      start a fresh VM, run the steps, show the results
@@ -18,7 +20,7 @@ PKG=.attack-trial
 GO_IMAGE=golang:1.27-alpine
 PY_IMAGE=python:3.13-slim
 TRIAL_IMAGE=tremor-trial:local
-TREMOR_COMMIT=${TRIAL_TREMOR_COMMIT:-1456501fd873916a26c51ec5f2916bf0e681b678}
+SOURCE=${TRIAL_TREMOR_SOURCE:-$(cd "$(dirname "$0")/../.." && pwd)}
 COMMIT=8ac8841616607af7ffdcc57d72a4f197ba0d24b0
 IMG_URL=https://cloud-images.ubuntu.com/minimal/releases/noble/release-20261211/ubuntu-24.04-minimal-cloudimg-amd64.img
 IMG_SUM=998917f30f02a11770923b651ee0b8526b54096b375981b4b3d1fbf232e59b60
@@ -81,17 +83,18 @@ setup() {
   get base.img "$IMG_URL" $IMG_SUM
   get k3s "$K3S_URL/k3s" $K3S_SUM
   get images.tar.zst "$K3S_URL/k3s-airgap-images-amd64.tar.zst" $AIR_SUM
+  build_tremor
   if [ ! -f "$DIR/artexxetra" ]; then
     say "Building ARTEXXETRA in a throwaway container"
     dock image inspect $GO_IMAGE >/dev/null 2>&1 || : >"$DIR/pulled-go"
+    owner=$(dock run --rm $TRIAL_IMAGE python -c 'from tremor.project import owner; print(owner())')
     dock run --rm ${TRIAL_DOCKER_ARGS:-} $GO_IMAGE sh -ec "
-      cd /tmp && wget -q -O - https://codeload.github.com/sjgmdcx/artexxetra/tar.gz/$COMMIT | tar xz >&2
+      cd /tmp && wget -q -O - https://codeload.github.com/$owner/artexxetra/tar.gz/$COMMIT | tar xz >&2
       cd artexxetra-$COMMIT/defensive && CGO_ENABLED=0 go build -trimpath -o /tmp/a ./cmd/artexxetra >&2
       cp ../scripts/kubernetes-audit-policy.yaml /tmp/ && tar c -C /tmp a kubernetes-audit-policy.yaml" >"$DIR/build.tar"
     tar xf "$DIR/build.tar" -C "$DIR"
     mv "$DIR/a" "$DIR/artexxetra"
   fi
-  build_tremor
   [ -f "$DIR/key" ] || ssh-keygen -q -t ed25519 -N '' -C attack-trial -f "$DIR/key"
   say "Ready. Next: sh $0 run"
 }
@@ -99,21 +102,21 @@ setup() {
 # One image holds Tremor. In the VM it is the runner, the probe pod, the decoy web site
 # and the attacker pod, so the VM needs nothing from the network.
 build_tremor() {
-  [ "$(cat "$DIR/tremor.commit" 2>/dev/null || true)" != "$TREMOR_COMMIT" ] || [ ! -f "$DIR/tremor.tar" ] || return 0
-  say "Building Tremor $TREMOR_COMMIT in a throwaway container"
+  [ -f "$SOURCE/pyproject.toml" ] && [ -d "$SOURCE/src/tremor" ] ||
+    die "$SOURCE is not a checkout of Tremor. Run the script from one, or set TRIAL_TREMOR_SOURCE"
+  say "Building Tremor from $SOURCE in a throwaway container"
   dock image inspect $PY_IMAGE >/dev/null 2>&1 || : >"$DIR/pulled-py"
-  rm -rf "$DIR/image"
   mkdir -p "$DIR/image"
-  dock run --rm ${TRIAL_DOCKER_ARGS:-} $PY_IMAGE sh -ec "
-    python -c 'import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], \"/tmp/t.tar.gz\")' \
-      https://codeload.github.com/sjgmdcx/tremor/tar.gz/$TREMOR_COMMIT
-    pip install -q --disable-pip-version-check --target /tmp/site /tmp/t.tar.gz >&2
-    tar c -C /tmp site" >"$DIR/image/site.tar"
+  tar c -C "$SOURCE" pyproject.toml README.md LICENSE src |
+    dock run -i --rm ${TRIAL_DOCKER_ARGS:-} $PY_IMAGE sh -ec '
+      mkdir /tmp/src && tar x -C /tmp/src
+      pip install -q --disable-pip-version-check --target /tmp/site /tmp/src >&2
+      tar c -C /tmp site' >"$DIR/image/site.tar"
   printf 'FROM %s\nADD site.tar /opt/tremor\nENV PYTHONPATH=/opt/tremor/site PYTHONDONTWRITEBYTECODE=1\n' \
     $PY_IMAGE >"$DIR/image/Dockerfile"
   dock build -q -t $TRIAL_IMAGE "$DIR/image" >/dev/null
   dock save $TRIAL_IMAGE >"$DIR/tremor.tar"
-  echo "$TREMOR_COMMIT" >"$DIR/tremor.commit"
+  : >"$DIR/built-tremor"
   rm -f "$DIR/image/site.tar" "$DIR/image/Dockerfile"
   rmdir "$DIR/image"
 }
@@ -182,7 +185,7 @@ remove() {
   [ -f "$DIR/.attack-trial" ] || die "nothing made by this script at $DIR"
   stop
   if [ -f "$DIR/pulled-go" ]; then dock image rm $GO_IMAGE >/dev/null || say "note: could not remove the image $GO_IMAGE"; fi
-  if [ -f "$DIR/tremor.commit" ]; then dock image rm $TRIAL_IMAGE >/dev/null || say "note: could not remove the image $TRIAL_IMAGE"; fi
+  if [ -f "$DIR/built-tremor" ]; then dock image rm $TRIAL_IMAGE >/dev/null || say "note: could not remove the image $TRIAL_IMAGE"; fi
   if [ -f "$DIR/pulled-py" ]; then dock image rm $PY_IMAGE >/dev/null || say "note: could not remove the image $PY_IMAGE"; fi
   if command -v apk >/dev/null && apk info -e $PKG >/dev/null 2>&1; then root apk del --quiet $PKG; fi
   if [ -f "$DIR/module" ]; then
@@ -192,7 +195,7 @@ remove() {
   (
     cd "${DIR:?}"
     rm -f base.img k3s images.tar.zst download.part build.tar a artexxetra kubernetes-audit-policy.yaml
-    rm -f tremor.tar tremor.commit pulled-py image/site.tar image/Dockerfile
+    rm -f tremor.tar built-tremor pulled-py image/site.tar image/Dockerfile
     if [ -d image ]; then rmdir image; fi
     rm -f key key.pub disk.qcow2 seed.iso vm.pid console.log guest.sh guest.log module pulled-go
     rm -f seed/meta-data seed/user-data .attack-trial
@@ -290,10 +293,12 @@ tremor() { # run Tremor from its image, on the VM's own network
     "$image" "tremor-$n" python3 -m tremor "$@"
 }
 
+group=$(k3s ctr run --rm "$image" group python3 -c 'from tremor.apigroup import api_group; print(api_group())')
+
 say "2. Running every step, each in its own decoy range"
 for step in $STEPS; do
   cat >"$work/experiments/$step.yaml" <<Y
-apiVersion: tremor.sjgmdcx.github.io/v1alpha1
+apiVersion: $group/v1alpha1
 kind: Experiment
 metadata: {name: attack-$step, namespace: tremor-system}
 spec:
