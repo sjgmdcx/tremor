@@ -1,0 +1,38 @@
+# Status
+
+Session changelog and next steps. Newest first. Pull requests and issues are the full record.
+
+## Next steps
+
+From the open issues when this was last updated:
+
+- [#136](https://github.com/sjgmdcx/tremor/issues/136): attack steps for firewall bypass and request handling.
+- [#123](https://github.com/sjgmdcx/tremor/issues/123): review new ARTEXXETRA backlog items.
+- Live checks that need real accounts or clusters: [#92](https://github.com/sjgmdcx/tremor/issues/92) (managed platforms and vendors), [#93](https://github.com/sjgmdcx/tremor/issues/93) (GitHub tracker), [#94](https://github.com/sjgmdcx/tremor/issues/94) (Go runner), [#95](https://github.com/sjgmdcx/tremor/issues/95) (AWS FIS), [#141](https://github.com/sjgmdcx/tremor/issues/141) (Harness).
+
+Known gap, found while writing the runbook: `tremor run` does not apply `--dry-run`, the kill switch or change windows to an `attack-step` experiment.
+
+## Changelog
+
+### 2026-12-30
+
+- Added the runbook, manifest, product scope, architecture and this status page, a rules file for coding agents, and a git-ignored `tmp/` folder.
+- Attack-as-Code: AI app and MCP, network, identity and break-in steps (#155, #156, #158, #159), a fix for the shell step (#157) and the live trial script (#160, #161).
+
+### 2026-12-29
+
+- Attack-as-Code: guards, run path, decoy setup, judging against ARTEX, Kubernetes, shell and web probing steps (#124 to #127, #142, #143, #147, #149 to #154).
+
+### 2026-12-27
+
+- Go runner trial written up (#100, #101). Scheduled sync of the ARTEXXETRA backlog (#122).
+
+### 2026-12-25 and 2026-12-26
+
+- Steps in other chaos platforms, the Steadybit extension, feedback forms and a security policy (#89 to #91, #96, #98, #99).
+
+### 2026-12-24
+
+- Engine registry and prebuilt experiments, random schedules, Envoy Gateway, Istio, Toxiproxy, LitmusChaos, run requests (#78 to #88).
+
+Earlier work is in the [upgrade notes](upgrade-notes.md) and the [merged pull requests](https://github.com/sjgmdcx/tremor/pulls?q=is%3Apr+is%3Amerged).
