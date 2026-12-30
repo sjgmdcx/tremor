@@ -602,7 +602,9 @@ def shell_step_objects(namespace: str) -> list[dict[str, Any]]:
                 "apiGroups": [""],
                 "resources": ["pods/exec"],
                 "resourceNames": [SHELL_POD],
-                "verbs": ["create"],
+                # The client opens a websocket, which is a GET and is authorised as get.
+                # Kubernetes 1.35 and later also ask for create.
+                "verbs": ["get", "create"],
             }
         ],
     }
