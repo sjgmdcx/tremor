@@ -13,7 +13,7 @@ import pytest
 from tremor.attack_executor import STEP_CATALOGUE, run_steps
 from tremor.attack_guard import Probe
 from tremor.attack_judge import verdict
-from tremor.attack_report import run_and_report
+from tremor.attack_report import run_and_report, split_logs
 from tremor.decoy_net import (
     DNS_PORT,
     HTTP_PORT,
@@ -22,7 +22,6 @@ from tremor.decoy_net import (
     SCAN_PORTS,
     Listener,
     net_target_plan,
-    split_artex_log,
 )
 from tremor.net_probes import NET_PROBE_SCRIPT, NET_STEPS, actions, net_probe_pod
 from tremor.schema import ATTACK_STEPS
@@ -129,7 +128,8 @@ def test_the_probe_script_talks_to_the_listener_and_the_listener_logs_it() -> No
         listener.stop()
     answers = [json.loads(line) for line in out.stdout.splitlines()]
     assert [a["status"] for a in answers] == ["ok"] * len(sent)
-    net, sensor = split_artex_log("\n".join(lines))
+    split = split_logs("\n".join(lines))
+    net, sensor = split["net"], split["sensor"]
     flows = [json.loads(line) for line in net]
     assert {f["port"] for f in flows} >= {banner_port, other_port, listener.http_port}
     assert all(f["source"] == "127.0.0.1" and f["destination"] == "127.0.0.1" for f in flows)
@@ -142,10 +142,10 @@ def test_the_probe_script_talks_to_the_listener_and_the_listener_logs_it() -> No
     assert isinstance(lookup["ts"], float)
 
 
-def test_the_log_is_split_into_artex_flow_and_sensor_files() -> None:
-    net, sensor = split_artex_log("\n".join([NET_LINE, "not json", DNS_LINE, "[1]"]))
-    assert net == [NET_LINE]
-    assert sensor == [DNS_LINE]
+def test_flow_and_dns_lines_are_not_mistaken_for_other_logs() -> None:
+    # A flow line has an "action" too, so it must not land in the application log.
+    split = split_logs("\n".join([NET_LINE, "not json", DNS_LINE, "[1]"]))
+    assert split == {"app": [], "web": [], "net": [NET_LINE], "sensor": [DNS_LINE]}
 
 
 def test_the_listener_is_unprivileged_and_only_attackers_reach_it() -> None:
@@ -226,13 +226,14 @@ def _run(cluster: FakeCluster, step: str, **kwargs: Any) -> Any:
 
 def test_a_network_step_runs_from_an_attacker_pod_and_keeps_the_listeners_log() -> None:
     cluster = FakeCluster()
-    logs: dict[str, list[str]] = {}
-    result = _run(cluster, "net-port-scan", log_sink=logs.__setitem__)
+    logs: list[str] = []
+    result = _run(cluster, "net-port-scan", keep_log=logs.append)
     step = result.steps[0]
     assert (step.step, step.status, step.outcome) == ("net-port-scan", 201, "allowed")
     assert step.source == "10.9.9.9"
     assert ("DELETE", f"{POD_PATH}/{cluster.pod_name}") in cluster.calls
-    assert logs == {"net": [NET_LINE], "sensor": [DNS_LINE]}
+    assert logs == [f"{NET_LINE}\n{DNS_LINE}\n"]
+    assert "listener logged 1 connections and 1 lookups" in step.detail
 
 
 def test_a_network_step_is_skipped_without_a_runner() -> None:
@@ -258,7 +259,7 @@ def test_nothing_is_sent_to_an_address_outside_the_cluster(address: str) -> None
     assert not any(method == "POST" for method, _path in cluster.calls)
 
 
-def test_the_report_names_the_artex_logs_written_beside_it(tmp_path: Path) -> None:
+def test_the_report_names_the_logs_written_beside_it(tmp_path: Path) -> None:
     cluster = FakeCluster()
     path = run_and_report(
         "net-port-scan",
@@ -275,9 +276,12 @@ def test_the_report_names_the_artex_logs_written_beside_it(tmp_path: Path) -> No
         attacker_image=IMAGE,
     )
     record = json.loads(path.read_text())
-    assert record["artexLogs"] == ["artex-net-scan.jsonl", "artex-sensor-scan.jsonl"]
-    assert (tmp_path / "artex-net-scan.jsonl").read_text() == NET_LINE + "\n"
-    assert (tmp_path / "artex-sensor-scan.jsonl").read_text() == DNS_LINE + "\n"
+    assert record["logs"] == {
+        "net": str(tmp_path / "net-scan.jsonl"),
+        "sensor": str(tmp_path / "sensor-scan.jsonl"),
+    }
+    assert (tmp_path / "net-scan.jsonl").read_text() == NET_LINE + "\n"
+    assert (tmp_path / "sensor-scan.jsonl").read_text() == DNS_LINE + "\n"
 
 
 @pytest.mark.parametrize(

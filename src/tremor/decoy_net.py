@@ -204,27 +204,6 @@ class Listener:
         )
 
 
-def split_artex_log(text: str) -> tuple[list[str], list[str]]:
-    """The listener's log as flow lines (``-net-log``) and DNS lines (``-sensor-log``).
-
-    Anything that is not one of the two is dropped.
-    """
-    net: list[str] = []
-    sensor: list[str] = []
-    for line in text.splitlines():
-        try:
-            record = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(record, dict):
-            continue
-        if "query" in record and "ts" in record:
-            sensor.append(line)
-        elif "destination" in record and "time" in record:
-            net.append(line)
-    return net, sensor
-
-
 def net_target_plan(namespace: str, *, api_group: str, image: str) -> list[dict[str, Any]]:
     """The listener pod and its two policies, in the order they must be applied."""
     pod = probe_pod(
