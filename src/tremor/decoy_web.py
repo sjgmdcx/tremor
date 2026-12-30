@@ -64,6 +64,23 @@ _SIGNIN_PATH = "/login"
 _LOGIN_OK = b'{"ok": true}\n'
 _LOGIN_REFUSED = b'{"error": "refused"}\n'
 
+#: Feature 77: fictitious account names used only by the password-spray step. Distinct
+#: from DECOY_ACCOUNTS so the two identity steps stay clearly different shapes: a spray
+#: tries few passwords across many accounts, feature 72's replay tries one leaked
+#: password across a few named ones. None of these ever signs in.
+SPRAY_ACCOUNTS: tuple[str, ...] = (
+    "j.ahmadi", "k.oyelaran", "m.castellano", "s.pavlenko", "d.okafor",
+    "r.lindqvist", "t.nakamura", "a.fernsby", "p.goud", "l.marchetti",
+)  # fmt: skip
+#: A short fixed list of common passwords, none of them DECOY_PASSWORD. A spray tries
+#: each of these in turn across every account above, rather than lingering on one account.
+SPRAY_PASSWORDS: tuple[str, ...] = (
+    "Password1!",
+    "Welcome123",
+    "Summer2026!",
+    "Qwerty123!",
+)
+
 #: Feature 76: a double-submit CSRF form. ``GET`` issues a cookie and a hidden field that
 #: start out equal; ``POST`` refuses unless the cookie it is sent with still matches the
 #: field. No ARTEXXETRA rule reads this yet (raw item, issue #189); see attack_judge.py.
