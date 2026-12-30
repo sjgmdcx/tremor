@@ -13,6 +13,8 @@ The feature list holds the open work, including the live checks that need real a
 
 ### 2026-12-30
 
+- The judge reports the break-in steps as `not judged` rather than `not watched`.
+- Fixed: both break-in steps were refused on a real cluster, because the decoy could not open the exec connection. The live trial now runs every step, and restarts k3s if it gives up while the VM is starting.
 - Open work moved from issues to the feature list: live checks #92 to #95, and feature issues #136 and #141. Docs no longer point at the "live check" label.
 - Fixed: `attack-step` runs ignored `--dry-run`, the kill switch, change windows and cluster UID pins.
 - Added the runbook, manifest, product scope, architecture and this status page, a rules file for coding agents, and a git-ignored `tmp/` folder.

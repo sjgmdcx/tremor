@@ -239,7 +239,7 @@ tremor attack-judge tremor-reports/attack-NAME.json      # on the machine ARTEX 
 tremor attack-install-sensor DECOY_NAMESPACE --approved  # prints manifests, applies nothing
 ```
 
-The decoy namespace must not exist beforehand. Tremor creates it and removes it. `hack/attack-trial/attack-trial.sh` runs every step on a disposable k3s virtual machine: `check`, `setup`, `run`, `stop`, `remove`. See [Attack-as-Code](../README.md#attack-as-code-in-progress).
+The break-in steps are reported as `not judged`, so check their alerts in ARTEXXETRA by hand. The decoy namespace must not exist beforehand. Tremor creates it and removes it. `hack/attack-trial/attack-trial.sh` runs every step on a disposable k3s virtual machine: `check`, `setup`, `run`, `stop`, `remove`. See [Attack-as-Code](../README.md#attack-as-code-in-progress).
 
 ## Tool config and environment
 

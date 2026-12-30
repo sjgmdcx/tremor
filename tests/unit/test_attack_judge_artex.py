@@ -12,6 +12,7 @@ import pytest
 
 from tremor.attack_judge import (
     EXPECTED_RULE,
+    HOST_LEVEL_STEPS,
     RULE_FOR_STEP,
     ArtexError,
     decoy_account,
@@ -211,11 +212,6 @@ def test_a_run_record_says_when_it_started_and_finished() -> None:
 
 
 ANONYMOUS = "account system:anonymous"
-
-
-#: Their rules read host events, which name a machine and no account or address, so the
-#: verdict cannot match a detection to them and reports them as not watched.
-HOST_LEVEL_STEPS = {"fake-server-shell", "fake-server-write"}
 
 
 def test_every_step_with_a_rule_is_judged_against_it() -> None:

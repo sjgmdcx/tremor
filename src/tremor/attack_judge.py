@@ -4,11 +4,10 @@ The judge does not decide anything about detection. It only pairs each step with
 that watches it, using the detections the caller collected from ARTEX. A rule that watches
 no built-in step is listed separately, so it is never silently dropped.
 
-A known gap: the identity steps' sign-ins are written in ARTEXXETRA's application-log
-shape (``tremor.decoy_web.identity_log_line``), on the same standard output as the web
-access log. ARTEX takes application and web logs at separate intake addresses, so a log
-shipper must route each line to the right one before the identity rules can judge them.
-Nothing in Tremor does that routing yet.
+The identity steps' sign-ins are written in ARTEXXETRA's application-log shape
+(``tremor.decoy_web.identity_log_line``), on the same standard output as the web access
+log. ``tremor run`` splits them into ``app-<experiment>.jsonl`` for ARTEXXETRA's
+``-app-log`` and ``web-<experiment>.jsonl`` for its ``-web-log``.
 """
 
 from __future__ import annotations
@@ -47,10 +46,7 @@ RULE_FOR_STEP: dict[str, str] = {
     "identity-forged-token": "forged-token",
     "identity-tampered-token": "tampered-token",
     # The step's leak (GET) and its sign-ins (POST) come from the same attacker pod, so
-    # ARTEX's byTaker path applies (detect/stolen.go) and no prior sign-in history is
-    # needed. This still needs the decoy app's sign-in log to reach ARTEX as an
-    # application log, separately from its web access log; see attack_judge's module
-    # docstring note on that gap.
+    # ARTEX's byTaker path applies (detect/stolen.go) and no prior sign-in history is needed.
     "identity-stolen-credential-replay": "stolen-credential",
     # No rule for web-homoglyph-input yet (ARTEXXETRA issue 140), so it is not watched.
     # No rule for web-csrf-cookie-swap yet either (raw item, issue #189). A rule would need
@@ -80,12 +76,7 @@ def judge(record: dict[str, Any], detections: list[str]) -> dict[str, Any]:
 #: The rules that should notice each step, and whether the rule only fires on a call that
 #: succeeded. A refused call is not expected to be noticed by those rules.
 #:
-#: The break-in steps (fake-server-shell, fake-server-write) are deliberately absent. Their
-#: ARTEX rules read host events, which carry no source address or decoy account, only a
-#: machine name (see ARTEXXETRA's event.Event.Source comment). verdict() below only knows
-#: how to match a detection to a step by account or source address, so judging those two
-#: steps needs its own, host-aware matching, not yet built. Until then they are reported as
-#: "not watched" rather than guessed at.
+#: The break-in steps are deliberately absent: see HOST_LEVEL_STEPS.
 EXPECTED_RULE: dict[str, tuple[str, bool]] = {
     "check-own-permissions": ("kube-permission-check", False),
     "shell-in-pod": ("kube-service-shell", True),
@@ -109,6 +100,10 @@ EXPECTED_RULE: dict[str, tuple[str, bool]] = {
     "identity-tampered-token": ("tampered-token", False),
     "identity-stolen-credential-replay": ("stolen-credential", False),
 }
+
+#: Steps whose ARTEX rules read host events. A host detection carries a machine name and no
+#: source address or account, so it cannot be matched to the step that caused it.
+HOST_LEVEL_STEPS = frozenset({"fake-server-shell", "fake-server-write"})
 
 #: Detections may arrive a little after the step, so the window runs this long past the end.
 ARRIVAL_GRACE = timedelta(seconds=60)
@@ -195,8 +190,9 @@ def verdict(
     counts by account, from ``sourceAccount``. Each step is
     ``noticed`` (its rule fired from that source during the run), ``missed`` (its rule should
     have fired and did not), ``not expected`` (its rule does not fire for that outcome, such as
-    a refused call) or ``not watched`` (no rule watches it). The run is ``refuted`` when any
-    step is ``missed``.
+    a refused call), ``not watched`` (no rule watches it) or ``not judged`` (a rule watches it,
+    but its detections cannot be matched to the step). The run is ``refuted`` when any step is
+    ``missed``, and ``not judged`` when no step could be judged because all are host-level.
     """
     start = parse_time(str(record["startedAt"]))
     end = parse_time(str(record["finishedAt"]))
@@ -209,7 +205,8 @@ def verdict(
     for step in steps:
         spec = EXPECTED_RULE.get(step["step"])
         if spec is None:
-            step["detection"] = "not watched"
+            host = step["step"] in HOST_LEVEL_STEPS
+            step["detection"] = "not judged" if host else "not watched"
             step["noticedBy"] = []
             continue
         own = {step_source(step, account), str(step.get("sourceAccount") or "")}
@@ -225,7 +222,12 @@ def verdict(
         step["noticedBy"] = [rule] if rule in fired else []
     scoped = {str(d.get("rule")) for d in in_window if d.get("source") in sources}
     result["otherAlerts"] = sorted(scoped - watched)
-    result["verdict"] = "refuted" if any(s["detection"] == "missed" for s in steps) else "upheld"
+    if any(s["detection"] == "missed" for s in steps):
+        result["verdict"] = "refuted"
+    elif steps and all(s["detection"] == "not judged" for s in steps):
+        result["verdict"] = "not judged"
+    else:
+        result["verdict"] = "upheld"
     return result
 
 
