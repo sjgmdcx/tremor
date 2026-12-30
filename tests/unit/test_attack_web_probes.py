@@ -190,7 +190,11 @@ def _run(cluster: FakeCluster, step: str, **kwargs: Any) -> Any:
 
 def test_a_web_step_runs_from_an_attacker_pod_and_deletes_it() -> None:
     cluster = FakeCluster()
-    result = _run(cluster, "web-path-guessing")
+    kept: list[str] = []
+    result = _run(cluster, "web-path-guessing", keep_log=kept.append)
+    # The decoy site's own log is kept too, as it goes when the range is removed.
+    assert ("GET", f"{TARGET_PATH}/log") in [(m, p) for m, p, _ in cluster.calls]
+    assert len(kept) == 1
     step = result.steps[0]
     assert (step.step, step.status, step.outcome) == ("web-path-guessing", 201, "allowed")
     assert step.source == "10.9.9.9"

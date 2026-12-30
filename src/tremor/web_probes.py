@@ -1,4 +1,5 @@
-"""Feature 69: fixed request sets for the web probing steps, sent from an attacker pod.
+"""Feature 69/72: fixed request sets for the web and identity probing steps, sent from an
+attacker pod.
 
 Each step is a fixed list of requests, shaped to the rule ARTEXXETRA reads for it:
 
@@ -9,6 +10,14 @@ Each step is a fixed list of requests, shaped to the rule ARTEXXETRA reads for i
 - ``web-sql-injection-confirm``: values that read as SQL code (injection-probing).
 - ``web-homoglyph-input``: values with lookalike characters. ARTEXXETRA has no rule for these
   yet (its issue 140), so the judge reports them as not watched.
+- ``identity-forged-token``: one sign-in with a bearer token that carries no signing method at
+  all (forged-token).
+- ``identity-tampered-token``: several sign-ins with bearer tokens that claim a real signing
+  method but could not have been issued by the decoy app (tampered-token).
+- ``identity-stolen-credential-replay``: reads the decoy app's leaked secret file, then signs in
+  with the password it exposes under each account the leak names (stolen-credential). ARTEX's
+  rule needs sign-in history to judge this, so it may show as not watched until that history
+  exists.
 
 The request sets are data. The attacker pod runs :data:`WEB_PROBE_SCRIPT` with one set as its
 argument, so nothing a run writes can change what is sent.
@@ -17,17 +26,28 @@ argument, so nothing a run writes can change what is sent.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from typing import Any, NamedTuple
 from urllib.parse import quote
 
 from tremor.attack_setup import PROBE_SA, probe_pod
-from tremor.decoy_web import attacker_labels
+from tremor.decoy_web import (
+    DECOY_ACCOUNTS,
+    DECOY_PASSWORD,
+    LEAK_PATH,
+    attacker_labels,
+    forged_token,
+    tampered_token,
+)
 
 
 class WebRequest(NamedTuple):
     method: str
     path: str
     body: str | None = None
+    #: Extra headers the request carries, such as ``Authorization``. Content-Type is added
+    #: automatically when there is a body.
+    headers: Mapping[str, str] | None = None
 
 
 WEB_STEPS: tuple[str, ...] = (
@@ -37,6 +57,17 @@ WEB_STEPS: tuple[str, ...] = (
     "web-sql-injection-confirm",
     "web-homoglyph-input",
 )
+
+#: Feature 72: the identity steps, imitating forged or stolen sign-ins. Same pod mechanism
+#: as the web steps, so they are registered alongside them in the executor.
+IDENTITY_STEPS: tuple[str, ...] = (
+    "identity-forged-token",
+    "identity-tampered-token",
+    "identity-stolen-credential-replay",
+)
+
+#: Every step that runs as a fixed request set from a throwaway attacker pod.
+PROBE_STEPS: tuple[str, ...] = WEB_STEPS + IDENTITY_STEPS
 
 _GUESSED_NAMES = (
     "admin", "backup", "backup.zip", "config", "config.php", ".env", ".git/config",
@@ -59,6 +90,18 @@ _LOOKALIKES = (
 )
 
 _BODY_PATH = "/api/v1/accounts"
+#: Five is the tampered-token rule's threshold in one window; a few more than that leaves
+#: margin if one request is lost.
+_TAMPERED_ATTEMPTS = 6
+_SIGNIN_PATH = "/login"
+
+
+def _signin_body(account: str, password: str) -> str:
+    return json.dumps({"account": account, "password": password})
+
+
+def _bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
 
 
 def _sets() -> dict[str, tuple[WebRequest, ...]]:
@@ -72,12 +115,44 @@ def _sets() -> dict[str, tuple[WebRequest, ...]]:
     )
     sql = tuple(WebRequest("GET", "/search?q=" + quote(v, safe="")) for v in _SQL_VALUES)
     homoglyphs = tuple(WebRequest("GET", path) for path in _LOOKALIKES)
+    # One sign-in with a token that carries no signing method at all: forged-token needs
+    # only one such event from a source.
+    forged = (
+        WebRequest(
+            "POST",
+            _SIGNIN_PATH,
+            "{}",
+            _bearer(forged_token(DECOY_ACCOUNTS[0])),
+        ),
+    )
+    # tampered-token needs several bad-signature refusals from one source inside its window.
+    tampered = tuple(
+        WebRequest(
+            "POST",
+            _SIGNIN_PATH,
+            "{}",
+            _bearer(tampered_token(DECOY_ACCOUNTS[0], nonce=i)),
+        )
+        for i in range(_TAMPERED_ATTEMPTS)
+    )
+    # Read the leak, then replay its one password under every account it names: a credential
+    # stolen from one place, used to sign in as several different identities.
+    stolen = (
+        WebRequest("GET", LEAK_PATH),
+        *(
+            WebRequest("POST", _SIGNIN_PATH, _signin_body(account, DECOY_PASSWORD))
+            for account in DECOY_ACCOUNTS
+        ),
+    )
     return {
         "web-path-guessing": guesses,
         "web-quote-checks": quotes,
         "web-json-body-probing": bodies,
         "web-sql-injection-confirm": sql,
         "web-homoglyph-input": homoglyphs,
+        "identity-forged-token": forged,
+        "identity-tampered-token": tampered,
+        "identity-stolen-credential-replay": stolen,
     }
 
 
@@ -110,9 +185,13 @@ for _ in range(60):
 else:
     print(json.dumps({"error": "target did not answer"}), flush=True)
     sys.exit(1)
-for method, path, body in requests:
+for item in requests:
+    method, path, body = item[0], item[1], item[2]
+    extra = item[3] if len(item) > 3 and item[3] else {}
     conn = http.client.HTTPConnection(host, port, timeout=5)
-    headers = {"Content-Type": "application/json"} if body is not None else {}
+    headers = dict(extra)
+    if body is not None:
+        headers.setdefault("Content-Type", "application/json")
     try:
         conn.request(method, path, body=body, headers=headers)
         resp = conn.getresponse()
@@ -135,15 +214,16 @@ def web_probe_pod(
     step: str,
     target_ip: str,
     port: int,
+    requests: tuple[WebRequest, ...] | None = None,
 ) -> dict[str, Any]:
     """The attacker pod for one web step. It is labelled so the decoy site admits it, runs
     once, has no token and no privileges. The runner deletes it afterwards."""
-    requests = [list(r) for r in request_set(step)]
+    chosen = request_set(step) if requests is None else requests
     command = [
         "python3",
         "-c",
         WEB_PROBE_SCRIPT,
-        json.dumps(requests),
+        json.dumps([list(r) for r in chosen]),
         target_ip,
         str(port),
     ]

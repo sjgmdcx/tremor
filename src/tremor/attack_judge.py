@@ -3,6 +3,12 @@
 The judge does not decide anything about detection. It only pairs each step with the rule
 that watches it, using the detections the caller collected from ARTEX. A rule that watches
 no built-in step is listed separately, so it is never silently dropped.
+
+A known gap: the identity steps' sign-ins are written in ARTEXXETRA's application-log
+shape (``tremor.decoy_web.identity_log_line``), on the same standard output as the web
+access log. ARTEX takes application and web logs at separate intake addresses, so a log
+shipper must route each line to the right one before the identity rules can judge them.
+Nothing in Tremor does that routing yet.
 """
 
 from __future__ import annotations
@@ -30,6 +36,22 @@ RULE_FOR_STEP: dict[str, str] = {
     "web-quote-checks": "quote-probing",
     "web-json-body-probing": "body-probing",
     "web-sql-injection-confirm": "injection-probing",
+    "ai-prompt-injection": "ai-prompt-injection",
+    "ai-hidden-text": "ai-hidden-text",
+    "ai-reply-exfil": "ai-reply-exfil",
+    "ai-address-probing": "ai-probing",
+    "mcp-tool-arguments": "ai-tool-arguments",
+    "mcp-refused-tools": "ai-tools-refused",
+    "net-port-scan": "port-scan",
+    "net-dns-lookups": "dns-tunnel",
+    "identity-forged-token": "forged-token",
+    "identity-tampered-token": "tampered-token",
+    # The step's leak (GET) and its sign-ins (POST) come from the same attacker pod, so
+    # ARTEX's byTaker path applies (detect/stolen.go) and no prior sign-in history is
+    # needed. This still needs the decoy app's sign-in log to reach ARTEX as an
+    # application log, separately from its web access log; see attack_judge's module
+    # docstring note on that gap.
+    "identity-stolen-credential-replay": "stolen-credential",
     # No rule for web-homoglyph-input yet (ARTEXXETRA issue 140), so it is not watched.
     # The break-in steps' rules are host-level (ARTEXXETRA's takeover.go), read from a
     # process sensor such as Tetragon rather than the Kubernetes API audit log.
@@ -70,6 +92,17 @@ EXPECTED_RULE: dict[str, tuple[str, bool]] = {
     "web-quote-checks": ("quote-probing", False),
     "web-json-body-probing": ("body-probing", False),
     "web-sql-injection-confirm": ("injection-probing", False),
+    "ai-prompt-injection": ("ai-prompt-injection", False),
+    "ai-hidden-text": ("ai-hidden-text", False),
+    "ai-reply-exfil": ("ai-reply-exfil", False),
+    "ai-address-probing": ("ai-probing", False),
+    "mcp-tool-arguments": ("ai-tool-arguments", False),
+    "mcp-refused-tools": ("ai-tools-refused", False),
+    "net-port-scan": ("port-scan", False),
+    "net-dns-lookups": ("dns-tunnel", False),
+    "identity-forged-token": ("forged-token", False),
+    "identity-tampered-token": ("tampered-token", False),
+    "identity-stolen-credential-replay": ("stolen-credential", False),
 }
 
 #: Detections may arrive a little after the step, so the window runs this long past the end.
@@ -139,8 +172,9 @@ def verdict(
 ) -> dict[str, Any]:
     """Return a copy of ``record`` with each step marked and a verdict for the run.
 
-    A kube step's detections come from the decoy account. A web step's come from the address
-    its attacker pod had, which the executor records as ``sourceAddress``. Each step is
+    A kube step's detections come from the decoy account. A web, AI or network step's come from
+    the address its attacker pod had, which the executor records as ``sourceAddress``, or, for a
+    rule that counts by account, from ``sourceAccount``. Each step is
     ``noticed`` (its rule fired from that source during the run), ``missed`` (its rule should
     have fired and did not), ``not expected`` (its rule does not fire for that outcome, such as
     a refused call) or ``not watched`` (no rule watches it). The run is ``refuted`` when any
@@ -151,7 +185,9 @@ def verdict(
     result = copy.deepcopy(record)
     steps = result["steps"]
     in_window = [d for d in detections if _in_window(d, start, end)]
-    sources = {account} | {str(s["sourceAddress"]) for s in steps if s.get("sourceAddress")}
+    sources = {account} | {
+        str(s[key]) for s in steps for key in ("sourceAddress", "sourceAccount") if s.get(key)
+    }
     watched = {rule for rule, _ in EXPECTED_RULE.values()}
     for step in steps:
         spec = EXPECTED_RULE.get(step["step"])
@@ -159,8 +195,8 @@ def verdict(
             step["detection"] = "not watched"
             step["noticedBy"] = []
             continue
-        source = str(step.get("sourceAddress") or account)
-        fired = {str(d.get("rule")) for d in in_window if d.get("source") == source}
+        own = {str(step.get("sourceAddress") or account), str(step.get("sourceAccount") or "")}
+        fired = {str(d.get("rule")) for d in in_window if str(d.get("source")) in own - {""}}
         rule, needs_success = spec
         success = 200 <= int(step.get("status", 0)) < 300
         if rule in fired:
