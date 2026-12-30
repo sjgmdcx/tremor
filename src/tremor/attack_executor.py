@@ -718,9 +718,7 @@ def _stolen_token_replay(
     try:
         try:
             transport = mint_stolen_token(pod_name, pod_uid)
-            status, _text = transport(
-                "GET", f"/api/v1/namespaces/{namespace}/configmaps", None
-            )
+            status, _text = transport("GET", f"/api/v1/namespaces/{namespace}/configmaps", None)
             outcome = _outcome(status)
         # The transport's text may hold the token or addresses, so only the class and
         # place of a failure are kept, never its message.
