@@ -44,6 +44,12 @@ RULE_FOR_STEP: dict[str, str] = {
     "mcp-refused-tools": "ai-tools-refused",
     "net-port-scan": "port-scan",
     "net-dns-lookups": "dns-tunnel",
+    "net-exfil-dns": "dns-tunnel",
+    # No rule for net-exfil-upload: ARTEXXETRA has nothing that watches a successful upload's
+    # content or size (checked in its repository, 2026-12-30). A rule would need to watch a
+    # POST body holding a recognisable sensitive-data pattern, or far larger than that source
+    # has sent before; neither exists today, so it is reported "not watched" rather than
+    # guessed at, as with web-homoglyph-input and web-csrf-cookie-swap above.
     "identity-forged-token": "forged-token",
     "identity-tampered-token": "tampered-token",
     # The step's leak (GET) and its sign-ins (POST) come from the same attacker pod, so
@@ -105,6 +111,7 @@ EXPECTED_RULE: dict[str, tuple[str, bool]] = {
     "mcp-refused-tools": ("ai-tools-refused", False),
     "net-port-scan": ("port-scan", False),
     "net-dns-lookups": ("dns-tunnel", False),
+    "net-exfil-dns": ("dns-tunnel", False),
     "identity-forged-token": ("forged-token", False),
     "identity-tampered-token": ("tampered-token", False),
     "identity-stolen-credential-replay": ("stolen-credential", False),

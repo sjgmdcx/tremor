@@ -192,13 +192,10 @@ def test_the_probe_script_talks_to_the_listener_and_the_listener_logs_it() -> No
 
 def test_the_probe_script_sends_the_raw_exfil_upload_body_whole() -> None:
     # Unlike "http", "raw-http" sends the literal bytes given, not size-based padding.
-    lines: list[str] = []
-    listener = Listener("127.0.0.1", lines.append, address="127.0.0.1")
-    listener.start(tcp_ports=[], http_port=0, dns_port=0)
     received: list[bytes] = []
-    real_http = listener._http
+    real_http = Listener._http
 
-    def spying_http(conn: Any) -> None:
+    def spying_http(self: Listener, conn: Any) -> None:
         data = b""
         while b"\r\n\r\n" not in data:
             data += conn.recv(4096)
@@ -206,34 +203,41 @@ def test_the_probe_script_sends_the_raw_exfil_upload_body_whole() -> None:
         wanted = int(head.split(b"Content-Length: ")[1].split(b"\r\n")[0])
         while len(body) < wanted:
             body += conn.recv(4096)
-        received.append(body)
+        if wanted:  # only the upload has a body; the warm-up GET /healthz does not
+            received.append(body)
         conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nok\n")
 
-    listener._http = spying_http  # type: ignore[method-assign]
+    Listener._http = spying_http  # type: ignore[method-assign]
     try:
-        (action,) = actions("net-exfil-upload")
-        out = subprocess.run(  # noqa: S603
-            [
-                sys.executable,
-                "-I",
-                "-c",
-                NET_PROBE_SCRIPT,
-                json.dumps([list(action)]),
-                "127.0.0.1",
-                str(listener.http_port),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=True,
-        )
+        listener = Listener("127.0.0.1", lambda _line: None, address="127.0.0.1")
+        listener.start(tcp_ports=[], http_port=0, dns_port=0)
+        try:
+            # The action names the real HTTP_PORT; swap in the listener's own test port,
+            # since its payload (what is under test here) does not depend on which port.
+            (action,) = actions("net-exfil-upload")
+            action = [listener.http_port if i == 1 else part for i, part in enumerate(action)]
+            out = subprocess.run(  # noqa: S603
+                [
+                    sys.executable,
+                    "-I",
+                    "-c",
+                    NET_PROBE_SCRIPT,
+                    json.dumps([action]),
+                    "127.0.0.1",
+                    str(listener.http_port),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=True,
+            )
+        finally:
+            listener.stop()
     finally:
-        listener._http = real_http  # type: ignore[method-assign]
-        listener.stop()
+        Listener._http = real_http  # type: ignore[method-assign]
     answers = [json.loads(line) for line in out.stdout.splitlines()]
     assert [a["status"] for a in answers] == ["ok"]
-    # The warm-up GET /healthz is also seen here, with an empty body; the upload itself is last.
-    assert received[-1] == FAKE_EXFIL_SAMPLE
+    assert received == [FAKE_EXFIL_SAMPLE]
 
 
 def test_flow_and_dns_lines_are_not_mistaken_for_other_logs() -> None:
