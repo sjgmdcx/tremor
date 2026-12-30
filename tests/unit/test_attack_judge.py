@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tremor.attack_judge import EXPECTED_RULE, RULE_FOR_STEP, judge
+from tremor.attack_judge import EXPECTED_RULE, RULE_FOR_STEP, judge, verdict
 
 
 def _record() -> dict[str, object]:

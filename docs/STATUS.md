@@ -14,6 +14,7 @@ From the open issues when this was last updated:
 
 ### 2026-12-30
 
+- The judge reports the break-in steps as `not judged` rather than `not watched`.
 - Fixed: `attack-step` runs ignored `--dry-run`, the kill switch, change windows and cluster UID pins.
 - Added the runbook, manifest, product scope, architecture and this status page, a rules file for coding agents, and a git-ignored `tmp/` folder.
 - Attack-as-Code: AI app and MCP, network, identity and break-in steps (#155, #156, #158, #159), a fix for the shell step (#157) and the live trial script (#160, #161).

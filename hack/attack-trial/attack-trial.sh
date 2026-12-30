@@ -346,6 +346,9 @@ for step in steps:
     count[mark] = count.get(mark, 0) + 1
     print(f"   {step:<32}{cluster:<10}{mark:<14}{rules}")
 print("\n   " + ", ".join(f"{v} {k}" for k, v in sorted(count.items())))
+if "not judged" in count:
+    print("\n   not judged: the break-in steps. ARTEXXETRA has rules for them, but a host alert names")
+    print("   only a machine, and this trial installs no process sensor, so nothing is claimed either way.")
 PY
 EOF
 }
