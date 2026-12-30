@@ -44,10 +44,10 @@ def _query(path: str) -> dict[str, str]:
     return dict(parse_qsl(urlsplit(path).query, keep_blank_values=True))
 
 
-def test_the_five_web_steps_are_named_in_the_schema_and_catalogue() -> None:
+def test_the_web_steps_are_named_in_the_schema_and_catalogue() -> None:
     assert set(WEB_STEPS) <= set(ATTACK_STEPS)
     assert set(WEB_STEPS) <= set(STEP_CATALOGUE)
-    assert len(WEB_STEPS) == 5
+    assert len(WEB_STEPS) == 6
 
 
 def test_path_guessing_asks_for_many_different_paths_that_do_not_exist() -> None:

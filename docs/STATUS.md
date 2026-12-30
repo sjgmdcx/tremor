@@ -17,6 +17,7 @@ The feature list holds the open work, including the live checks that need real a
 - Fixed: `attack-step` runs ignored `--dry-run`, the kill switch, change windows and cluster UID pins.
 - Added the runbook, manifest, product scope, architecture and this status page, a rules file for coding agents, and a git-ignored `tmp/` folder.
 - Attack-as-Code: AI app and MCP, network, identity and break-in steps (#155, #156, #158, #159), a fix for the shell step (#157) and the live trial script (#160, #161).
+- Attack-as-Code: a double-submit CSRF form on the decoy web app and a forged-request replay step, `web-csrf-cookie-swap`, that replays a captured token with the cookie swapped (closes #189). ARTEXXETRA has no rule for this yet, so the judge marks it "not watched"; a rule would need to watch refused `/transfer` POSTs where a cookie and body token both arrived non-empty but different, from one source.
 
 ### 2026-12-29
 

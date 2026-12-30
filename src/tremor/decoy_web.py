@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import secrets
 import threading
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -62,6 +63,15 @@ _LEAK_BODY = (
 _SIGNIN_PATH = "/login"
 _LOGIN_OK = b'{"ok": true}\n'
 _LOGIN_REFUSED = b'{"error": "refused"}\n'
+
+#: Feature 76: a double-submit CSRF form. ``GET`` issues a cookie and a hidden field that
+#: start out equal; ``POST`` refuses unless the cookie it is sent with still matches the
+#: field. No ARTEXXETRA rule reads this yet (raw item, issue #189); see attack_judge.py.
+CSRF_COOKIE = "tremor_csrf"
+TRANSFER_FORM_PATH = "/transfer-form"
+TRANSFER_PATH = "/transfer"
+_TRANSFER_OK = b'{"ok": true}\n'
+_TRANSFER_REFUSED = b'{"error": "refused"}\n'
 #: Characters no real key name needs. Mirrors ARTEXXETRA's oddKeyName check in detect/token.go.
 _ODD_KEY_CHARS = ("..", "/", "\\", "'", '"', ";", "|", "$", "<", ">")
 
@@ -127,6 +137,66 @@ def judge_signin(account: str, password: str) -> tuple[bool, str]:
     if password != DECOY_PASSWORD:
         return False, "wrong password"
     return True, ""
+
+
+def new_csrf_token() -> str:
+    """A fresh token for one double-submit CSRF form. Not a secret; it only has to be hard
+    to guess, since its security comes from matching the cookie, not from being unknown."""
+    return secrets.token_hex(16)
+
+
+def csrf_form_page(token: str) -> str:
+    """The transfer form, with the token in a hidden field matching the cookie just set."""
+    return (
+        "<!doctype html>\n<html><head><title>Staging site</title></head>\n"
+        "<body><h1>Transfer</h1>\n"
+        f'<form method="post" action="{TRANSFER_PATH}">\n'
+        f'<input type="hidden" name="csrf_token" value="{token}">\n'
+        '<button type="submit">Send</button>\n</form></body></html>\n'
+    )
+
+
+def judge_csrf(cookie_value: str, body_token: str) -> tuple[bool, str]:
+    """Judge one double-submit CSRF POST as the decoy app would. Returns ``(accepted, reason)``.
+
+    The check is a straight match: the token the form's hidden field carried in the body must
+    be the same one the ``CSRF_COOKIE`` cookie still carries. A captured token replayed with a
+    different (swapped) cookie, or no cookie at all, is refused.
+    """
+    if not cookie_value:
+        return False, "missing csrf cookie"
+    if not body_token:
+        return False, "missing csrf field"
+    if cookie_value != body_token:
+        return False, "cookie does not match token"
+    return True, ""
+
+
+def csrf_log_line(
+    *,
+    when: datetime,
+    source: str,
+    cookie_token: str,
+    body_token: str,
+    result: str,
+    reason: str,
+) -> str:
+    """One double-submit CSRF check, in a shape a future ARTEXXETRA rule could read: it would
+    need to watch refused ``/transfer`` POSTs whose cookie and body token both arrived
+    non-empty but different, from one source, separately from a plain missing-cookie refusal.
+    """
+    record = {
+        "time": utc_millis(when),
+        "source": source,
+        "action": "csrf-check",
+        "result": result,
+        "reason": reason,
+        "method": "POST",
+        "path": TRANSFER_PATH,
+        "cookieToken": cookie_token,
+        "bodyToken": body_token,
+    }
+    return json.dumps(record, sort_keys=True)
 
 
 def identity_log_line(
@@ -253,6 +323,18 @@ def make_server(
             if path == "/healthz":
                 self._respond(200, _HEALTH, ctype="text/plain", send_body=send_body)
                 return
+            if path == TRANSFER_FORM_PATH:
+                token = new_csrf_token()
+                body = csrf_form_page(token).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Set-Cookie", f"{CSRF_COOKIE}={token}; Path=/")
+                self.end_headers()
+                if send_body:
+                    self.wfile.write(body)
+                self._log(200, len(body), when)
+                return
             if path == "/":
                 status, body, ctype = 200, _HOME_PAGE.encode(), "text/html"
             elif path == LEAK_PATH:
@@ -358,10 +440,62 @@ def make_server(
             self.wfile.write(resp)
             self._log(status, len(resp), when)
 
+        def _cookie_value(self, name: str) -> str:
+            raw = self.headers.get("Cookie", "")
+            for part in raw.split(";"):
+                part = part.strip()
+                if part.startswith(f"{name}="):
+                    return part[len(name) + 1 :]
+            return ""
+
+        def _csrf_log(
+            self, when: datetime, *, cookie_token: str, body_token: str, result: str, reason: str
+        ) -> None:
+            line = csrf_log_line(
+                when=when,
+                source=self.client_address[0],
+                cookie_token=cookie_token,
+                body_token=body_token,
+                result=result,
+                reason=reason,
+            )
+            with lock:
+                write(line)
+
+        def _transfer(self) -> None:
+            when = clock()
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(min(length, MAX_BODY_BYTES)) if length else b""
+            if length > MAX_BODY_BYTES:
+                self.close_connection = True
+            try:
+                payload = json.loads(body or b"{}")
+            except ValueError:
+                payload = {}
+            body_token = str(payload.get("csrf_token", "")) if isinstance(payload, dict) else ""
+            cookie_token = self._cookie_value(CSRF_COOKIE)
+            accepted, reason = judge_csrf(cookie_token, body_token)
+            self._csrf_log(
+                when,
+                cookie_token=cookie_token,
+                body_token=body_token,
+                result="accepted" if accepted else "refused",
+                reason=reason,
+            )
+            status, resp = (200, _TRANSFER_OK) if accepted else (403, _TRANSFER_REFUSED)
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+            self._log(status, len(resp), when)
+
         def do_POST(self) -> None:
             path = self.path.split("?", 1)[0]
             if path == _SIGNIN_PATH:
                 self._login()
+            elif path == TRANSFER_PATH:
+                self._transfer()
             elif path.startswith("/api/"):
                 self._api_refused()
             else:

@@ -53,6 +53,9 @@ RULE_FOR_STEP: dict[str, str] = {
     # docstring note on that gap.
     "identity-stolen-credential-replay": "stolen-credential",
     # No rule for web-homoglyph-input yet (ARTEXXETRA issue 140), so it is not watched.
+    # No rule for web-csrf-cookie-swap yet either (raw item, issue #189). A rule would need
+    # to watch refused /transfer POSTs where a cookie and body token both arrived non-empty
+    # but different, from one source, distinct from a POST with no cookie at all.
     # The break-in steps' rules are host-level (ARTEXXETRA's takeover.go), read from a
     # process sensor such as Tetragon rather than the Kubernetes API audit log.
     "fake-server-shell": "server-shell",
