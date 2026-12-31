@@ -924,6 +924,7 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
         FAKE_SHELL_STEP,
         FAKE_WRITE_STEP,
         TARGET_STEPS,
+        Send,
         break_in_step_objects,
         decoy_configuration,
         live_anonymous_send,
@@ -935,7 +936,7 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     from tremor.attack_guard import PROTECTED_NAMESPACES, GuardError
     from tremor.attack_probe_pod import pod_probes
     from tremor.attack_run import parse_probe_targets, run_attack_experiment
-    from tremor.attack_setup import namespace_object, setup_plan
+    from tremor.attack_setup import WORKLOAD_SA, namespace_object, setup_plan
     from tremor.decoy_ai import ai_target_plan
     from tremor.decoy_net import net_target_plan
     from tremor.decoy_setup import (
@@ -943,6 +944,7 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
         decoy_undo_action,
         delete_decoy_range_undoer,
         mint_decoy_token,
+        mint_token,
     )
     from tremor.decoy_web import web_target_plan
     from tremor.engines.base import EngineError
@@ -1096,6 +1098,25 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
             header_name="Authorization",
             header_value=f"Bearer {token}",
         )
+
+        def mint_stolen_token(pod_name: str, pod_uid: str) -> Send:
+            # Minted only for the stolen-token-replay step, bound to its throwaway pod
+            # (boundObjectRef), never read off a running pod and held in memory only,
+            # like the decoy's own token above.
+            workload_token = mint_token(
+                core,
+                namespace,
+                WORKLOAD_SA,
+                bound_pod_name=pod_name,
+                bound_pod_uid=pod_uid,
+            )
+            workload = ApiClient(
+                decoy_configuration(host, ca_file=client.configuration.ssl_ca_cert),
+                header_name="Authorization",
+                header_value=f"Bearer {workload_token}",
+            )
+            return live_send(workload.rest_client, host, workload_token)
+
         probe = pod_probes(core, namespace, control_namespace, image=probe_image, targets=targets)
         path = run_attack_experiment(
             exp.fault.step,
@@ -1110,6 +1131,7 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
             exec_send=_unless_halted(watch, live_exec(decoy)),
             runner_send=_unless_halted(watch, live_runner_send(client)),
             anonymous_send=_unless_halted(watch, live_anonymous_send(decoy.rest_client, host)),
+            mint_stolen_token=_unless_halted(watch, mint_stolen_token),
             attacker_image=probe_image,
         )
         print(f"attack report written: {path}")

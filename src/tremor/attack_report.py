@@ -108,6 +108,7 @@ def run_and_report(
     exec_send: Any = None,
     runner_send: Any = None,
     anonymous_send: Any = None,
+    mint_stolen_token: Any = None,
     attacker_image: str | None = None,
 ) -> Path:
     """Run one named step through the executor and write its report. Returns the report path.
@@ -115,6 +116,8 @@ def run_and_report(
     Guards run inside the executor, so a refused run writes no report and sends nothing.
     ``exec_send`` is only used by the shell-in-pod step. ``runner_send`` also runs the web and
     AI and network steps, whose stand-in pod's log is saved beside the report before the range goes.
+    ``mint_stolen_token`` is only used by the stolen-token-replay step, to mint a token bound
+    to its throwaway pod and build a transport with it.
     """
     from tremor.attack_executor import run_attack_step
 
@@ -130,6 +133,7 @@ def run_and_report(
         exec_send=exec_send,
         runner_send=runner_send,
         anonymous_send=anonymous_send,
+        mint_stolen_token=mint_stolen_token,
         attacker_image=attacker_image,
         keep_log=logs.append,
     )
