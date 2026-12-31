@@ -110,6 +110,7 @@ def run_and_report(
     anonymous_send: Any = None,
     mint_stolen_token: Any = None,
     attacker_image: str | None = None,
+    firewall_image: str | None = None,
 ) -> Path:
     """Run one named step through the executor and write its report. Returns the report path.
 
@@ -117,7 +118,8 @@ def run_and_report(
     ``exec_send`` is only used by the shell-in-pod step. ``runner_send`` also runs the web and
     AI and network steps, whose stand-in pod's log is saved beside the report before the range goes.
     ``mint_stolen_token`` is only used by the stolen-token-replay step, to mint a token bound
-    to its throwaway pod and build a transport with it.
+    to its throwaway pod and build a transport with it. ``firewall_image`` is only used by the
+    two feature 70 steps, to run a LeWAF firewall in front of the decoy site.
     """
     from tremor.attack_executor import run_attack_step
 
@@ -135,6 +137,7 @@ def run_and_report(
         anonymous_send=anonymous_send,
         mint_stolen_token=mint_stolen_token,
         attacker_image=attacker_image,
+        firewall_image=firewall_image,
         keep_log=logs.append,
     )
     saved = _write_logs("".join(logs), report_dir, experiment=experiment)

@@ -59,6 +59,7 @@ def run_attack_experiment(
     anonymous_send: Send | None = None,
     mint_stolen_token: MintStolenToken | None = None,
     attacker_image: str | None = None,
+    firewall_image: str | None = None,
 ) -> Path:
     """Check the decoy namespace, run the probes, log every attempt, then run the step.
 
@@ -91,4 +92,5 @@ def run_attack_experiment(
         anonymous_send=anonymous_send,
         mint_stolen_token=mint_stolen_token,
         attacker_image=attacker_image,
+        firewall_image=firewall_image,
     )
