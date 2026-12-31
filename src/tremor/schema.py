@@ -333,6 +333,8 @@ AttackStepName = Literal[
     "net-outbound-call",
     "net-callback",
     "net-dns-lookups",
+    "net-exfil-dns",
+    "net-exfil-upload",
     "fake-server-shell",
     "fake-server-write",
 ]
