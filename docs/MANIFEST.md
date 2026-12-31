@@ -802,6 +802,7 @@ Start here: [scope](PRD.md), [architecture](ARCHITECTURE.md), [runbook](RUNBOOK.
 | [tests/unit/test_attack_step_engine.py](../tests/unit/test_attack_step_engine.py) | Until the executor exists, an attack-step experiment is refused, not run |
 | [tests/unit/test_attack_step_schema.py](../tests/unit/test_attack_step_schema.py) | The attack-step fault: built-in steps only, nothing free-form |
 | [tests/unit/test_attack_trial.py](../tests/unit/test_attack_trial.py) | The live trial script runs every built-in attack step, and is a valid shell script |
+| [tests/unit/test_attack_web_bypass.py](../tests/unit/test_attack_web_bypass.py) | The firewall bypass and request handling steps: marked rewrites, races and smuggling pairs |
 | [tests/unit/test_attack_web_probes.py](../tests/unit/test_attack_web_probes.py) | The web probing steps send fixed request sets from an attacker pod to the decoy |
 | [tests/unit/test_budgets.py](../tests/unit/test_budgets.py) | Refusing a run that would take down more pods than a PodDisruptionBudget allows |
 | [tests/unit/test_change_windows.py](../tests/unit/test_change_windows.py) | Change windows in the tool config: when a run may start |
