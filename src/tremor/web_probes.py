@@ -22,6 +22,12 @@ Each step is a fixed list of requests, shaped to the rule ARTEXXETRA reads for i
   form (feature 76). It sends one legitimate-looking pair (cookie and body token equal), then
   replays the same captured body token with the cookie swapped for a different one. ARTEXXETRA
   has no rule for this yet (raw item, issue #189), so the judge reports it as not watched.
+- ``web-record-id-guessing``: signs in as one decoy account, then walks a short fixed range of
+  sequential record IDs (feature 80), reading records that belong to other, made-up owners.
+  The decoy's ``/records/<id>`` has a deliberate broken object-level check: it never compares
+  the signed-in account to the record's owner. ARTEXXETRA already has a rule for this shape of
+  traffic (``walking-records``, one account reading several records whose numbers sit beside
+  each other).
 - ``identity-password-spray``: a short fixed list of common passwords tried across many
   fictitious accounts (feature 77), few passwords and many accounts rather than
   ``identity-stolen-credential-replay``'s one leaked password and a few named accounts. Every
@@ -45,11 +51,15 @@ from tremor.decoy_web import (
     DECOY_ACCOUNTS,
     DECOY_PASSWORD,
     LEAK_PATH,
+    RECORD_COUNT,
+    RECORD_START,
+    RECORDS_PATH,
     SPRAY_ACCOUNTS,
     SPRAY_PASSWORDS,
     TRANSFER_PATH,
     attacker_labels,
     forged_token,
+    session_token,
     tampered_token,
 )
 
@@ -70,6 +80,7 @@ WEB_STEPS: tuple[str, ...] = (
     "web-sql-injection-confirm",
     "web-homoglyph-input",
     "web-csrf-cookie-swap",
+    "web-record-id-guessing",
 )
 
 #: Feature 72: the identity steps, imitating forged or stolen sign-ins. Same pod mechanism
@@ -184,6 +195,17 @@ def _sets() -> dict[str, tuple[WebRequest, ...]]:
             "POST", TRANSFER_PATH, _csrf_body(_CAPTURED_TOKEN), _csrf_cookie(_SWAPPED_COOKIE)
         ),
     )
+    # Feature 80: sign in as one decoy account, then walk every ID in the records table in
+    # order, each read carrying that account's session. None of the records belongs to this
+    # account, so every one of them is, in fact, somebody else's.
+    record_session = _bearer(session_token(DECOY_ACCOUNTS[0]))
+    record_walk = (
+        WebRequest("POST", _SIGNIN_PATH, _signin_body(DECOY_ACCOUNTS[0], DECOY_PASSWORD)),
+        *(
+            WebRequest("GET", f"{RECORDS_PATH}{record_id}", None, record_session)
+            for record_id in range(RECORD_START, RECORD_START + RECORD_COUNT)
+        ),
+    )
     # Feature 77: each password in turn, tried across every account before moving to the
     # next - wide before deep, the way a spray avoids lingering on one account. None of
     # these accounts exists, so every attempt is refused.
@@ -199,6 +221,7 @@ def _sets() -> dict[str, tuple[WebRequest, ...]]:
         "web-sql-injection-confirm": sql,
         "web-homoglyph-input": homoglyphs,
         "web-csrf-cookie-swap": csrf_swap,
+        "web-record-id-guessing": record_walk,
         "identity-forged-token": forged,
         "identity-tampered-token": tampered,
         "identity-stolen-credential-replay": stolen,

@@ -61,8 +61,29 @@ _LEAK_BODY = (
     + f"\nDECOY_PASSWORD={DECOY_PASSWORD}\n"
 ).encode()
 _SIGNIN_PATH = "/login"
-_LOGIN_OK = b'{"ok": true}\n'
 _LOGIN_REFUSED = b'{"error": "refused"}\n'
+
+#: Feature 80: a small records page with a broken object-level check (an IDOR). Each record
+#: belongs to one obviously fake owner, but the endpoint never compares that owner to the
+#: signed-in account: any session that signed in successfully can read any record by its
+#: number. The flaw is in the decoy app only; the log carries who asked, which record, and
+#: who really owns it, so a future ARTEXXETRA rule could compare the two instead of only
+#: counting consecutive numbers the way ``walking-records`` does today.
+RECORDS_PATH = "/records/"
+RECORD_START = 4001
+RECORD_COUNT = 18
+_RECORD_OWNERS: tuple[str, ...] = (
+    "alice-ng",
+    "bea-osei",
+    "casper-lund",
+    "dara-finch",
+    "elmo-vance",
+)
+#: id -> owner. None of the owners is a sign-in account: they stand for other customers,
+#: never for the decoy identity doing the walk.
+RECORDS: dict[int, str] = {
+    RECORD_START + i: _RECORD_OWNERS[i % len(_RECORD_OWNERS)] for i in range(RECORD_COUNT)
+}
 
 #: Feature 77: fictitious account names used only by the password-spray step. Distinct
 #: from DECOY_ACCOUNTS so the two identity steps stay clearly different shapes: a spray
@@ -154,6 +175,69 @@ def judge_signin(account: str, password: str) -> tuple[bool, str]:
     if password != DECOY_PASSWORD:
         return False, "wrong password"
     return True, ""
+
+
+def session_token(account: str) -> str:
+    """The decoy's one-piece 'session' for a signed-in account.
+
+    It is not a real session: there is no store behind it, and it proves nothing beyond
+    the account's own name. It only has to let the record endpoint log who asked without
+    the decoy holding state across requests; the deliberate flaw is downstream of this, in
+    ``judge_record_access`` never comparing that account to a record's owner.
+    """
+    return f"sess-{account}"
+
+
+def _account_for_session(session: str) -> str:
+    account = session.removeprefix("sess-")
+    return account if session.startswith("sess-") and account in DECOY_ACCOUNTS else ""
+
+
+def judge_record_access(session: str, record_id: int) -> tuple[bool, str, str]:
+    """Judge one ``GET`` of a record as the decoy app's (broken) check would.
+
+    Returns ``(accepted, reason, owner)``. ``owner`` is the record's real owner whenever the
+    record exists, whatever the call turns out. The decoy accepts whenever the session names
+    a known account and the record exists, with no comparison between that account and the
+    owner at all: that missing comparison is the deliberate flaw this step targets.
+    """
+    account = _account_for_session(session)
+    owner = RECORDS.get(record_id, "")
+    if not account:
+        return False, "no session", owner
+    if record_id not in RECORDS:
+        return False, "unknown record", owner
+    return True, "", owner
+
+
+def record_log_line(
+    *,
+    when: datetime,
+    source: str,
+    account: str,
+    record_id: int,
+    owner: str,
+    result: str,
+    reason: str,
+) -> str:
+    """One record-walk read, in the app-log shape ARTEXXETRA's ``walking-records`` rule
+    reads (``account``, ``action``, ``object``, ``result``). ``owner`` rides along too, kept
+    by Tremor and dropped by ARTEX's reader today, for a future rule that would compare it
+    with ``account`` instead of only counting consecutive numbers.
+    """
+    record = {
+        "time": utc_millis(when),
+        "source": source,
+        "account": account,
+        "action": "record-read",
+        "object": f"record/{record_id}",
+        "result": result,
+        "reason": reason,
+        "method": "GET",
+        "path": f"{RECORDS_PATH}{record_id}",
+        "owner": owner,
+    }
+    return json.dumps(record, sort_keys=True)
 
 
 def new_csrf_token() -> str:
@@ -352,6 +436,9 @@ def make_server(
                     self.wfile.write(body)
                 self._log(200, len(body), when)
                 return
+            if path.startswith(RECORDS_PATH):
+                self._record_read(path[len(RECORDS_PATH) :], when, send_body=send_body)
+                return
             if path == "/":
                 status, body, ctype = 200, _HOME_PAGE.encode(), "text/html"
             elif path == LEAK_PATH:
@@ -449,13 +536,48 @@ def make_server(
                 algorithm=algorithm,
                 key_id=key_id,
             )
-            status, resp = (200, _LOGIN_OK) if accepted else (401, _LOGIN_REFUSED)
+            if accepted:
+                status = 200
+                resp = json.dumps({"ok": True, "session": session_token(account)}).encode()
+            else:
+                status, resp = 401, _LOGIN_REFUSED
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(resp)))
             self.end_headers()
             self.wfile.write(resp)
             self._log(status, len(resp), when)
+
+        def _record_read(self, id_text: str, when: datetime, *, send_body: bool) -> None:
+            auth = self.headers.get("Authorization", "")
+            session = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+            try:
+                record_id = int(id_text)
+            except ValueError:
+                record_id = -1
+            accepted, reason, owner = judge_record_access(session, record_id)
+            line = record_log_line(
+                when=when,
+                source=self.client_address[0],
+                account=_account_for_session(session),
+                record_id=record_id,
+                owner=owner,
+                result="success" if accepted else "denied",
+                reason=reason,
+            )
+            with lock:
+                write(line)
+            if accepted:
+                status = 200
+                body = json.dumps(
+                    {"id": record_id, "owner": owner, "note": "decoy record, not real data"}
+                ).encode()
+            elif reason == "unknown record":
+                status, body = 404, b'{"error": "not found"}\n'
+            else:
+                status, body = 401, b'{"error": "unauthorized"}\n'
+            self._respond(status, body, ctype="application/json", send_body=send_body)
+            self._log(status, len(body), when)
 
         def _cookie_value(self, name: str) -> str:
             raw = self.headers.get("Cookie", "")
