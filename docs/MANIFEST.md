@@ -538,6 +538,7 @@ Start here: [scope](PRD.md), [architecture](ARCHITECTURE.md), [runbook](RUNBOOK.
 | [src/tremor/controller.py](../src/tremor/controller.py) | The in-cluster runner's reconcile loop |
 | [src/tremor/crds.py](../src/tremor/crds.py) | CustomResourceDefinitions for Experiment, ExperimentApproval and ExperimentRunRequest |
 | [src/tremor/decoy_ai.py](../src/tremor/decoy_ai.py) | A mock AI app and mock MCP server for the AI attack steps to aim at |
+| [src/tremor/decoy_firewall.py](../src/tremor/decoy_firewall.py) | A LeWAF reverse proxy in front of the decoy web target, for the firewall bypass and request handling steps |
 | [src/tremor/decoy_net.py](../src/tremor/decoy_net.py) | An in-cluster listener for the network attack steps to aim at |
 | [src/tremor/decoy_setup.py](../src/tremor/decoy_setup.py) | The decoy range: create it, attack inside it, and take it away again |
 | [src/tremor/decoy_web.py](../src/tremor/decoy_web.py) | A harmless stand-in website for web and identity attack steps to aim at |
@@ -785,6 +786,7 @@ Start here: [scope](PRD.md), [architecture](ARCHITECTURE.md), [runbook](RUNBOOK.
 | [tests/unit/test_attack_break_in_steps.py](../tests/unit/test_attack_break_in_steps.py) | The break-in steps: a program posing as a web server starts a shell, or writes a runnable file, inside a throwaway pod |
 | [tests/unit/test_attack_exec_auth.py](../tests/unit/test_attack_exec_auth.py) | The decoy's exec carries the decoy's token into the websocket handshake |
 | [tests/unit/test_attack_executor.py](../tests/unit/test_attack_executor.py) | The attack-step executor: built-in steps only, dry-run writes only, guards first |
+| [tests/unit/test_attack_firewall.py](../tests/unit/test_attack_firewall.py) | The firewall steps route through LeWAF in front of the decoy site, cleaned up either way |
 | [tests/unit/test_attack_guard.py](../tests/unit/test_attack_guard.py) | Checks that must pass before an attack-step experiment may run |
 | [tests/unit/test_attack_identity_steps.py](../tests/unit/test_attack_identity_steps.py) | Identity steps sign in to the decoy app with forged or stolen credentials |
 | [tests/unit/test_attack_judge.py](../tests/unit/test_attack_judge.py) | The audit judge reads which ARTEX rules noticed each attack step |

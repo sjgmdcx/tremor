@@ -231,6 +231,7 @@ It needs an approval by someone in `approvals.approvers`, and these variables:
 | `TREMOR_ATTACK_PROBES` | Targets the decoy must not reach, as `name=host:port`, comma separated |
 | `TREMOR_ATTACK_CONTROL_NAMESPACE` | A namespace that can reach them |
 | `TREMOR_DECOY_WEB_IMAGE` | An image with Python and Tremor. Web, AI and network steps only |
+| `TREMOR_DECOY_FIREWALL_IMAGE` | An image with `lewaf` installed. `web-firewall-bypass` and `web-request-handling` only: these two run through a LeWAF reverse proxy in front of the decoy site, not the site directly |
 
 ```sh
 tremor approve attack.yaml --by alice
