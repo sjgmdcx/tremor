@@ -18,7 +18,7 @@ HARMLESS_METHODS = {"GET", "HEAD", "OPTIONS", "POST"}
 
 
 def _header(request: object, name: str) -> str | None:
-    headers = request.headers or {}  # type: ignore[attr-defined]
+    headers: dict[str, str] = request.headers or {}  # type: ignore[attr-defined]
     for key, value in headers.items():
         if key.lower() == name.lower():
             return value
