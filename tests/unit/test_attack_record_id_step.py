@@ -19,7 +19,8 @@ from collections.abc import Iterator
 
 import pytest
 
-from tremor.attack_executor import STEP_CATALOGUE
+from tremor.attack_executor import STEP_CATALOGUE, run_steps
+from tremor.attack_guard import Probe
 from tremor.attack_judge import EXPECTED_RULE, RULE_FOR_STEP, verdict
 from tremor.decoy_web import (
     DECOY_ACCOUNTS,
@@ -191,3 +192,31 @@ def test_the_judge_refutes_a_run_the_rule_stayed_silent_on() -> None:
     judged = verdict(record, [], "account system:serviceaccount:range:tremor-decoy")
     assert judged["steps"][0]["detection"] == "missed"
     assert judged["verdict"] == "refuted"
+
+
+def test_the_step_records_the_decoy_account_artex_names_in_its_detection() -> None:
+    # walking-records judges by account, so ARTEXXETRA's source is "account <name>" and
+    # never the attacker pod's address. Without this a detected run reads as missed.
+    def send(method: str, path: str, body: object) -> tuple[int, str]:
+        if method == "POST":
+            return 201, "{}"
+        if path.endswith("/log"):
+            return 200, ""
+        return 200, json.dumps({"status": {"phase": "Succeeded", "podIP": "10.9.9.9"}})
+
+    decoy = [Probe("the internet", "1.1.1.1", 443, "unreachable")]
+    control = [Probe("the internet", "1.1.1.1", 443, "reachable")]
+    run = run_steps(
+        lambda *_a: (403, ""),
+        "range",
+        {"tremor.example.github.io/attack-range": "decoys"},
+        api_group="tremor.example.github.io",
+        decoy=decoy,
+        control=control,
+        steps=[STEP],
+        runner_send=send,
+        attacker_image="image",
+        pause=lambda _s: None,
+    )
+    (step,) = run.steps
+    assert step.account == f"account {DECOY_ACCOUNTS[0]}"
