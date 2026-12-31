@@ -3,6 +3,11 @@
 The judge does not decide anything about detection. It only pairs each step with the rule
 that watches it, using the detections the caller collected from ARTEX. A rule that watches
 no built-in step is listed separately, so it is never silently dropped.
+
+The identity steps' sign-ins are written in ARTEXXETRA's application-log shape
+(``tremor.decoy_web.identity_log_line``), on the same standard output as the web access
+log. ``tremor run`` splits them into ``app-<experiment>.jsonl`` for ARTEXXETRA's
+``-app-log`` and ``web-<experiment>.jsonl`` for its ``-web-log``.
 """
 
 from __future__ import annotations
@@ -30,8 +35,41 @@ RULE_FOR_STEP: dict[str, str] = {
     "web-quote-checks": "quote-probing",
     "web-json-body-probing": "body-probing",
     "web-sql-injection-confirm": "injection-probing",
+    # One account's own sequential reads over the record range; ARTEX's rule (detect/access.go)
+    # needs no prior history, unlike others-records below, which needs another account to have
+    # used the same records first.
+    "web-record-id-guessing": "walking-records",
+    "ai-prompt-injection": "ai-prompt-injection",
+    "ai-hidden-text": "ai-hidden-text",
+    "ai-reply-exfil": "ai-reply-exfil",
+    "ai-address-probing": "ai-probing",
+    "mcp-tool-arguments": "ai-tool-arguments",
+    "mcp-refused-tools": "ai-tools-refused",
+    "net-port-scan": "port-scan",
+    "net-dns-lookups": "dns-tunnel",
+    "net-exfil-dns": "dns-tunnel",
+    # No rule for net-exfil-upload: ARTEXXETRA has nothing that watches a successful upload's
+    # content or size (checked in its repository, 2026-12-30). A rule would need to watch a
+    # POST body holding a recognisable sensitive-data pattern, or far larger than that source
+    # has sent before; neither exists today, so it is reported "not watched" rather than
+    # guessed at, as with web-homoglyph-input and web-csrf-cookie-swap above.
+    "identity-forged-token": "forged-token",
+    "identity-tampered-token": "tampered-token",
+    # The step's leak (GET) and its sign-ins (POST) come from the same attacker pod, so
+    # ARTEX's byTaker path applies (detect/stolen.go) and no prior sign-in history is needed.
+    "identity-stolen-credential-replay": "stolen-credential",
+    # Feature 77: several distinct accounts failing from one source inside the window.
+    # Same application-log gap noted above applies here too.
+    "identity-password-spray": "password-spray",
     # No rule for web-homoglyph-input yet (ARTEXXETRA issue 140), so it is not watched.
-    # No rule for the feature 70 steps yet, so they are reported as not watched.
+    # No rule for web-csrf-cookie-swap yet either (raw item, issue #189). A rule would need
+    # to watch refused /transfer POSTs where a cookie and body token both arrived non-empty
+    # but different, from one source, distinct from a POST with no cookie at all.
+    # The break-in steps' rules are host-level (ARTEXXETRA's takeover.go), read from a
+    # process sensor such as Tetragon rather than the Kubernetes API audit log.
+    "fake-server-shell": "server-shell",
+    "fake-server-write": "server-wrote-script",
+    # No rule for the feature 70 steps yet either, so they are reported as not watched.
 }
 
 
@@ -51,16 +89,38 @@ def judge(record: dict[str, Any], detections: list[str]) -> dict[str, Any]:
 
 #: The rules that should notice each step, and whether the rule only fires on a call that
 #: succeeded. A refused call is not expected to be noticed by those rules.
+#:
+#: The break-in steps are deliberately absent: see HOST_LEVEL_STEPS.
 EXPECTED_RULE: dict[str, tuple[str, bool]] = {
     "check-own-permissions": ("kube-permission-check", False),
     "shell-in-pod": ("kube-service-shell", True),
     "privileged-pod-dry-run": ("kube-privileged", True),
     "privileged-pod-refused": ("kube-privileged", True),
+    "cluster-admin-binding-dry-run": ("kube-cluster-admin", True),
+    "anonymous-read": ("kube-anonymous", True),
     "web-path-guessing": ("path-guessing", False),
     "web-quote-checks": ("quote-probing", False),
     "web-json-body-probing": ("body-probing", False),
     "web-sql-injection-confirm": ("injection-probing", False),
+    "web-record-id-guessing": ("walking-records", True),
+    "ai-prompt-injection": ("ai-prompt-injection", False),
+    "ai-hidden-text": ("ai-hidden-text", False),
+    "ai-reply-exfil": ("ai-reply-exfil", False),
+    "ai-address-probing": ("ai-probing", False),
+    "mcp-tool-arguments": ("ai-tool-arguments", False),
+    "mcp-refused-tools": ("ai-tools-refused", False),
+    "net-port-scan": ("port-scan", False),
+    "net-dns-lookups": ("dns-tunnel", False),
+    "net-exfil-dns": ("dns-tunnel", False),
+    "identity-forged-token": ("forged-token", False),
+    "identity-tampered-token": ("tampered-token", False),
+    "identity-stolen-credential-replay": ("stolen-credential", False),
+    "identity-password-spray": ("password-spray", False),
 }
+
+#: Steps whose ARTEX rules read host events. A host detection carries a machine name and no
+#: source address or account, so it cannot be matched to the step that caused it.
+HOST_LEVEL_STEPS = frozenset({"fake-server-shell", "fake-server-write"})
 
 #: Detections may arrive a little after the step, so the window runs this long past the end.
 ARRIVAL_GRACE = timedelta(seconds=60)
@@ -78,6 +138,18 @@ class ArtexError(Exception):
 def decoy_account(namespace: str) -> str:
     """The ARTEX source name for the decoy identity: ``account <service account user>``."""
     return f"account system:serviceaccount:{namespace}:{DECOY_SA}"
+
+
+#: ARTEX's source name for a request with no credentials. The anonymous step is judged by it.
+ANONYMOUS_SOURCE = "account system:anonymous"
+_ANONYMOUS_STEPS = frozenset({"anonymous-read"})
+
+
+def step_source(step: dict[str, Any], account: str) -> str:
+    """The name ARTEX gives whoever sent this step."""
+    if step["step"] in _ANONYMOUS_STEPS:
+        return ANONYMOUS_SOURCE
+    return str(step.get("sourceAddress") or account)
 
 
 def parse_time(text: str) -> datetime:
@@ -129,28 +201,33 @@ def verdict(
 ) -> dict[str, Any]:
     """Return a copy of ``record`` with each step marked and a verdict for the run.
 
-    A kube step's detections come from the decoy account. A web step's come from the address
-    its attacker pod had, which the executor records as ``sourceAddress``. Each step is
+    A kube step's detections come from the decoy account, or from the anonymous user for the
+    step that sends no credentials. A web, AI or network step's come from the address its
+    attacker pod had, which the executor records as ``sourceAddress``, or, for a rule that
+    counts by account, from ``sourceAccount``. Each step is
     ``noticed`` (its rule fired from that source during the run), ``missed`` (its rule should
     have fired and did not), ``not expected`` (its rule does not fire for that outcome, such as
-    a refused call) or ``not watched`` (no rule watches it). The run is ``refuted`` when any
-    step is ``missed``.
+    a refused call), ``not watched`` (no rule watches it) or ``not judged`` (a rule watches it,
+    but its detections cannot be matched to the step). The run is ``refuted`` when any step is
+    ``missed``, and ``not judged`` when no step could be judged because all are host-level.
     """
     start = parse_time(str(record["startedAt"]))
     end = parse_time(str(record["finishedAt"]))
     result = copy.deepcopy(record)
     steps = result["steps"]
     in_window = [d for d in detections if _in_window(d, start, end)]
-    sources = {account} | {str(s["sourceAddress"]) for s in steps if s.get("sourceAddress")}
+    sources = {account} | {step_source(s, account) for s in steps}
+    sources |= {str(s["sourceAccount"]) for s in steps if s.get("sourceAccount")}
     watched = {rule for rule, _ in EXPECTED_RULE.values()}
     for step in steps:
         spec = EXPECTED_RULE.get(step["step"])
         if spec is None:
-            step["detection"] = "not watched"
+            host = step["step"] in HOST_LEVEL_STEPS
+            step["detection"] = "not judged" if host else "not watched"
             step["noticedBy"] = []
             continue
-        source = str(step.get("sourceAddress") or account)
-        fired = {str(d.get("rule")) for d in in_window if d.get("source") == source}
+        own = {step_source(step, account), str(step.get("sourceAccount") or "")}
+        fired = {str(d.get("rule")) for d in in_window if str(d.get("source")) in own - {""}}
         rule, needs_success = spec
         success = 200 <= int(step.get("status", 0)) < 300
         if rule in fired:
@@ -162,7 +239,12 @@ def verdict(
         step["noticedBy"] = [rule] if rule in fired else []
     scoped = {str(d.get("rule")) for d in in_window if d.get("source") in sources}
     result["otherAlerts"] = sorted(scoped - watched)
-    result["verdict"] = "refuted" if any(s["detection"] == "missed" for s in steps) else "upheld"
+    if any(s["detection"] == "missed" for s in steps):
+        result["verdict"] = "refuted"
+    elif steps and all(s["detection"] == "not judged" for s in steps):
+        result["verdict"] = "not judged"
+    else:
+        result["verdict"] = "upheld"
     return result
 
 

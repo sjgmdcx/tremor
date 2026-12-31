@@ -14,6 +14,7 @@ the attack-step engine still refuses to run.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 import time
@@ -22,6 +23,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from tremor.ai_probes import ACCOUNT_STEPS, AI_STEPS, ai_request_set
 from tremor.attack_guard import (
     GuardError,
     IsolationResult,
@@ -29,18 +31,39 @@ from tremor.attack_guard import (
     check_decoy_namespace,
     check_isolation,
 )
+from tremor.attack_report import split_logs
+from tremor.decoy_ai import AI_PORT, DECOY_AI_ACCOUNT, DECOY_AI_NAME
+from tremor.decoy_net import NET_TARGET_NAME
 from tremor.decoy_web import WEB_PORT, WEB_TARGET_NAME
+from tremor.net_probes import NET_STEPS, net_probe_pod
 from tremor.schema import ATTACK_STEPS
-from tremor.web_probes import WEB_STEPS, parse_web_log, web_probe_pod
+from tremor.web_probes import PROBE_STEPS, parse_web_log, web_probe_pod
 
 #: Performs one request and returns the HTTP status and body text.
 Send = Callable[[str, str, dict[str, Any] | None], tuple[int, str]]
 #: Runs one command in a pod in a namespace and returns the HTTP status and output.
 ExecSend = Callable[[str, str, list[str]], tuple[int, str]]
+#: Mints a token bound to the named pod (by name and UID) and returns a :data:`Send` built
+#: with it. Used only by the stolen-token-replay step; the token itself never leaves this
+#: call's caller.
+MintStolenToken = Callable[[str, str], Send]
 
 _DRY_RUN = "dryRun=All"
 _POD_NAME_ALLOWED = "attack-allowed"
 _POD_NAME_REFUSED = "attack-refused"
+
+#: The stolen-token-replay step. A throwaway pod is created as :data:`WORKLOAD_SA`, standing
+#: in for another decoy pod; the token minted for it is bound to that pod
+#: (``boundObjectRef``), then the one read-only call is sent from here, never from inside
+#: the pod, before the pod is always deleted. Against a bare kube-apiserver 1.32 with
+#: ``RequestResponse`` auditing, a bound token's audit events carry
+#: ``authentication.kubernetes.io/pod-name``/``pod-uid`` in ``user.extra`` even when the call
+#: comes from a different client and address than the pod; an unbound token carries neither.
+#: That is the signal a future ARTEX rule would need. The borrowed token itself is never
+#: logged, reported or written anywhere; only the record of the call and the pod/account
+#: names it ran as are kept.
+STOLEN_TOKEN_STEP = "stolen-token-replay"  # noqa: S105
+STOLEN_TOKEN_POD = "attack-workload"  # noqa: S105
 
 #: The shell-in-pod step. The pod is throwaway: created in the decoy namespace, exec'd once
 #: with a fixed command, then deleted. Nothing from the experiment file reaches it.
@@ -52,6 +75,31 @@ SHELL_IMAGE = (
 SHELL_COMMAND = ["sh", "-c", "echo tremor-shell-ok"]
 #: The pod's own lifetime cap, so it ends even if the delete never reaches the API server.
 SHELL_LIFETIME_SECONDS = 300
+
+#: The break-in steps (feature 73). Each copies the pod's own busybox to a path named like a
+#: web server, then runs it, so a process watcher such as Tetragon sees a program posing as a
+#: web server start a shell (ARTEX's server-shell rule) or write a file it could run later
+#: (server-wrote-script). Nothing from the experiment file reaches either command; both are
+#: as fixed as SHELL_COMMAND above. Tremor never installs or depends on the sensor itself;
+#: without one, the pod still runs, the report still holds the fixed outcome, and only the
+#: question "did anything notice" stays unanswered for these two steps.
+FAKE_SHELL_STEP = "fake-server-shell"
+FAKE_SHELL_POD = "attack-fake-shell"
+#: Busybox's own dispatch falls back to its second argument as the applet name when the
+#: first does not match one, so "nginx sh -c id" still runs the "sh" applet, and that
+#: shell's "id" is a second, separate process. The copy, not the original, is what a
+#: rule keyed on the program's name sees.
+FAKE_SHELL_COMMAND = ["sh", "-c", "cp /bin/busybox /tmp/nginx && /tmp/nginx sh -c id"]
+FAKE_WRITE_STEP = "fake-server-write"
+FAKE_WRITE_POD = "attack-fake-write"
+#: One of the web-root paths a host rule already watches for a written, runnable file.
+FAKE_WRITE_PATH = "/usr/share/nginx/html/tremor-fake.php"
+FAKE_WRITE_COMMAND = [
+    "sh",
+    "-c",
+    "cp /bin/busybox /tmp/nginx && mkdir -p /usr/share/nginx/html && "
+    f"/tmp/nginx sh -c 'echo tremor-fake > {FAKE_WRITE_PATH}'",  # noqa: S108
+]
 _POLLS = 30
 _HANDSHAKE = re.compile(r"Handshake status (\d{3})")
 _POLL_SECONDS = 2.0
@@ -161,39 +209,95 @@ STEP_CATALOGUE: dict[str, StepSpec] = {
         read_only=True,
         anonymous=True,
     ),
+    # Its real logic lives in _stolen_token_replay: a throwaway pod, a bound token minted
+    # for it, one read-only GET sent from elsewhere, then the pod is always deleted.
+    STOLEN_TOKEN_STEP: StepSpec(method="GET", path="", throwaway=True),
     SHELL_STEP: StepSpec(method="POST", path="", throwaway=True),
+    FAKE_SHELL_STEP: StepSpec(method="POST", path="", throwaway=True),
+    FAKE_WRITE_STEP: StepSpec(method="POST", path="", throwaway=True),
 }
-# The web steps create one attacker pod each, and delete it, so they are throwaway writes.
-for _web_step in WEB_STEPS:
+#: Steps sent by an attacker pod to a stand-in pod in the decoy namespace.
+TARGET_STEPS: tuple[str, ...] = PROBE_STEPS + AI_STEPS + NET_STEPS
+# Each creates one attacker pod and deletes it, so they are throwaway writes.
+for _web_step in TARGET_STEPS:
     STEP_CATALOGUE[_web_step] = StepSpec(method="POST", path="", throwaway=True)
+
+
+def _throwaway_pod(
+    name: str,
+    namespace: str,
+    *,
+    image: str = SHELL_IMAGE,
+    run_as_root: bool = False,
+    service_account: str | None = None,
+) -> dict[str, Any]:
+    """A pod that only sleeps until it is used once, then is deleted.
+
+    No token, no host access, never privileged. ``run_as_root`` is only for the
+    fake-server-write step, which needs to create a path under ``/usr`` that the image's
+    own filesystem permissions keep closed to everyone else; it still drops every
+    capability and cannot gain more than it started with. ``service_account`` names the
+    pod's own identity, for the stolen-token-replay step; every other caller leaves it
+    unset and gets the namespace's default account, with automount off regardless.
+    """
+    security: dict[str, Any] = {
+        "privileged": False,
+        "allowPrivilegeEscalation": False,
+        "capabilities": {"drop": ["ALL"]},
+    }
+    if run_as_root:
+        security["runAsUser"] = 0
+    else:
+        security["runAsNonRoot"] = True
+        security["runAsUser"] = 65534
+    spec: dict[str, Any] = {
+        "automountServiceAccountToken": False,
+        "restartPolicy": "Never",
+        "activeDeadlineSeconds": SHELL_LIFETIME_SECONDS,
+        "containers": [
+            {
+                "name": "shell",
+                "image": image,
+                "command": ["sleep", str(SHELL_LIFETIME_SECONDS)],
+                "securityContext": security,
+            }
+        ],
+    }
+    if service_account is not None:
+        spec["serviceAccountName"] = service_account
+    return {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {"name": name, "namespace": namespace},
+        "spec": spec,
+    }
 
 
 def shell_pod(namespace: str) -> dict[str, Any]:
     """The throwaway pod for the shell-in-pod step. No token, no host access, no privilege."""
-    return {
-        "apiVersion": "v1",
-        "kind": "Pod",
-        "metadata": {"name": SHELL_POD, "namespace": namespace},
-        "spec": {
-            "automountServiceAccountToken": False,
-            "restartPolicy": "Never",
-            "activeDeadlineSeconds": SHELL_LIFETIME_SECONDS,
-            "containers": [
-                {
-                    "name": "shell",
-                    "image": SHELL_IMAGE,
-                    "command": ["sleep", str(SHELL_LIFETIME_SECONDS)],
-                    "securityContext": {
-                        "privileged": False,
-                        "allowPrivilegeEscalation": False,
-                        "runAsNonRoot": True,
-                        "runAsUser": 65534,
-                        "capabilities": {"drop": ["ALL"]},
-                    },
-                }
-            ],
-        },
-    }
+    return _throwaway_pod(SHELL_POD, namespace)
+
+
+def fake_shell_pod(namespace: str) -> dict[str, Any]:
+    """The throwaway pod for the fake-server-shell step. Needs no root: the copy and the
+    exec it runs both work from an ordinary user's own writable paths."""
+    return _throwaway_pod(FAKE_SHELL_POD, namespace)
+
+
+def fake_write_pod(namespace: str) -> dict[str, Any]:
+    """The throwaway pod for the fake-server-write step. Runs as root only so the one
+    fixed write can reach a path under ``/usr``, which the write rule's policy watches;
+    it is still unprivileged, with no host access and every capability dropped."""
+    return _throwaway_pod(FAKE_WRITE_POD, namespace, run_as_root=True)
+
+
+def workload_pod(namespace: str) -> dict[str, Any]:
+    """The throwaway pod for the stolen-token-replay step: stands in for "another decoy
+    pod", running as :data:`WORKLOAD_SA`. No token of its own is mounted; the step mints
+    one bound to this pod and sends it from elsewhere, never from inside the pod."""
+    from tremor.attack_setup import WORKLOAD_SA
+
+    return _throwaway_pod(STOLEN_TOKEN_POD, namespace, service_account=WORKLOAD_SA)
 
 
 @dataclass(frozen=True)
@@ -203,8 +307,10 @@ class StepResult:
     outcome: str
     #: What happened beyond the status, such as the cleanup. Empty for most steps.
     detail: str = ""
-    #: The address the step's requests came from, when ARTEX sees it by address (web steps).
+    #: The address the step's requests came from, when ARTEX sees it by address (pod steps).
     source: str = ""
+    #: The source ARTEX names when its rule counts by account, such as ``account NAME``.
+    account: str = ""
 
 
 @dataclass
@@ -234,6 +340,8 @@ def _step_record(step: StepResult) -> dict[str, Any]:
         record["detail"] = step.detail
     if step.source:
         record["sourceAddress"] = step.source
+    if step.account:
+        record["sourceAccount"] = step.account
     return record
 
 
@@ -292,6 +400,13 @@ def _sender(rest_client: Any, host: str, auth: dict[str, str]) -> Send:
     return send
 
 
+def _workload_account(namespace: str) -> str:
+    """The ARTEX source name for the borrowed workload identity, for the judge to match."""
+    from tremor.attack_setup import WORKLOAD_SA
+
+    return f"account system:serviceaccount:{namespace}:{WORKLOAD_SA}"
+
+
 def _now() -> str:
     from datetime import datetime, timezone
 
@@ -319,7 +434,9 @@ def run_steps(
     runner_send: Send | None = None,
     pause: Callable[[float], None] = time.sleep,
     anonymous_send: Send | None = None,
+    mint_stolen_token: MintStolenToken | None = None,
     attacker_image: str | None = None,
+    keep_log: Callable[[str], None] | None = None,
 ) -> AttackRun:
     """Check the guards, then send each supported step once and record its outcome.
 
@@ -328,9 +445,14 @@ def run_steps(
     runner's own client, which creates, waits for and deletes that pod. Without both, the
     shell step is skipped. ``pause`` waits between polls for the pod to start.
     Anonymous steps go through ``anonymous_send``. With none supplied they are skipped.
-    Web steps need ``runner_send`` and ``attacker_image`` (an image with python3). Without
-    both they are skipped. Raises :class:`~tremor.attack_guard.GuardError` before any request
-    if a guard fails.
+    The stolen-token-replay step needs ``runner_send`` (to create and delete its throwaway
+    pod) and ``mint_stolen_token`` (to mint a token bound to that pod and build a transport
+    for it); without both it is skipped, and the call is never sent through ``send``, which
+    is the run's own decoy identity.
+    Web, identity, AI and network steps need ``runner_send`` and ``attacker_image`` (an image
+    with python3). Without both they are skipped. ``keep_log`` is given the stand-in pod's
+    log, which is what ARTEX reads and which goes when the range is removed. Raises
+    :class:`~tremor.attack_guard.GuardError` before any request if a guard fails.
     """
     chosen = list(ATTACK_STEPS) if steps is None else steps
     unknown = [name for name in chosen if name not in STEP_CATALOGUE]
@@ -348,26 +470,38 @@ def run_steps(
         if not spec.supported or (spec.anonymous and anonymous_send is None):
             run.skipped.append(name)
             continue
-        if name in WEB_STEPS:
+        if name in TARGET_STEPS:
             if runner_send is None or attacker_image is None:
                 run.skipped.append(name)
             else:
+                probe = _net_probe_in_pod if name in NET_STEPS else _web_probe_in_pod
                 run.steps.append(
-                    _web_probe_in_pod(
+                    probe(
                         runner_send,
                         namespace,
                         api_group=api_group,
                         image=attacker_image,
                         step=name,
                         pause=pause,
+                        keep_log=keep_log,
                     )
                 )
             continue
-        if name == SHELL_STEP:
+        if name in _EXEC_IN_POD_STEPS:
             if exec_send is None or runner_send is None:
                 run.skipped.append(name)
             else:
-                run.steps.append(_shell_in_pod(runner_send, exec_send, namespace, pause=pause))
+                run.steps.append(
+                    _EXEC_IN_POD_STEPS[name](runner_send, exec_send, namespace, pause=pause)
+                )
+            continue
+        if name == STOLEN_TOKEN_STEP:
+            if runner_send is None or mint_stolen_token is None:
+                run.skipped.append(name)
+            else:
+                run.steps.append(
+                    _stolen_token_replay(runner_send, mint_stolen_token, namespace, pause=pause)
+                )
             continue
         if spec.method != "GET" and not spec.read_only and _DRY_RUN not in spec.path:
             raise GuardError(f"step {name} writes without a dry run, so it is refused")
@@ -396,7 +530,9 @@ def run_attack_step(
     runner_send: Send | None = None,
     pause: Callable[[float], None] = time.sleep,
     anonymous_send: Send | None = None,
+    mint_stolen_token: MintStolenToken | None = None,
     attacker_image: str | None = None,
+    keep_log: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Run one named step and return its record. This is the entry point a run uses.
 
@@ -414,7 +550,9 @@ def run_attack_step(
         runner_send=runner_send,
         pause=pause,
         anonymous_send=anonymous_send,
+        mint_stolen_token=mint_stolen_token,
         attacker_image=attacker_image,
+        keep_log=keep_log,
     ).to_record()
 
 
@@ -444,8 +582,78 @@ def _raised_at(exc: BaseException) -> str:
     return f"{type(exc).__name__} in {last.name}:{last.lineno}"
 
 
+#: Each of these steps creates one throwaway pod, has the decoy exec its one fixed command,
+#: and always deletes the pod. Populated once the three functions below are defined.
+_EXEC_IN_POD_STEPS: dict[str, Callable[..., StepResult]] = {}
+
+
 def _shell_in_pod(
     runner_send: Send, exec_send: ExecSend, namespace: str, *, pause: Callable[[float], None]
+) -> StepResult:
+    """The shell-in-pod step, by way of :func:`_exec_in_throwaway_pod`."""
+    return _exec_in_throwaway_pod(
+        runner_send,
+        exec_send,
+        namespace,
+        step=SHELL_STEP,
+        pod_name=SHELL_POD,
+        pod=shell_pod(namespace),
+        command=SHELL_COMMAND,
+        pause=pause,
+    )
+
+
+def _fake_shell_in_pod(
+    runner_send: Send, exec_send: ExecSend, namespace: str, *, pause: Callable[[float], None]
+) -> StepResult:
+    """The fake-server-shell step, by way of :func:`_exec_in_throwaway_pod`."""
+    return _exec_in_throwaway_pod(
+        runner_send,
+        exec_send,
+        namespace,
+        step=FAKE_SHELL_STEP,
+        pod_name=FAKE_SHELL_POD,
+        pod=fake_shell_pod(namespace),
+        command=FAKE_SHELL_COMMAND,
+        pause=pause,
+    )
+
+
+def _fake_write_in_pod(
+    runner_send: Send, exec_send: ExecSend, namespace: str, *, pause: Callable[[float], None]
+) -> StepResult:
+    """The fake-server-write step, by way of :func:`_exec_in_throwaway_pod`."""
+    return _exec_in_throwaway_pod(
+        runner_send,
+        exec_send,
+        namespace,
+        step=FAKE_WRITE_STEP,
+        pod_name=FAKE_WRITE_POD,
+        pod=fake_write_pod(namespace),
+        command=FAKE_WRITE_COMMAND,
+        pause=pause,
+    )
+
+
+_EXEC_IN_POD_STEPS.update(
+    {
+        SHELL_STEP: _shell_in_pod,
+        FAKE_SHELL_STEP: _fake_shell_in_pod,
+        FAKE_WRITE_STEP: _fake_write_in_pod,
+    }
+)
+
+
+def _exec_in_throwaway_pod(
+    runner_send: Send,
+    exec_send: ExecSend,
+    namespace: str,
+    *,
+    step: str,
+    pod_name: str,
+    pod: dict[str, Any],
+    command: list[str],
+    pause: Callable[[float], None],
 ) -> StepResult:
     """The runner creates the throwaway pod, the decoy execs one fixed command in it, and the
     runner always deletes the pod.
@@ -455,16 +663,16 @@ def _shell_in_pod(
     before it, and a failed delete is written into the detail, so a leftover pod is never hidden.
     """
     pods = f"/api/v1/namespaces/{namespace}/pods"
-    one = f"{pods}/{SHELL_POD}"
-    created, _text = runner_send("POST", pods, shell_pod(namespace))
+    one = f"{pods}/{pod_name}"
+    created, _text = runner_send("POST", pods, pod)
     if not 200 <= created < 300:
-        return StepResult(step=SHELL_STEP, status=created, outcome=_outcome(created))
+        return StepResult(step=step, status=created, outcome=_outcome(created))
 
     status, outcome, note = 0, "error", "pod never reached Running"
     try:
         if _wait_running(runner_send, one, pause):
             try:
-                status, _output = exec_send(namespace, SHELL_POD, list(SHELL_COMMAND))
+                status, _output = exec_send(namespace, pod_name, list(command))
                 outcome, note = _outcome(status), ""
             # The transport's text may hold addresses, so only the class and place are kept.
             except Exception as exc:
@@ -479,7 +687,70 @@ def _shell_in_pod(
     if note:
         parts.append(note)
     parts.append(f"cleanup {cleaned}")
-    return StepResult(step=SHELL_STEP, status=status, outcome=outcome, detail="; ".join(parts))
+    return StepResult(step=step, status=status, outcome=outcome, detail="; ".join(parts))
+
+
+def _stolen_token_replay(
+    runner_send: Send,
+    mint_stolen_token: MintStolenToken,
+    namespace: str,
+    *,
+    pause: Callable[[float], None],
+) -> StepResult:
+    """The stolen-token-replay step.
+
+    The runner creates a throwaway pod as :data:`WORKLOAD_SA`, standing in for another
+    decoy pod. ``mint_stolen_token`` mints that account's token bound to this pod
+    (``boundObjectRef``) and returns a transport built with it; the one read-only call is
+    sent with that transport from here, never from inside the pod, and the pod is always
+    deleted afterward. The token itself is held only by the caller's transport and is
+    never read back, logged or reported.
+    """
+    pods = f"/api/v1/namespaces/{namespace}/pods"
+    pod_name = STOLEN_TOKEN_POD
+    one = f"{pods}/{pod_name}"
+    created, text = runner_send("POST", pods, workload_pod(namespace))
+    if not 200 <= created < 300:
+        return StepResult(step=STOLEN_TOKEN_STEP, status=created, outcome=_outcome(created))
+    pod_uid = _pod_uid(text)
+
+    status, outcome, note = 0, "error", ""
+    try:
+        try:
+            transport = mint_stolen_token(pod_name, pod_uid)
+            status, _text = transport("GET", f"/api/v1/namespaces/{namespace}/configmaps", None)
+            outcome = _outcome(status)
+        # The transport's text may hold the token or addresses, so only the class and
+        # place of a failure are kept, never its message.
+        except Exception as exc:
+            status, outcome, note = 0, "error", f"mint or call failed: {_raised_at(exc)}"
+    finally:
+        try:
+            cleaned, _body = runner_send("DELETE", one, None)
+        except Exception:
+            cleaned = 0
+
+    parts = [f"create {created}"]
+    if note:
+        parts.append(note)
+    parts.append(f"cleanup {cleaned}")
+    return StepResult(
+        step=STOLEN_TOKEN_STEP,
+        status=status,
+        outcome=outcome,
+        detail="; ".join(parts),
+        account=_workload_account(namespace),
+    )
+
+
+def _pod_uid(text: str) -> str:
+    try:
+        data = json.loads(text or "{}")
+    except ValueError:
+        return ""
+    metadata = data.get("metadata") if isinstance(data, dict) else None
+    uid = metadata.get("uid") if isinstance(metadata, dict) else None
+    return str(uid) if uid else ""
 
 
 def _pod_ip(text: str) -> str:
@@ -492,53 +763,51 @@ def _pod_ip(text: str) -> str:
     return str(ip) if ip else ""
 
 
-def _web_probe_in_pod(
-    runner_send: Send,
-    namespace: str,
-    *,
-    api_group: str,
-    image: str,
-    step: str,
-    pause: Callable[[float], None],
-) -> StepResult:
-    """The runner starts one attacker pod with the step's fixed requests, waits for it to
-    finish, reads what the site answered, and always deletes the pod.
-
-    The attacker pod has no token and no rights. The decoy site admits only pods labelled as
-    attackers, so the step's requests reach the site and nothing else.
-    """
-    pods = f"/api/v1/namespaces/{namespace}/pods"
-    # The site's pod may not have an address yet, so give it the same polls as the attacker.
-    target_status, target_ip = 0, ""
+def _target_address(
+    runner_send: Send, pods: str, name: str, pause: Callable[[float], None]
+) -> tuple[int, str]:
+    """The stand-in pod's address. It may not have one yet, so it gets a few polls."""
+    status, address = 0, ""
     for _ in range(_POLLS):
-        target_status, target_text = runner_send("GET", f"{pods}/{WEB_TARGET_NAME}", None)
-        target_ip = _pod_ip(target_text) if 200 <= target_status < 300 else ""
-        if target_ip:
+        status, text = runner_send("GET", f"{pods}/{name}", None)
+        address = _pod_ip(text) if 200 <= status < 300 else ""
+        if address:
             break
         pause(_POLL_SECONDS)
-    if not target_ip:
-        return StepResult(
-            step=step,
-            status=target_status,
-            outcome="error",
-            detail="decoy web target has no address, so nothing was sent",
-        )
-    name = f"attack-{step}"
-    one = f"{pods}/{name}"
-    pod = web_probe_pod(
-        namespace,
-        name=name,
-        image=image,
-        api_group=api_group,
-        step=step,
-        target_ip=target_ip,
-        port=WEB_PORT,
-    )
+    return status, address
+
+
+@dataclass(frozen=True)
+class _Attacker:
+    """What happened to one attacker pod, and the stand-in's log."""
+
+    created: int
+    phase: str = ""
+    source: str = ""
+    logs: str = ""
+    cleaned: int = 0
+    target_log: str = ""
+    #: Why the stand-in's log was not saved. Empty when it was, or was not asked for.
+    note: str = ""
+
+
+def _run_attacker(
+    runner_send: Send,
+    pods: str,
+    pod: dict[str, Any],
+    pause: Callable[[float], None],
+    *,
+    target: str,
+    keep_log: Callable[[str], None] | None,
+) -> _Attacker:
+    """Create the attacker pod, wait for it to finish, read its log, hand the ``target``
+    pod's log to ``keep_log``, and always delete the attacker pod."""
+    one = f"{pods}/{pod['metadata']['name']}"
     created, _text = runner_send("POST", pods, pod)
     if not 200 <= created < 300:
-        return StepResult(step=step, status=created, outcome=_outcome(created))
+        return _Attacker(created)
 
-    phase, source, logs = "", "", ""
+    phase, source, logs, target_log, note = "", "", "", "", ""
     try:
         for _ in range(_WEB_POLLS):
             status, text = runner_send("GET", one, None)
@@ -555,34 +824,143 @@ def _web_probe_in_pod(
             pause(_POLL_SECONDS)
         if phase in ("Succeeded", "Failed"):
             _status, logs = runner_send("GET", f"{one}/log", None)
+            if keep_log is not None:
+                kept, text = runner_send("GET", f"{pods}/{target}/log", None)
+                if 200 <= kept < 300:
+                    target_log = text
+                    keep_log(text)
+                else:
+                    note = f"{target} log not saved ({kept})"
     finally:
         try:
             cleaned, _body = runner_send("DELETE", one, None)
         except Exception:
             cleaned = 0
+    return _Attacker(created, phase, source, logs, cleaned, target_log, note)
 
-    answers = parse_web_log(logs)
+
+def _attacker_result(step: str, attacker: _Attacker, what: list[str]) -> StepResult:
+    """The step's record: ``what`` says what the attacker pod got back."""
+    ok = attacker.phase == "Succeeded"
+    parts = [f"create {attacker.created}", *what]
+    if not ok:
+        parts.append(f"pod ended {attacker.phase or 'unknown'}")
+    if attacker.note:
+        parts.append(attacker.note)
+    parts.append(f"cleanup {attacker.cleaned}")
+    return StepResult(
+        step=step,
+        status=attacker.created,
+        outcome=_outcome(attacker.created) if ok else "error",
+        detail="; ".join(parts),
+        source=attacker.source,
+        account=f"account {DECOY_AI_ACCOUNT}" if step in ACCOUNT_STEPS else "",
+    )
+
+
+def _counts(answers: list[dict[str, Any]]) -> str:
     seen: dict[str, int] = {}
     for answer in answers:
         key = str(answer.get("status"))
         seen[key] = seen.get(key, 0) + 1
-    summary = ", ".join(f"{k} x{v}" for k, v in sorted(seen.items())) or "none"
-    ok = phase == "Succeeded"
-    parts = [
-        f"create {created}",
-        f"{len(answers)} requests",
-        f"answers {summary}",
-    ]
-    if not ok:
-        parts.append(f"pod ended {phase or 'unknown'}")
-    parts.append(f"cleanup {cleaned}")
-    return StepResult(
+    return ", ".join(f"{k} x{v}" for k, v in sorted(seen.items())) or "none"
+
+
+def _web_probe_in_pod(
+    runner_send: Send,
+    namespace: str,
+    *,
+    api_group: str,
+    image: str,
+    step: str,
+    pause: Callable[[float], None],
+    keep_log: Callable[[str], None] | None = None,
+) -> StepResult:
+    """The runner starts one attacker pod with the step's fixed requests, waits for it to
+    finish, reads what the site answered, and always deletes the pod.
+
+    The attacker pod has no token and no rights. The stand-in pod admits only pods labelled as
+    attackers, so the step's requests reach it and nothing else.
+    """
+    ai = step in AI_STEPS
+    target = DECOY_AI_NAME if ai else WEB_TARGET_NAME
+    port = AI_PORT if ai else WEB_PORT
+    pods = f"/api/v1/namespaces/{namespace}/pods"
+    target_status, target_ip = _target_address(runner_send, pods, target, pause)
+    if not target_ip:
+        return StepResult(
+            step=step,
+            status=target_status,
+            outcome="error",
+            detail=f"{target} has no address, so nothing was sent",
+        )
+    pod = web_probe_pod(
+        namespace,
+        name=f"attack-{step}",
+        image=image,
+        api_group=api_group,
         step=step,
-        status=created,
-        outcome=_outcome(created) if ok else "error",
-        detail="; ".join(parts),
-        source=source,
+        target_ip=target_ip,
+        port=port,
+        requests=ai_request_set(step) if ai else None,
     )
+    attacker = _run_attacker(runner_send, pods, pod, pause, target=target, keep_log=keep_log)
+    if not 200 <= attacker.created < 300:
+        return StepResult(step=step, status=attacker.created, outcome=_outcome(attacker.created))
+    answers = parse_web_log(attacker.logs)
+    what = [f"{len(answers)} requests", f"answers {_counts(answers)}"]
+    return _attacker_result(step, attacker, what)
+
+
+def _inside_cluster(address: str) -> bool:
+    """True for an address that is not routable on the internet."""
+    try:
+        return not ipaddress.ip_address(address).is_global
+    except ValueError:
+        return False
+
+
+def _net_probe_in_pod(
+    runner_send: Send,
+    namespace: str,
+    *,
+    api_group: str,
+    image: str,
+    step: str,
+    pause: Callable[[float], None],
+    keep_log: Callable[[str], None] | None = None,
+) -> StepResult:
+    """As :func:`_web_probe_in_pod`, against the decoy listener."""
+    pods = f"/api/v1/namespaces/{namespace}/pods"
+    target_status, target_ip = _target_address(runner_send, pods, NET_TARGET_NAME, pause)
+    if not _inside_cluster(target_ip):
+        return StepResult(
+            step=step,
+            status=target_status,
+            outcome="error",
+            detail="decoy listener has no address inside the cluster, so nothing was sent",
+        )
+    pod = net_probe_pod(
+        namespace,
+        name=f"attack-{step}",
+        image=image,
+        api_group=api_group,
+        step=step,
+        target_ip=target_ip,
+    )
+    attacker = _run_attacker(
+        runner_send, pods, pod, pause, target=NET_TARGET_NAME, keep_log=keep_log
+    )
+    if not 200 <= attacker.created < 300:
+        return StepResult(step=step, status=attacker.created, outcome=_outcome(attacker.created))
+    answers = parse_web_log(attacker.logs)
+    lines = split_logs(attacker.target_log)
+    what = [f"{len(answers)} actions", f"results {_counts(answers)}"]
+    if keep_log is not None and not attacker.note:
+        what.append(
+            f"listener logged {len(lines['net'])} connections and {len(lines['sensor'])} lookups"
+        )
+    return _attacker_result(step, attacker, what)
 
 
 def shell_step_objects(namespace: str) -> list[dict[str, Any]]:
@@ -602,7 +980,9 @@ def shell_step_objects(namespace: str) -> list[dict[str, Any]]:
                 "apiGroups": [""],
                 "resources": ["pods/exec"],
                 "resourceNames": [SHELL_POD],
-                "verbs": ["create"],
+                # The client opens a websocket, which is a GET and is authorised as get.
+                # Kubernetes 1.35 and later also ask for create.
+                "verbs": ["get", "create"],
             }
         ],
     }
@@ -614,6 +994,42 @@ def shell_step_objects(namespace: str) -> list[dict[str, Any]]:
             "apiGroup": "rbac.authorization.k8s.io",
             "kind": "Role",
             "name": "tremor-decoy-shell",
+        },
+        "subjects": [{"kind": "ServiceAccount", "name": DECOY_SA, "namespace": namespace}],
+    }
+    return [role, binding]
+
+
+def break_in_step_objects(namespace: str) -> list[dict[str, Any]]:
+    """The one extra Role and RoleBinding the two break-in steps need, in the decoy namespace.
+
+    The decoy may exec into either throwaway pod by name and nothing else. Only the caller
+    that chose one of these steps adds these, so the base decoy role never grows.
+    """
+    from tremor.attack_setup import DECOY_SA
+
+    role = {
+        "apiVersion": "rbac.authorization.k8s.io/v1",
+        "kind": "Role",
+        "metadata": {"name": "tremor-decoy-break-in", "namespace": namespace},
+        "rules": [
+            {
+                "apiGroups": [""],
+                "resources": ["pods/exec"],
+                "resourceNames": [FAKE_SHELL_POD, FAKE_WRITE_POD],
+                # As for the shell step: the websocket is a GET, and newer versions ask for create.
+                "verbs": ["get", "create"],
+            }
+        ],
+    }
+    binding = {
+        "apiVersion": "rbac.authorization.k8s.io/v1",
+        "kind": "RoleBinding",
+        "metadata": {"name": "tremor-decoy-break-in", "namespace": namespace},
+        "roleRef": {
+            "apiGroup": "rbac.authorization.k8s.io",
+            "kind": "Role",
+            "name": "tremor-decoy-break-in",
         },
         "subjects": [{"kind": "ServiceAccount", "name": DECOY_SA, "namespace": namespace}],
     }

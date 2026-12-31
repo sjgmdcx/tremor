@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tremor.attack_judge import RULE_FOR_STEP, judge
+from tremor.attack_judge import EXPECTED_RULE, RULE_FOR_STEP, judge, verdict
 
 
 def _record() -> dict[str, object]:
@@ -27,6 +27,37 @@ def test_each_step_maps_to_the_rule_that_watches_it() -> None:
     assert RULE_FOR_STEP["privileged-pod-dry-run"] == "kube-privileged"
     assert RULE_FOR_STEP["cluster-admin-binding-dry-run"] == "kube-cluster-admin"
     assert RULE_FOR_STEP["anonymous-read"] == "kube-anonymous"
+
+
+def test_the_break_in_steps_map_to_artexs_host_rules() -> None:
+    assert RULE_FOR_STEP["fake-server-shell"] == "server-shell"
+    assert RULE_FOR_STEP["fake-server-write"] == "server-wrote-script"
+
+
+@pytest.mark.parametrize("step", ["fake-server-shell", "fake-server-write"])
+def test_a_break_in_step_is_reported_as_not_judged(step: str) -> None:
+    # ARTEXXETRA has rules for these, but its host detections carry only a machine name, so
+    # they cannot be matched to the step. "not watched" would wrongly say no rule exists.
+    assert step not in EXPECTED_RULE
+    record = {
+        "startedAt": "2026-12-30T10:00:00Z",
+        "finishedAt": "2026-12-30T10:00:05Z",
+        "steps": [{"step": step, "status": 200}],
+    }
+    result = verdict(record, [], "account x")
+    assert result["steps"][0]["detection"] == "not judged"
+    assert result["verdict"] == "not judged"
+
+
+def test_stolen_token_replay_is_not_yet_watched_by_any_artex_rule() -> None:
+    # ARTEXXETRA's Kubernetes rules (detect/kube.go) match on the action alone, never on
+    # whether the calling service account's token was used from the pod it was issued to,
+    # and its cloud-identity rules (detect/cloud.go) need a multi-day learning period that
+    # one short run never reaches. No rule distinguishes a stolen, replayed token from an
+    # ordinary call by the same account, so this is honestly "not watched" rather than
+    # mapped to a rule that would not really be testing for the theft.
+    assert "stolen-token-replay" not in RULE_FOR_STEP
+    assert "stolen-token-replay" not in EXPECTED_RULE
 
 
 def test_every_kubernetes_rule_artex_has_is_paired_with_a_step() -> None:

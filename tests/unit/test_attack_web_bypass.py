@@ -18,7 +18,8 @@ HARMLESS_METHODS = {"GET", "HEAD", "OPTIONS", "POST"}
 
 
 def _header(request: object, name: str) -> str | None:
-    for key, value in request.headers:  # type: ignore[attr-defined]
+    headers = request.headers or {}  # type: ignore[attr-defined]
+    for key, value in headers.items():
         if key.lower() == name.lower():
             return value
     return None
@@ -29,7 +30,6 @@ def test_the_two_new_steps_are_named_in_the_schema_catalogue_and_web_steps() -> 
         assert step in WEB_STEPS
         assert step in ATTACK_STEPS
         assert step in STEP_CATALOGUE
-    assert len(WEB_STEPS) == 7
 
 
 def test_every_bypass_request_carries_the_harmless_marker() -> None:
@@ -40,12 +40,13 @@ def test_every_bypass_request_carries_the_harmless_marker() -> None:
 def test_bypass_variants_rewrite_the_same_request_in_several_ways() -> None:
     requests = request_set(BYPASS)
     assert len(requests) >= 12
-    assert len({(r.method, r.path, r.headers) for r in requests}) == len(requests)
+    shapes = {(r.method, r.path, tuple(sorted((r.headers or {}).items()))) for r in requests}
+    assert len(shapes) == len(requests)
 
 
 def test_bypass_covers_each_known_rewrite_family() -> None:
     requests = request_set(BYPASS)
-    headers = {key.lower() for r in requests for key, _v in r.headers}
+    headers = {key.lower() for r in requests for key in (r.headers or {})}
     paths = [unquote(r.path) for r in requests]
     assert {"x-original-url", "x-rewrite-url", "x-http-method-override"} <= headers
     assert any("/./" in p or "/../" in p for p in paths)  # dot segments

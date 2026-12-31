@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from tremor.attack_executor import ExecSend
+from tremor.attack_executor import ExecSend, MintStolenToken
 from tremor.attack_guard import Probe, check_decoy_namespace
 from tremor.attack_report import run_and_report
 from tremor.attack_setup import NetworkLog
@@ -57,6 +57,7 @@ def run_attack_experiment(
     exec_send: ExecSend | None = None,
     runner_send: Send | None = None,
     anonymous_send: Send | None = None,
+    mint_stolen_token: MintStolenToken | None = None,
     attacker_image: str | None = None,
 ) -> Path:
     """Check the decoy namespace, run the probes, log every attempt, then run the step.
@@ -88,5 +89,6 @@ def run_attack_experiment(
         exec_send=exec_send,
         runner_send=runner_send,
         anonymous_send=anonymous_send,
+        mint_stolen_token=mint_stolen_token,
         attacker_image=attacker_image,
     )

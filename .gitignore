@@ -239,3 +239,6 @@ runner-go/bin/
 
 # Built by `make actionkit`
 tests/actionkit/bin/
+
+# Scratch scripts and notes (AGENTS.md). Removed when the work is verified.
+/tmp/

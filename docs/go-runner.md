@@ -77,7 +77,7 @@ Both runners stay, with Python as the default, while they are compared in use. E
 
 ### Reproducing the trial
 
-`tests/trial/runner-trial.sh` runs the trial on a kind cluster. Run `check` first, then `up`, then `python` and `go`, and `results` to compare. It uses the images named by the commit at the top of the script, and it does not change the runners. `down` deletes the cluster. Please post your figures on [issue 94](https://github.com/sjgmdcx/tremor/issues/94) with your cluster's Kubernetes version and platform.
+`tests/trial/runner-trial.sh` runs the trial on a kind cluster. Run `check` first, then `up`, then `python` and `go`, and `results` to compare. It uses the images named by the commit at the top of the script, and it does not change the runners. `down` deletes the cluster. Please send your figures, with your cluster's Kubernetes version and platform, in a [new issue](https://github.com/sjgmdcx/tremor/issues/new/choose).
 
 ## Working on it
 

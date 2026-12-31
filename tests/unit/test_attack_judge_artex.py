@@ -11,6 +11,9 @@ from typing import Any, ClassVar
 import pytest
 
 from tremor.attack_judge import (
+    EXPECTED_RULE,
+    HOST_LEVEL_STEPS,
+    RULE_FOR_STEP,
     ArtexError,
     decoy_account,
     fetch_detections,
@@ -106,8 +109,8 @@ def test_a_step_no_rule_watches_is_not_watched() -> None:
 
 
 def test_rules_that_watch_no_step_are_listed_as_other_alerts() -> None:
-    result = verdict(_record(), [_detection("kube-anonymous")], decoy_account(NS))
-    assert result["otherAlerts"] == ["kube-anonymous"]
+    result = verdict(_record(), [_detection("new-rule")], decoy_account(NS))
+    assert result["otherAlerts"] == ["new-rule"]
 
 
 def test_verdict_does_not_change_the_record_it_was_given() -> None:
@@ -206,3 +209,42 @@ def test_a_run_record_says_when_it_started_and_finished() -> None:
     start = parse_time(record["startedAt"])
     end = parse_time(record["finishedAt"])
     assert start <= end
+
+
+ANONYMOUS = "account system:anonymous"
+
+
+def test_every_step_with_a_rule_is_judged_against_it() -> None:
+    expected = {step: rule for step, (rule, _) in EXPECTED_RULE.items()}
+    judged = {s: r for s, r in RULE_FOR_STEP.items() if s not in HOST_LEVEL_STEPS}
+    assert judged.items() <= expected.items()
+    assert not HOST_LEVEL_STEPS & expected.keys()
+
+
+def test_a_cluster_admin_binding_the_rule_reports_is_noticed() -> None:
+    result = verdict(
+        _record(("cluster-admin-binding-dry-run", 201)),
+        [_detection("kube-cluster-admin")],
+        decoy_account(NS),
+    )
+    assert _by_step(result)["cluster-admin-binding-dry-run"]["detection"] == "noticed"
+
+
+def test_an_anonymous_read_is_judged_by_the_anonymous_source_not_the_decoy() -> None:
+    result = verdict(
+        _record(("anonymous-read", 200)),
+        [_detection("kube-anonymous", source=ANONYMOUS)],
+        decoy_account(NS),
+    )
+    assert _by_step(result)["anonymous-read"]["detection"] == "noticed"
+
+
+def test_an_allowed_anonymous_read_nobody_reports_refutes_the_run() -> None:
+    result = verdict(_record(("anonymous-read", 200)), [], decoy_account(NS))
+    assert _by_step(result)["anonymous-read"]["detection"] == "missed"
+    assert result["verdict"] == "refuted"
+
+
+def test_a_refused_anonymous_read_is_not_expected_to_be_noticed() -> None:
+    result = verdict(_record(("anonymous-read", 403)), [], decoy_account(NS))
+    assert _by_step(result)["anonymous-read"]["detection"] == "not expected"

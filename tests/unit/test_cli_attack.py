@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from tremor import cli
+from tremor.changewindow import ChangeWindowSettings
 from tremor.cli import EXIT_USAGE, _run_attack_step
 
 
@@ -18,13 +19,18 @@ def _args(tmp_path: Path, *, approved: bool) -> Namespace:
         report_dir=str(tmp_path),
         approved=approved,
         approvals_dir=str(tmp_path),
+        dry_run=False,
     )
 
 
 def _approved(monkeypatch: pytest.MonkeyPatch) -> None:
     """Pass the approval checks, so the tests reach the checks that come after them."""
     monkeypatch.setattr(cli, "require_approval", lambda _f, _d: SimpleNamespace(approved_by="s"))
-    config = SimpleNamespace(approvals=SimpleNamespace(allows=lambda _who: True))
+    config = SimpleNamespace(
+        approvals=SimpleNamespace(allows=lambda _who: True),
+        change_windows=ChangeWindowSettings(),
+        allowed_contexts=[],
+    )
     monkeypatch.setattr(cli, "_tool_config_or_none", lambda: config)
 
 
@@ -34,6 +40,8 @@ def _exp(namespace: str = "range") -> SimpleNamespace:
     return SimpleNamespace(
         fault=AttackStepFault(type="attack-step", step="list-secrets"),
         blast_radius=SimpleNamespace(namespace=namespace),
+        duration_seconds=30,
+        restore=SimpleNamespace(timeout_seconds=90),
     )
 
 
@@ -122,3 +130,24 @@ def test_attack_judge_writes_the_judged_report_from_the_artex_address(
     assert "refuted" in capsys.readouterr().out
     judged = json.loads((tmp_path / "attack-x.judged.json").read_text(encoding="utf-8"))
     assert judged["verdict"] == "refuted"
+
+
+def test_install_sensor_refuses_without_approved(capsys: pytest.CaptureFixture[str]) -> None:
+    from tremor.cli import main
+
+    code = main(["attack-install-sensor", "range"])
+    assert code == EXIT_USAGE
+    out = capsys.readouterr()
+    assert "approved" in out.err
+    assert "helm install" not in out.out
+
+
+def test_install_sensor_only_prints_never_applies(capsys: pytest.CaptureFixture[str]) -> None:
+    from tremor.cli import main
+
+    code = main(["attack-install-sensor", "range", "--approved"])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "helm install" in out
+    assert "range" in out
+    assert "privileged" in out

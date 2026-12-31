@@ -70,9 +70,12 @@ from tremor.findings import (
 )
 from tremor.killswitch import (
     KILL_SWITCH_NAME,
+    MAX_CHECK_SECONDS,
     ConfigMapSwitch,
     HaltFlag,
+    HaltWatch,
     KillSwitch,
+    KillSwitchEngaged,
     KillSwitchError,
 )
 from tremor.ledger import (
@@ -865,6 +868,28 @@ def sink_problem(args: argparse.Namespace, tool_config: ToolConfig) -> str | Non
     return _check_platforms(args)
 
 
+class _Halted(BaseException):
+    """The kill switch stopped an attack step.
+
+    A BaseException so that a step's own error handling cannot record it as a failed
+    request and carry on. Cleanup in ``finally`` blocks still runs.
+    """
+
+
+def _unless_halted(watch: HaltWatch, call: Callable[..., Any]) -> Callable[..., Any]:
+    """``call``, made only while the kill switch is off. Deletes always go through."""
+
+    def guarded(*args: Any) -> Any:
+        if not args or args[0] != "DELETE":
+            try:
+                watch.check()
+            except KillSwitchEngaged as exc:
+                raise _Halted(str(exc)) from exc
+        return call(*args)
+
+    return guarded
+
+
 def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     """Build a decoy range, run one built-in attack step inside it, then take the range away.
 
@@ -872,11 +897,18 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     file's bytes, and its approver must be on the list in the tool config. The range is
     created from the setup plan, and its undo step is written to the fault ledger before
     anything is created, so it is removed even if the run is killed. The decoy's token lasts
-    ten minutes and is held in memory only. The probe targets, the control namespace and the
+    ten minutes and is held in memory only.
+
+    Change windows, cluster pins and the kill switch apply as they do to other runs. A dry run
+    is held to all three as well, then stops before anything is created or sent. The switch is
+    read again before each request, so turning it on stops the step and removes the range.
+
+    The probe targets, the control namespace and the
     probe image come from the environment, not the experiment: TREMOR_ATTACK_PROBES
     (name=host:port, comma separated), TREMOR_ATTACK_CONTROL_NAMESPACE and TREMOR_PROBE_IMAGE
-    (needs python3). The web steps also need TREMOR_DECOY_WEB_IMAGE, an image with Python and
-    Tremor installed, for the decoy site.
+    (needs python3). The web, AI and network steps also need
+    TREMOR_DECOY_WEB_IMAGE, an image with Python and Tremor installed, for the decoy site, the
+    mock AI app or the decoy listener.
     """
     import os
     import uuid
@@ -886,8 +918,14 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     from kubernetes.client import ApiClient
     from kubernetes.client.exceptions import ApiException
 
+    from tremor.ai_probes import AI_STEPS
     from tremor.apigroup import api_group
     from tremor.attack_executor import (
+        FAKE_SHELL_STEP,
+        FAKE_WRITE_STEP,
+        TARGET_STEPS,
+        Send,
+        break_in_step_objects,
         decoy_configuration,
         live_anonymous_send,
         live_exec,
@@ -898,19 +936,22 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     from tremor.attack_guard import PROTECTED_NAMESPACES, GuardError
     from tremor.attack_probe_pod import pod_probes
     from tremor.attack_run import parse_probe_targets, run_attack_experiment
-    from tremor.attack_setup import namespace_object, setup_plan
+    from tremor.attack_setup import WORKLOAD_SA, namespace_object, setup_plan
+    from tremor.decoy_ai import ai_target_plan
+    from tremor.decoy_net import net_target_plan
     from tremor.decoy_setup import (
         apply_setup,
         decoy_undo_action,
         delete_decoy_range_undoer,
         mint_decoy_token,
+        mint_token,
     )
     from tremor.decoy_web import web_target_plan
     from tremor.engines.base import EngineError
     from tremor.kube import api_client
     from tremor.ledger import RESOLVED
+    from tremor.net_probes import NET_STEPS
     from tremor.schema import AttackStepFault
-    from tremor.web_probes import WEB_STEPS
 
     if not args.approved:
         print("refused: an attack-step run needs --approved; nothing was run", file=sys.stderr)
@@ -940,7 +981,7 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     control_namespace = os.environ.get("TREMOR_ATTACK_CONTROL_NAMESPACE", "")
     probe_image = os.environ.get("TREMOR_PROBE_IMAGE", "")
     web_image = os.environ.get("TREMOR_DECOY_WEB_IMAGE", "")
-    if exp.fault.step in WEB_STEPS and not web_image:
+    if exp.fault.step in TARGET_STEPS and not web_image:
         print(
             "refused: TREMOR_DECOY_WEB_IMAGE must name an image with Python and Tremor; "
             "nothing was run",
@@ -971,7 +1012,26 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return EXIT_USAGE
+    refusal = refuse_now(tool_config.change_windows, exp)
+    if refusal is not None:
+        if args.dry_run:
+            print(f"refused: {refusal.message}; nothing was run", file=sys.stderr)
+        else:
+            _record_refusal(
+                args,
+                exp,
+                refusal,
+                None,
+                engine="attack-step",
+                file_hash_value=file_hash(args.file),
+                approved_by=approved_by,
+                approval_signatures=(),
+                lifecycle=lifecycle_of(args.file, exp, args.approvals_dir, args.report_dir),
+            )
+        return EXIT_USAGE
     context = getattr(args, "context", None)
+    if not _pin_preflight(args, tool_config, ClusterIdentity(context, read_cluster_uid)):
+        return EXIT_USAGE
     try:
         client = api_client(context)
     except EngineError as exc:
@@ -991,9 +1051,19 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return EXIT_USAGE
+    kill_switch = _switch_preflight(context, args.ledger_namespace, tool_config)
+    if kill_switch is None:
+        return EXIT_USAGE
+    if args.dry_run:
+        print(
+            f"dry run: {exp.fault.step} would run in a new decoy namespace {namespace}; "
+            "nothing was created or sent"
+        )
+        return EXIT_OK
     ledger = _ledger_preflight(context, args.ledger_namespace, tool_config)
     if ledger is None:
         return EXIT_USAGE
+    watch = HaltWatch(kill_switch, interval_seconds=MAX_CHECK_SECONDS, sleep=_sleep, clock=_clock)
     group = api_group()
     fault = ledger.open(
         run_id=uuid.uuid4().hex[:12], experiment=exp, engine="attack-step", context=context
@@ -1006,13 +1076,20 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
     report_dir = Path(args.report_dir)
     code = EXIT_OK
     try:
-        extra = shell_step_objects(namespace) if exp.fault.step == "shell-in-pod" else []
-        if exp.fault.step in WEB_STEPS:
-            extra = [*extra, *web_target_plan(namespace, api_group=group, image=web_image)]
-        apply_setup(
-            setup_plan(namespace, api_group=group, extra=extra),
-            lambda obj: utils.create_from_dict(client, obj),  # type: ignore[no-untyped-call]
-        )
+        if exp.fault.step == "shell-in-pod":
+            extra = shell_step_objects(namespace)
+        elif exp.fault.step in (FAKE_SHELL_STEP, FAKE_WRITE_STEP):
+            extra = break_in_step_objects(namespace)
+        else:
+            extra = []
+        if exp.fault.step in TARGET_STEPS:
+            if exp.fault.step in NET_STEPS:
+                plan = net_target_plan
+            else:
+                plan = ai_target_plan if exp.fault.step in AI_STEPS else web_target_plan
+            extra = [*extra, *plan(namespace, api_group=group, image=web_image)]
+        create = _unless_halted(watch, lambda obj: utils.create_from_dict(client, obj))  # type: ignore[no-untyped-call]
+        apply_setup(setup_plan(namespace, api_group=group, extra=extra), create)
         labels = dict(namespace_object(namespace, api_group=group)["metadata"]["labels"])
         token = mint_decoy_token(core, namespace)
         host = client.configuration.host
@@ -1021,23 +1098,46 @@ def _run_attack_step(exp: Experiment, args: argparse.Namespace) -> int:
             header_name="Authorization",
             header_value=f"Bearer {token}",
         )
+
+        def mint_stolen_token(pod_name: str, pod_uid: str) -> Send:
+            # Minted only for the stolen-token-replay step, bound to its throwaway pod
+            # (boundObjectRef), never read off a running pod and held in memory only,
+            # like the decoy's own token above.
+            workload_token = mint_token(
+                core,
+                namespace,
+                WORKLOAD_SA,
+                bound_pod_name=pod_name,
+                bound_pod_uid=pod_uid,
+            )
+            workload = ApiClient(
+                decoy_configuration(host, ca_file=client.configuration.ssl_ca_cert),
+                header_name="Authorization",
+                header_value=f"Bearer {workload_token}",
+            )
+            return live_send(workload.rest_client, host, workload_token)
+
         probe = pod_probes(core, namespace, control_namespace, image=probe_image, targets=targets)
         path = run_attack_experiment(
             exp.fault.step,
             namespace,
-            send=live_send(decoy.rest_client, host, token),
+            send=_unless_halted(watch, live_send(decoy.rest_client, host, token)),
             api_group=group,
             labels=labels,
             experiment=stem,
             report_dir=report_dir,
             network_log=report_dir / f"network-{stem}.jsonl",
-            probe=probe,
-            exec_send=live_exec(decoy),
-            runner_send=live_runner_send(client),
-            anonymous_send=live_anonymous_send(decoy.rest_client, host),
+            probe=_unless_halted(watch, probe),
+            exec_send=_unless_halted(watch, live_exec(decoy)),
+            runner_send=_unless_halted(watch, live_runner_send(client)),
+            anonymous_send=_unless_halted(watch, live_anonymous_send(decoy.rest_client, host)),
+            mint_stolen_token=_unless_halted(watch, mint_stolen_token),
             attacker_image=probe_image,
         )
         print(f"attack report written: {path}")
+    except _Halted as exc:
+        print(f"attack step stopped: {exc}", file=sys.stderr)
+        code = EXIT_RUN_FAILED
     except GuardError as exc:
         print(f"refused: {exc}", file=sys.stderr)
         code = EXIT_USAGE
@@ -1118,6 +1218,7 @@ def _record_refusal(
     refusal: Refusal,
     choice: EngineChoice | None,
     *,
+    engine: str | None = None,
     file_hash_value: str,
     approved_by: str | None,
     approval_signatures: Sequence[Proof],
@@ -1130,7 +1231,7 @@ def _record_refusal(
     result = refused_run(
         exp,
         refusal.message,
-        engine=choice.name if choice is not None else EXTERNAL_ENGINE,
+        engine=engine or (choice.name if choice is not None else EXTERNAL_ENGINE),
         context=args.context,
         expect=args.expect,
         started_by=_started_by(args),
@@ -2057,6 +2158,21 @@ def _cmd_attack_judge(args: argparse.Namespace) -> int:
     return EXIT_OK if judged["verdict"] == "upheld" else EXIT_RUN_FAILED
 
 
+def _cmd_attack_install_sensor(args: argparse.Namespace) -> int:
+    """Print the Tetragon sensor bundle. Never calls the Kubernetes API: see attack_sensor.py."""
+    from tremor.attack_sensor import sensor_bundle
+
+    if not args.approved:
+        print(
+            "refused: this needs --approved; nothing was printed. Tetragon is a privileged, "
+            "node-wide agent, so review attack_sensor.py before approving it",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    print(sensor_bundle(args.namespace))
+    return EXIT_OK
+
+
 def _cmd_krkn_ai(args: argparse.Namespace) -> int:
     from tremor.krkn_ai import KrknAiError, load_run, load_watch, record_scenarios
 
@@ -2617,6 +2733,18 @@ def _parser() -> argparse.ArgumentParser:
         help="ARTEX's console address. Default: %(default)s",
     )
     attack_judge.set_defaults(func=_cmd_attack_judge)
+
+    install_sensor = sub.add_parser(
+        "attack-install-sensor",
+        help="print, but never apply, the Tetragon sensor the break-in steps need",
+    )
+    install_sensor.add_argument("namespace", help="the decoy namespace to scope the policies to")
+    install_sensor.add_argument(
+        "--approved",
+        action="store_true",
+        help="print the bundle. Tetragon is a privileged, node-wide agent: review it first",
+    )
+    install_sensor.set_defaults(func=_cmd_attack_install_sensor)
 
     krkn_ai = sub.add_parser(
         "krkn-ai", help="record each scenario of a Krkn-AI run that Tremor watched"

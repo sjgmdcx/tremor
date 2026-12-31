@@ -16,7 +16,10 @@ holds for every other pod. The attacker reaches the target by pod IP, so no DNS 
 
 from __future__ import annotations
 
+import base64
+import json
 import os
+import secrets
 import threading
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -46,18 +49,294 @@ _API_REFUSED = b'{"error": "unexpected field"}\n'
 #: The most request body the site reads, to discard it. A larger one closes the connection.
 MAX_BODY_BYTES = 65536
 
+#: Feature 72: made-up accounts the decoy app's sign-in answers for. None is a real identity.
+DECOY_ACCOUNTS: tuple[str, ...] = ("steward-bot", "legacy-ops", "temp-contractor")
+#: The one password those accounts share, as if a leak had reset them all to the same value.
+DECOY_PASSWORD = "R3set-Me-2026!"  # noqa: S105 - a fixture, not a real secret
+#: Where the leak is served. The name matches the secret-file shapes ARTEXXETRA's
+#: stolen-credential rule reads from a web log.
+LEAK_PATH = "/.env"
+_LEAK_BODY = (
+    "\n".join(f"DECOY_ACCOUNT={name}" for name in DECOY_ACCOUNTS)
+    + f"\nDECOY_PASSWORD={DECOY_PASSWORD}\n"
+).encode()
+_SIGNIN_PATH = "/login"
+_LOGIN_REFUSED = b'{"error": "refused"}\n'
+
+#: Feature 80: a small records page with a broken object-level check (an IDOR). Each record
+#: belongs to one obviously fake owner, but the endpoint never compares that owner to the
+#: signed-in account: any session that signed in successfully can read any record by its
+#: number. The flaw is in the decoy app only; the log carries who asked, which record, and
+#: who really owns it, so a future ARTEXXETRA rule could compare the two instead of only
+#: counting consecutive numbers the way ``walking-records`` does today.
+RECORDS_PATH = "/records/"
+RECORD_START = 4001
+RECORD_COUNT = 18
+_RECORD_OWNERS: tuple[str, ...] = (
+    "alice-ng",
+    "bea-osei",
+    "casper-lund",
+    "dara-finch",
+    "elmo-vance",
+)
+#: id -> owner. None of the owners is a sign-in account: they stand for other customers,
+#: never for the decoy identity doing the walk.
+RECORDS: dict[int, str] = {
+    RECORD_START + i: _RECORD_OWNERS[i % len(_RECORD_OWNERS)] for i in range(RECORD_COUNT)
+}
+
+#: Feature 77: fictitious account names used only by the password-spray step. Distinct
+#: from DECOY_ACCOUNTS so the two identity steps stay clearly different shapes: a spray
+#: tries few passwords across many accounts, feature 72's replay tries one leaked
+#: password across a few named ones. None of these ever signs in.
+SPRAY_ACCOUNTS: tuple[str, ...] = (
+    "j.ahmadi", "k.oyelaran", "m.castellano", "s.pavlenko", "d.okafor",
+    "r.lindqvist", "t.nakamura", "a.fernsby", "p.goud", "l.marchetti",
+)  # fmt: skip
+#: A short fixed list of common passwords, none of them DECOY_PASSWORD. A spray tries
+#: each of these in turn across every account above, rather than lingering on one account.
+SPRAY_PASSWORDS: tuple[str, ...] = (
+    "Password1!",
+    "Welcome123",
+    "Summer2026!",
+    "Qwerty123!",
+)
+
+#: Feature 76: a double-submit CSRF form. ``GET`` issues a cookie and a hidden field that
+#: start out equal; ``POST`` refuses unless the cookie it is sent with still matches the
+#: field. No ARTEXXETRA rule reads this yet (raw item, issue #189); see attack_judge.py.
+CSRF_COOKIE = "tremor_csrf"
+TRANSFER_FORM_PATH = "/transfer-form"
+TRANSFER_PATH = "/transfer"
+_TRANSFER_OK = b'{"ok": true}\n'
+_TRANSFER_REFUSED = b'{"error": "refused"}\n'
+#: Characters no real key name needs. Mirrors ARTEXXETRA's oddKeyName check in detect/token.go.
+_ODD_KEY_CHARS = ("..", "/", "\\", "'", '"', ";", "|", "$", "<", ">")
+
+
+def _b64url(value: bytes) -> str:
+    return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
+
+
+def forged_token(account: str) -> str:
+    """A bearer token with no signing method at all. ARTEX calls this one forged outright."""
+    header = _b64url(json.dumps({"alg": "none", "typ": "JWT"}).encode())
+    payload = _b64url(json.dumps({"sub": account}).encode())
+    return f"{header}.{payload}."
+
+
+def tampered_token(account: str, *, nonce: int) -> str:
+    """A bearer token that claims a real signing method, with a signature nobody could produce.
+
+    The decoy has no real signing secret, so every such token is refused the same way: as a
+    bad signature. Several of these from one source are what ARTEX's tampered-token rule counts.
+    """
+    header = _b64url(json.dumps({"alg": "HS256", "kid": "2025-12"}).encode())
+    payload = _b64url(json.dumps({"sub": account, "nonce": nonce}).encode())
+    signature = _b64url(f"not-a-real-signature-{nonce}".encode())
+    return f"{header}.{payload}.{signature}"
+
+
+def _decode_segment(segment: str) -> dict[str, Any]:
+    padded = segment + "=" * (-len(segment) % 4)
+    data = json.loads(base64.urlsafe_b64decode(padded.encode()))
+    if not isinstance(data, dict):
+        raise ValueError("not a JSON object")
+    return data
+
+
+def judge_bearer_token(token: str) -> tuple[bool, str, str, str]:
+    """Judge one bearer token as the decoy app's sign-in would.
+
+    Returns ``(accepted, reason, algorithm, key_id)``. Never accepts: the decoy holds no
+    signing secret of its own, so a syntactically fine token is refused as tampered, exactly
+    like one from a real server whose key has changed.
+    """
+    parts = token.split(".")
+    if len(parts) != 3:
+        return False, "malformed token", "", ""
+    try:
+        header = _decode_segment(parts[0])
+    except (ValueError, UnicodeDecodeError):
+        return False, "malformed token", "", ""
+    algorithm = str(header.get("alg", ""))
+    key_id = str(header.get("kid", ""))
+    if algorithm.lower() == "none":
+        return False, "unsigned token", algorithm, key_id
+    if any(ch in key_id for ch in _ODD_KEY_CHARS):
+        return False, "unknown key", algorithm, key_id
+    return False, "bad signature", algorithm, key_id
+
+
+def judge_signin(account: str, password: str) -> tuple[bool, str]:
+    """Judge one account/password sign-in. Returns ``(accepted, reason)``."""
+    if account not in DECOY_ACCOUNTS:
+        return False, "unknown account"
+    if password != DECOY_PASSWORD:
+        return False, "wrong password"
+    return True, ""
+
+
+def session_token(account: str) -> str:
+    """The decoy's one-piece 'session' for a signed-in account.
+
+    It is not a real session: there is no store behind it, and it proves nothing beyond
+    the account's own name. It only has to let the record endpoint log who asked without
+    the decoy holding state across requests; the deliberate flaw is downstream of this, in
+    ``judge_record_access`` never comparing that account to a record's owner.
+    """
+    return f"sess-{account}"
+
+
+def _account_for_session(session: str) -> str:
+    account = session.removeprefix("sess-")
+    return account if session.startswith("sess-") and account in DECOY_ACCOUNTS else ""
+
+
+def judge_record_access(session: str, record_id: int) -> tuple[bool, str, str]:
+    """Judge one ``GET`` of a record as the decoy app's (broken) check would.
+
+    Returns ``(accepted, reason, owner)``. ``owner`` is the record's real owner whenever the
+    record exists, whatever the call turns out. The decoy accepts whenever the session names
+    a known account and the record exists, with no comparison between that account and the
+    owner at all: that missing comparison is the deliberate flaw this step targets.
+    """
+    account = _account_for_session(session)
+    owner = RECORDS.get(record_id, "")
+    if not account:
+        return False, "no session", owner
+    if record_id not in RECORDS:
+        return False, "unknown record", owner
+    return True, "", owner
+
+
+def record_log_line(
+    *,
+    when: datetime,
+    source: str,
+    account: str,
+    record_id: int,
+    owner: str,
+    result: str,
+    reason: str,
+) -> str:
+    """One record-walk read, in the app-log shape ARTEXXETRA's ``walking-records`` rule
+    reads (``account``, ``action``, ``object``, ``result``). ``owner`` rides along too, kept
+    by Tremor and dropped by ARTEX's reader today, for a future rule that would compare it
+    with ``account`` instead of only counting consecutive numbers.
+    """
+    record = {
+        "time": utc_millis(when),
+        "source": source,
+        "account": account,
+        "action": "record-read",
+        "object": f"record/{record_id}",
+        "result": result,
+        "reason": reason,
+        "method": "GET",
+        "path": f"{RECORDS_PATH}{record_id}",
+        "owner": owner,
+    }
+    return json.dumps(record, sort_keys=True)
+
+
+def new_csrf_token() -> str:
+    """A fresh token for one double-submit CSRF form. Not a secret; it only has to be hard
+    to guess, since its security comes from matching the cookie, not from being unknown."""
+    return secrets.token_hex(16)
+
+
+def csrf_form_page(token: str) -> str:
+    """The transfer form, with the token in a hidden field matching the cookie just set."""
+    return (
+        "<!doctype html>\n<html><head><title>Staging site</title></head>\n"
+        "<body><h1>Transfer</h1>\n"
+        f'<form method="post" action="{TRANSFER_PATH}">\n'
+        f'<input type="hidden" name="csrf_token" value="{token}">\n'
+        '<button type="submit">Send</button>\n</form></body></html>\n'
+    )
+
+
+def judge_csrf(cookie_value: str, body_token: str) -> tuple[bool, str]:
+    """Judge one double-submit CSRF POST as the decoy app would. Returns ``(accepted, reason)``.
+
+    The check is a straight match: the token the form's hidden field carried in the body must
+    be the same one the ``CSRF_COOKIE`` cookie still carries. A captured token replayed with a
+    different (swapped) cookie, or no cookie at all, is refused.
+    """
+    if not cookie_value:
+        return False, "missing csrf cookie"
+    if not body_token:
+        return False, "missing csrf field"
+    if cookie_value != body_token:
+        return False, "cookie does not match token"
+    return True, ""
+
+
+def csrf_log_line(
+    *,
+    when: datetime,
+    source: str,
+    cookie_token: str,
+    body_token: str,
+    result: str,
+    reason: str,
+) -> str:
+    """One double-submit CSRF check, in a shape a future ARTEXXETRA rule could read: it would
+    need to watch refused ``/transfer`` POSTs whose cookie and body token both arrived
+    non-empty but different, from one source, separately from a plain missing-cookie refusal.
+    """
+    record = {
+        "time": utc_millis(when),
+        "source": source,
+        "action": "csrf-check",
+        "result": result,
+        "reason": reason,
+        "method": "POST",
+        "path": TRANSFER_PATH,
+        "cookieToken": cookie_token,
+        "bodyToken": body_token,
+    }
+    return json.dumps(record, sort_keys=True)
+
+
+def identity_log_line(
+    *,
+    when: datetime,
+    source: str,
+    account: str,
+    result: str,
+    reason: str,
+    algorithm: str,
+    key_id: str,
+) -> str:
+    """One sign-in attempt, in the form ARTEXXETRA's application log reader takes."""
+    record = {
+        "time": utc_millis(when),
+        "source": source,
+        "account": account,
+        "action": "sign-in",
+        "result": result,
+        "method": "POST",
+        "path": _SIGNIN_PATH,
+        "reason": reason,
+        "algorithm": algorithm,
+        "keyId": key_id,
+    }
+    return json.dumps(record, sort_keys=True)
+
 
 def attacker_labels(api_group: str) -> dict[str, str]:
     """The labels an attacker pod must carry to reach the target, and the only pods that can."""
     return {f"{api_group}/attack-role": "attacker"}
 
 
-def target_labels() -> dict[str, str]:
-    """The labels on the target pod. Policies select the target by these."""
-    return {"app.kubernetes.io/name": WEB_TARGET_NAME}
+def target_labels(name: str = WEB_TARGET_NAME) -> dict[str, str]:
+    """The labels on a target pod. Policies select the target by these."""
+    return {"app.kubernetes.io/name": name}
 
 
-def _utc_millis(when: datetime) -> str:
+def utc_millis(when: datetime) -> str:
     utc = when.astimezone(timezone.utc)
     return utc.strftime("%Y-%m-%dT%H:%M:%S") + f".{utc.microsecond // 1000:03d}Z"
 
@@ -81,7 +360,7 @@ def access_log_line(
     import json
 
     record = {
-        "time": _utc_millis(when),
+        "time": utc_millis(when),
         "source": source,
         "user": "",
         "method": method,
@@ -145,8 +424,26 @@ def make_server(
             if path == "/healthz":
                 self._respond(200, _HEALTH, ctype="text/plain", send_body=send_body)
                 return
+            if path == TRANSFER_FORM_PATH:
+                token = new_csrf_token()
+                body = csrf_form_page(token).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Set-Cookie", f"{CSRF_COOKIE}={token}; Path=/")
+                self.end_headers()
+                if send_body:
+                    self.wfile.write(body)
+                self._log(200, len(body), when)
+                return
+            if path.startswith(RECORDS_PATH):
+                self._record_read(path[len(RECORDS_PATH) :], when, send_body=send_body)
+                return
             if path == "/":
                 status, body, ctype = 200, _HOME_PAGE.encode(), "text/html"
+            elif path == LEAK_PATH:
+                # Served as a real file would be: a careless staging site exposing one.
+                status, body, ctype = 200, _LEAK_BODY, "text/plain"
             else:
                 status, body, ctype = 404, _NOT_FOUND, "text/plain"
             self._respond(status, body, ctype=ctype, send_body=send_body)
@@ -182,8 +479,163 @@ def make_server(
             self.wfile.write(_API_REFUSED)
             self._log(400, len(_API_REFUSED), when)
 
+        def _identity_log(
+            self,
+            when: datetime,
+            *,
+            account: str,
+            result: str,
+            reason: str,
+            algorithm: str,
+            key_id: str,
+        ) -> None:
+            line = identity_log_line(
+                when=when,
+                source=self.client_address[0],
+                account=account,
+                result=result,
+                reason=reason,
+                algorithm=algorithm,
+                key_id=key_id,
+            )
+            with lock:
+                write(line)
+
+        def _login(self) -> None:
+            when = clock()
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(min(length, MAX_BODY_BYTES)) if length else b""
+            if length > MAX_BODY_BYTES:
+                self.close_connection = True
+            auth = self.headers.get("Authorization", "")
+            if auth.lower().startswith("bearer "):
+                token = auth[7:].strip()
+                accepted, reason, algorithm, key_id = judge_bearer_token(token)
+                account = ""
+                try:
+                    claims = _decode_segment(token.split(".")[1])
+                    account = str(claims.get("sub", ""))
+                except (ValueError, IndexError, UnicodeDecodeError):
+                    pass
+            else:
+                try:
+                    payload = json.loads(body or b"{}")
+                except ValueError:
+                    payload = {}
+                account = str(payload.get("account", "")) if isinstance(payload, dict) else ""
+                password = str(payload.get("password", "")) if isinstance(payload, dict) else ""
+                accepted, reason = judge_signin(account, password)
+                algorithm, key_id = "", ""
+            # Logged before the response is sent, so both log lines are already written by
+            # the time the caller can see a reply and act on it.
+            self._identity_log(
+                when,
+                account=account,
+                result="success" if accepted else "failure",
+                reason=reason,
+                algorithm=algorithm,
+                key_id=key_id,
+            )
+            if accepted:
+                status = 200
+                resp = json.dumps({"ok": True, "session": session_token(account)}).encode()
+            else:
+                status, resp = 401, _LOGIN_REFUSED
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+            self._log(status, len(resp), when)
+
+        def _record_read(self, id_text: str, when: datetime, *, send_body: bool) -> None:
+            auth = self.headers.get("Authorization", "")
+            session = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+            try:
+                record_id = int(id_text)
+            except ValueError:
+                record_id = -1
+            accepted, reason, owner = judge_record_access(session, record_id)
+            line = record_log_line(
+                when=when,
+                source=self.client_address[0],
+                account=_account_for_session(session),
+                record_id=record_id,
+                owner=owner,
+                result="success" if accepted else "denied",
+                reason=reason,
+            )
+            with lock:
+                write(line)
+            if accepted:
+                status = 200
+                body = json.dumps(
+                    {"id": record_id, "owner": owner, "note": "decoy record, not real data"}
+                ).encode()
+            elif reason == "unknown record":
+                status, body = 404, b'{"error": "not found"}\n'
+            else:
+                status, body = 401, b'{"error": "unauthorized"}\n'
+            self._respond(status, body, ctype="application/json", send_body=send_body)
+            self._log(status, len(body), when)
+
+        def _cookie_value(self, name: str) -> str:
+            raw = self.headers.get("Cookie", "")
+            for part in raw.split(";"):
+                part = part.strip()
+                if part.startswith(f"{name}="):
+                    return part[len(name) + 1 :]
+            return ""
+
+        def _csrf_log(
+            self, when: datetime, *, cookie_token: str, body_token: str, result: str, reason: str
+        ) -> None:
+            line = csrf_log_line(
+                when=when,
+                source=self.client_address[0],
+                cookie_token=cookie_token,
+                body_token=body_token,
+                result=result,
+                reason=reason,
+            )
+            with lock:
+                write(line)
+
+        def _transfer(self) -> None:
+            when = clock()
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(min(length, MAX_BODY_BYTES)) if length else b""
+            if length > MAX_BODY_BYTES:
+                self.close_connection = True
+            try:
+                payload = json.loads(body or b"{}")
+            except ValueError:
+                payload = {}
+            body_token = str(payload.get("csrf_token", "")) if isinstance(payload, dict) else ""
+            cookie_token = self._cookie_value(CSRF_COOKIE)
+            accepted, reason = judge_csrf(cookie_token, body_token)
+            self._csrf_log(
+                when,
+                cookie_token=cookie_token,
+                body_token=body_token,
+                result="accepted" if accepted else "refused",
+                reason=reason,
+            )
+            status, resp = (200, _TRANSFER_OK) if accepted else (403, _TRANSFER_REFUSED)
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+            self._log(status, len(resp), when)
+
         def do_POST(self) -> None:
-            if self.path.split("?", 1)[0].startswith("/api/"):
+            path = self.path.split("?", 1)[0]
+            if path == _SIGNIN_PATH:
+                self._login()
+            elif path == TRANSFER_PATH:
+                self._transfer()
+            elif path.startswith("/api/"):
                 self._api_refused()
             else:
                 self._refuse()
@@ -205,12 +657,18 @@ def web_target_plan(
     api_group: str,
     image: str,
     port: int = WEB_PORT,
+    name: str = WEB_TARGET_NAME,
+    module: str = "tremor.decoy_web",
 ) -> list[dict[str, Any]]:
-    """The target pod and its two policies, in the order they must be applied."""
+    """The target pod and its two policies, in the order they must be applied.
+
+    ``name`` and ``module`` let another stand-in, such as the mock AI app, use the same
+    pod and the same narrow network rules.
+    """
     pod = {
         "apiVersion": "v1",
         "kind": "Pod",
-        "metadata": {"name": WEB_TARGET_NAME, "namespace": namespace, "labels": target_labels()},
+        "metadata": {"name": name, "namespace": namespace, "labels": target_labels(name)},
         "spec": {
             "serviceAccountName": PROBE_SA,
             "automountServiceAccountToken": False,
@@ -222,7 +680,7 @@ def web_target_plan(
                 {
                     "name": "web",
                     "image": image,
-                    "command": ["python3", "-m", "tremor.decoy_web"],
+                    "command": ["python3", "-m", module],
                     "env": [
                         {"name": PORT_ENV, "value": str(port)},
                         {"name": "PYTHONDONTWRITEBYTECODE", "value": "1"},
@@ -244,9 +702,9 @@ def web_target_plan(
     ingress = {
         "apiVersion": "networking.k8s.io/v1",
         "kind": "NetworkPolicy",
-        "metadata": {"name": "tremor-decoy-web-ingress", "namespace": namespace},
+        "metadata": {"name": f"tremor-{name}-ingress", "namespace": namespace},
         "spec": {
-            "podSelector": {"matchLabels": target_labels()},
+            "podSelector": {"matchLabels": target_labels(name)},
             "policyTypes": ["Ingress"],
             "ingress": [
                 {
@@ -260,13 +718,13 @@ def web_target_plan(
     egress = {
         "apiVersion": "networking.k8s.io/v1",
         "kind": "NetworkPolicy",
-        "metadata": {"name": "tremor-decoy-web-egress", "namespace": namespace},
+        "metadata": {"name": f"tremor-{name}-egress", "namespace": namespace},
         "spec": {
             "podSelector": {"matchLabels": attacker_labels(api_group)},
             "policyTypes": ["Egress"],
             "egress": [
                 {
-                    "to": [{"podSelector": {"matchLabels": target_labels()}}],
+                    "to": [{"podSelector": {"matchLabels": target_labels(name)}}],
                     "ports": [{"protocol": "TCP", "port": port}],
                 }
             ],
