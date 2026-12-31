@@ -11,6 +11,12 @@ The feature list holds the open work, including the live checks that need real a
 
 ## Changelog
 
+### 2026-12-31 (firewall bypass and request handling)
+
+- Attack-as-Code: feature 70, `web-firewall-bypass` and `web-request-handling` (closes #136). One harmless marked request rewritten the ways a web firewall is known to be tricked (header overrides, dot segments, null bytes, double encoding, case, parameter pollution), plus races (several copies of one request sent at once) and request-smuggling shapes (both `Content-Length` and `Transfer-Encoding` on one request). Neither step has an ARTEXXETRA rule yet, so the judge reports both as "not watched".
+- New: a LeWAF (https://github.com/abilian/lewaf) reverse-proxy pod stands in front of the decoy web target for these two steps only, so the rewrites are judged against a real firewall's request parsing, not just the stand-in site. It is created, used, and deleted per run, with its own illustrative SecLang rules (adapted from LeWAF's own reverse-proxy example), a ConfigMap, and the same ingress/egress NetworkPolicy shape the decoy site itself uses. Needs `TREMOR_DECOY_FIREWALL_IMAGE`, an image with `lewaf` installed; the run refuses the two steps without it, the same way the decoy site's own image is required.
+- Not verified: no kind cluster is available in this session. Checked by unit tests only (the firewall's manifests, the executor's wiring, cleanup on every failure path) and by reading LeWAF's own reverse-proxy example and CLI. Nobody has run this against a live LeWAF proxy or a live decoy site yet; do that before relying on a result from these two steps.
+
 ### 2026-12-30 (stolen token replay)
 
 - Attack-as-Code: `stolen-token-replay`, a new built-in attack step. A fresh "workload" decoy identity (`tremor-workload`), with only read rights on its own namespace's configmaps, stands in for another decoy pod; the runner mints that account's token itself rather than reading one off a running pod, and the step calls the Kubernetes API once, read-only, with it. Checked ARTEXXETRA first: its Kubernetes rules (`detect/kube.go`) match on the action alone, and its cloud-identity rules (`detect/cloud.go`) need a multi-day learning period one short run never reaches, so nothing there distinguishes a stolen, replayed token from an ordinary call by the same account. The judge marks it "not watched" rather than guessing at a match.

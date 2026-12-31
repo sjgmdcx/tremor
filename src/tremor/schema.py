@@ -338,6 +338,8 @@ AttackStepName = Literal[
     "net-exfil-upload",
     "fake-server-shell",
     "fake-server-write",
+    "web-firewall-bypass",
+    "web-request-handling",
 ]
 ATTACK_STEPS: tuple[str, ...] = get_args(AttackStepName)
 

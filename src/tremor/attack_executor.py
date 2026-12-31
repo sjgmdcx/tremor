@@ -14,6 +14,7 @@ the attack-step engine still refuses to run.
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import json
 import re
@@ -33,11 +34,17 @@ from tremor.attack_guard import (
 )
 from tremor.attack_report import split_logs
 from tremor.decoy_ai import AI_PORT, DECOY_AI_ACCOUNT, DECOY_AI_NAME
+from tremor.decoy_firewall import (
+    FIREWALL_PORT,
+    FIREWALL_RULES_CONFIGMAP,
+    FIREWALL_TARGET_NAME,
+    firewall_objects,
+)
 from tremor.decoy_net import NET_TARGET_NAME
 from tremor.decoy_web import WEB_PORT, WEB_TARGET_NAME
 from tremor.net_probes import NET_STEPS, net_probe_pod
 from tremor.schema import ATTACK_STEPS
-from tremor.web_probes import PROBE_STEPS, parse_web_log, web_probe_pod
+from tremor.web_probes import FIREWALL_STEPS, PROBE_STEPS, parse_web_log, web_probe_pod
 
 #: Performs one request and returns the HTTP status and body text.
 Send = Callable[[str, str, dict[str, Any] | None], tuple[int, str]]
@@ -436,6 +443,7 @@ def run_steps(
     anonymous_send: Send | None = None,
     mint_stolen_token: MintStolenToken | None = None,
     attacker_image: str | None = None,
+    firewall_image: str | None = None,
     keep_log: Callable[[str], None] | None = None,
 ) -> AttackRun:
     """Check the guards, then send each supported step once and record its outcome.
@@ -471,16 +479,32 @@ def run_steps(
             run.skipped.append(name)
             continue
         if name in TARGET_STEPS:
-            if runner_send is None or attacker_image is None:
+            if (
+                runner_send is None
+                or attacker_image is None
+                or (name in FIREWALL_STEPS and firewall_image is None)
+            ):
                 run.skipped.append(name)
-            else:
-                probe = _net_probe_in_pod if name in NET_STEPS else _web_probe_in_pod
+            elif name in NET_STEPS:
                 run.steps.append(
-                    probe(
+                    _net_probe_in_pod(
                         runner_send,
                         namespace,
                         api_group=api_group,
                         image=attacker_image,
+                        step=name,
+                        pause=pause,
+                        keep_log=keep_log,
+                    )
+                )
+            else:
+                run.steps.append(
+                    _web_probe_in_pod(
+                        runner_send,
+                        namespace,
+                        api_group=api_group,
+                        image=attacker_image,
+                        firewall_image=firewall_image,
                         step=name,
                         pause=pause,
                         keep_log=keep_log,
@@ -532,6 +556,7 @@ def run_attack_step(
     anonymous_send: Send | None = None,
     mint_stolen_token: MintStolenToken | None = None,
     attacker_image: str | None = None,
+    firewall_image: str | None = None,
     keep_log: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Run one named step and return its record. This is the entry point a run uses.
@@ -552,6 +577,7 @@ def run_attack_step(
         anonymous_send=anonymous_send,
         mint_stolen_token=mint_stolen_token,
         attacker_image=attacker_image,
+        firewall_image=firewall_image,
         keep_log=keep_log,
     ).to_record()
 
@@ -866,6 +892,55 @@ def _counts(answers: list[dict[str, Any]]) -> str:
     return ", ".join(f"{k} x{v}" for k, v in sorted(seen.items())) or "none"
 
 
+def _run_firewall(
+    runner_send: Send,
+    namespace: str,
+    *,
+    api_group: str,
+    image: str,
+    upstream_ip: str,
+    upstream_port: int,
+    pause: Callable[[float], None],
+) -> tuple[int, str]:
+    """Create the LeWAF firewall in front of the decoy site, and wait for its address.
+
+    Returns ``(status, ip)``. ``ip`` is empty on failure, and the status is the first
+    non-2xx response from whichever object did not apply. The caller must delete the
+    objects with :func:`_cleanup_firewall` once it is done with the firewall's address.
+    """
+    configmaps = f"/api/v1/namespaces/{namespace}/configmaps"
+    pods = f"/api/v1/namespaces/{namespace}/pods"
+    policies = f"/apis/networking.k8s.io/v1/namespaces/{namespace}/networkpolicies"
+    rules, pod, ingress, egress = firewall_objects(
+        namespace,
+        api_group=api_group,
+        image=image,
+        upstream_ip=upstream_ip,
+        upstream_port=upstream_port,
+    )
+    for path, obj in ((configmaps, rules), (pods, pod), (policies, ingress), (policies, egress)):
+        status, _text = runner_send("POST", path, obj)
+        if not 200 <= status < 300:
+            return status, ""
+    status, ip = _target_address(runner_send, pods, FIREWALL_TARGET_NAME, pause)
+    return status, ip
+
+
+def _cleanup_firewall(runner_send: Send, namespace: str) -> None:
+    """Delete every object the firewall made. Each is tried even if an earlier one fails."""
+    configmaps = f"/api/v1/namespaces/{namespace}/configmaps/{FIREWALL_RULES_CONFIGMAP}"
+    pods = f"/api/v1/namespaces/{namespace}/pods/{FIREWALL_TARGET_NAME}"
+    policies = f"/apis/networking.k8s.io/v1/namespaces/{namespace}/networkpolicies"
+    for path in (
+        pods,
+        configmaps,
+        f"{policies}/tremor-{FIREWALL_TARGET_NAME}-ingress",
+        f"{policies}/tremor-{FIREWALL_TARGET_NAME}-egress",
+    ):
+        with contextlib.suppress(Exception):
+            runner_send("DELETE", path, None)
+
+
 def _web_probe_in_pod(
     runner_send: Send,
     namespace: str,
@@ -875,14 +950,21 @@ def _web_probe_in_pod(
     step: str,
     pause: Callable[[float], None],
     keep_log: Callable[[str], None] | None = None,
+    firewall_image: str | None = None,
 ) -> StepResult:
     """The runner starts one attacker pod with the step's fixed requests, waits for it to
     finish, reads what the site answered, and always deletes the pod.
 
     The attacker pod has no token and no rights. The stand-in pod admits only pods labelled as
     attackers, so the step's requests reach it and nothing else.
+
+    For the two feature 70 steps (:data:`tremor.web_probes.FIREWALL_STEPS`), the attacker pod
+    is pointed at a LeWAF firewall in front of the decoy site instead of the site itself, so
+    the rewrites are judged against the firewall's own request parsing. Without
+    ``firewall_image`` those two steps are skipped before anything is sent.
     """
     ai = step in AI_STEPS
+    firewall = step in FIREWALL_STEPS
     target = DECOY_AI_NAME if ai else WEB_TARGET_NAME
     port = AI_PORT if ai else WEB_PORT
     pods = f"/api/v1/namespaces/{namespace}/pods"
@@ -894,17 +976,51 @@ def _web_probe_in_pod(
             outcome="error",
             detail=f"{target} has no address, so nothing was sent",
         )
-    pod = web_probe_pod(
-        namespace,
-        name=f"attack-{step}",
-        image=image,
-        api_group=api_group,
-        step=step,
-        target_ip=target_ip,
-        port=port,
-        requests=ai_request_set(step) if ai else None,
-    )
-    attacker = _run_attacker(runner_send, pods, pod, pause, target=target, keep_log=keep_log)
+    if firewall:
+        if not firewall_image:
+            return StepResult(
+                step=step,
+                status=0,
+                outcome="skipped",
+                detail="no firewall image, so nothing was sent",
+            )
+        fw_status, fw_ip = _run_firewall(
+            runner_send,
+            namespace,
+            api_group=api_group,
+            image=firewall_image,
+            upstream_ip=target_ip,
+            upstream_port=port,
+            pause=pause,
+        )
+        if not fw_ip:
+            _cleanup_firewall(runner_send, namespace)
+            return StepResult(
+                step=step,
+                status=fw_status,
+                outcome="error",
+                detail=f"{FIREWALL_TARGET_NAME} has no address, so nothing was sent",
+            )
+        send_ip, send_port = fw_ip, FIREWALL_PORT
+    else:
+        send_ip, send_port = target_ip, port
+    try:
+        pod = web_probe_pod(
+            namespace,
+            name=f"attack-{step}",
+            image=image,
+            api_group=api_group,
+            step=step,
+            target_ip=send_ip,
+            port=send_port,
+            requests=ai_request_set(step) if ai else None,
+        )
+        # ``target`` stays the decoy site, not the firewall, even when requests are sent
+        # through it: its access log is what ARTEX reads, and the firewall keeps none.
+        attacker = _run_attacker(runner_send, pods, pod, pause, target=target, keep_log=keep_log)
+    finally:
+        if firewall:
+            _cleanup_firewall(runner_send, namespace)
     if not 200 <= attacker.created < 300:
         return StepResult(step=step, status=attacker.created, outcome=_outcome(attacker.created))
     answers = parse_web_log(attacker.logs)

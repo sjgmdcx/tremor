@@ -69,6 +69,7 @@ RULE_FOR_STEP: dict[str, str] = {
     # process sensor such as Tetragon rather than the Kubernetes API audit log.
     "fake-server-shell": "server-shell",
     "fake-server-write": "server-wrote-script",
+    # No rule for the feature 70 steps yet either, so they are reported as not watched.
 }
 
 

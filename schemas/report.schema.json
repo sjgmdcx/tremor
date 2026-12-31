@@ -80,7 +80,9 @@
             "net-exfil-dns",
             "net-exfil-upload",
             "fake-server-shell",
-            "fake-server-write"
+            "fake-server-write",
+            "web-firewall-bypass",
+            "web-request-handling"
           ],
           "title": "Step",
           "type": "string"
