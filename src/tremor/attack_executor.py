@@ -34,7 +34,7 @@ from tremor.attack_guard import (
 from tremor.attack_report import split_logs
 from tremor.decoy_ai import AI_PORT, DECOY_AI_ACCOUNT, DECOY_AI_NAME
 from tremor.decoy_net import NET_TARGET_NAME
-from tremor.decoy_web import WEB_PORT, WEB_TARGET_NAME
+from tremor.decoy_web import DECOY_ACCOUNTS, WEB_PORT, WEB_TARGET_NAME
 from tremor.net_probes import NET_STEPS, net_probe_pod
 from tremor.schema import ATTACK_STEPS
 from tremor.web_probes import PROBE_STEPS, parse_web_log, web_probe_pod
@@ -839,6 +839,14 @@ def _run_attacker(
     return _Attacker(created, phase, source, logs, cleaned, target_log, note)
 
 
+#: Attacker-pod steps whose ARTEXXETRA rule counts by account, and the account each acts as.
+#: Its detection names that account as the source, not the pod's address.
+_STEP_ACCOUNTS: dict[str, str] = {
+    **{step: DECOY_AI_ACCOUNT for step in ACCOUNT_STEPS},
+    "web-record-id-guessing": DECOY_ACCOUNTS[0],
+}
+
+
 def _attacker_result(step: str, attacker: _Attacker, what: list[str]) -> StepResult:
     """The step's record: ``what`` says what the attacker pod got back."""
     ok = attacker.phase == "Succeeded"
@@ -854,7 +862,7 @@ def _attacker_result(step: str, attacker: _Attacker, what: list[str]) -> StepRes
         outcome=_outcome(attacker.created) if ok else "error",
         detail="; ".join(parts),
         source=attacker.source,
-        account=f"account {DECOY_AI_ACCOUNT}" if step in ACCOUNT_STEPS else "",
+        account=f"account {_STEP_ACCOUNTS[step]}" if step in _STEP_ACCOUNTS else "",
     )
 
 

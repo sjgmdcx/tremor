@@ -17,6 +17,7 @@ The feature list holds the open work, including the live checks that need real a
 
 ### 2026-12-30
 
+- Fixed: `web-record-id-guessing` read as `missed` even when ARTEXXETRA noticed it, because its rule names the account and the step did not record one.
 - The judge reports the break-in steps as `not judged` rather than `not watched`.
 - Fixed: both break-in steps were refused on a real cluster, because the decoy could not open the exec connection. The live trial now runs every step, and restarts k3s if it gives up while the VM is starting.
 - Open work moved from issues to the feature list: live checks #92 to #95, and feature issues #136 and #141. Docs no longer point at the "live check" label.
