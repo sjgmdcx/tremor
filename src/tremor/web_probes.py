@@ -109,6 +109,10 @@ IDENTITY_STEPS: tuple[str, ...] = (
 #: Every step that runs as a fixed request set from a throwaway attacker pod.
 PROBE_STEPS: tuple[str, ...] = WEB_STEPS + IDENTITY_STEPS
 
+#: Feature 70: the two steps that run against the LeWAF firewall in front of the decoy site,
+#: rather than against the site directly. See :mod:`tremor.decoy_firewall`.
+FIREWALL_STEPS: tuple[str, ...] = ("web-firewall-bypass", "web-request-handling")
+
 _GUESSED_NAMES = (
     "admin", "backup", "backup.zip", "config", "config.php", ".env", ".git/config",
     "phpinfo.php", "wp-admin", "login.php", "dashboard", "api/v0", "old", "test",
