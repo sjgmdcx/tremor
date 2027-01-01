@@ -24,7 +24,13 @@ import pytest
 
 from tremor.attack_executor import STEP_CATALOGUE
 from tremor.attack_judge import RULE_FOR_STEP, verdict
-from tremor.decoy_web import DEBUG_PARAM, DECOY_ACCOUNTS, DECOY_PASSWORD, debug_diagnostics, make_server
+from tremor.decoy_web import (
+    DEBUG_PARAM,
+    DECOY_ACCOUNTS,
+    DECOY_PASSWORD,
+    debug_diagnostics,
+    make_server,
+)
 from tremor.schema import ATTACK_STEPS
 from tremor.web_probes import WEB_PROBE_SCRIPT, WEB_STEPS, request_set
 

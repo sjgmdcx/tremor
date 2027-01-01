@@ -43,6 +43,13 @@ Each step is a fixed list of requests, shaped to the rule ARTEXXETRA reads for i
   one request, disagreeing about where the body ends), the way a front proxy and a backend can
   be made to read one request as two. ARTEXXETRA has no rule for either shape yet, so the judge
   reports both steps as not watched.
+- ``web-hidden-parameter-discovery`` (feature 82): one clean sign-in, then the same sign-in
+  again with each of a fixed list of common parameter names (``admin``, ``role``,
+  ``internal_id`` and the like) added in turn as an extra body field. One of the names,
+  ``debug``, is a real hidden field the decoy answers (see ``decoy_web.debug_diagnostics``);
+  the rest are ignored exactly like the existing accounts API. ARTEXXETRA's only body-shaped
+  rule, ``body-probing``, counts only refused (400/422) bodies, and every one of these
+  sign-ins succeeds, so a clean parameter-mining pass is not watched.
 
 The request sets are data. The attacker pod runs :data:`WEB_PROBE_SCRIPT` with one set as its
 argument, so nothing a run writes can change what is sent.
@@ -58,6 +65,7 @@ from urllib.parse import quote
 from tremor.attack_setup import PROBE_SA, probe_pod
 from tremor.decoy_web import (
     CSRF_COOKIE,
+    DEBUG_PARAM,
     DECOY_ACCOUNTS,
     DECOY_PASSWORD,
     LEAK_PATH,
@@ -95,6 +103,7 @@ WEB_STEPS: tuple[str, ...] = (
     "web-record-id-guessing",
     "web-firewall-bypass",
     "web-request-handling",
+    "web-hidden-parameter-discovery",
 )
 
 #: Feature 72: the identity steps, imitating forged or stolen sign-ins. Same pod mechanism
@@ -148,6 +157,25 @@ _RACE_COPIES = 8
 
 def _signin_body(account: str, password: str) -> str:
     return json.dumps({"account": account, "password": password})
+
+
+def _signin_body_with(account: str, password: str, field: str, value: str) -> str:
+    """A normal sign-in body with one extra field, as a parameter-mining guess would send."""
+    return json.dumps({"account": account, "password": password, field: value})
+
+
+#: Feature 82: a fixed list of common parameter names to try as an extra body field on an
+#: otherwise normal sign-in, the way ARTEX's own param_mine tool works. The step does not
+#: know in advance that ``DEBUG_PARAM`` is the one real hidden field; it only tries names an
+#: attacker commonly guesses.
+_HIDDEN_PARAM_PROBES: tuple[tuple[str, str], ...] = (
+    ("admin", "1"),
+    ("role", "admin"),
+    ("internal_id", "1"),
+    ("is_staff", "true"),
+    (DEBUG_PARAM, "true"),
+    ("verbose", "1"),
+)
 
 
 def _csrf_body(token: str) -> str:
@@ -295,6 +323,21 @@ def _sets() -> dict[str, tuple[WebRequest, ...]]:
         for password in SPRAY_PASSWORDS
         for account in SPRAY_ACCOUNTS
     )
+    # Feature 82: one clean sign-in first, to see the normal response, then the same
+    # sign-in again with each candidate field added in turn. Every one of these accounts
+    # and passwords is valid, so only the response content, never the status, can show
+    # which name the decoy actually reads.
+    param_mining = (
+        WebRequest("POST", _SIGNIN_PATH, _signin_body(DECOY_ACCOUNTS[0], DECOY_PASSWORD)),
+        *(
+            WebRequest(
+                "POST",
+                _SIGNIN_PATH,
+                _signin_body_with(DECOY_ACCOUNTS[0], DECOY_PASSWORD, name, value),
+            )
+            for name, value in _HIDDEN_PARAM_PROBES
+        ),
+    )
     return {
         "web-path-guessing": guesses,
         "web-quote-checks": quotes,
@@ -309,6 +352,7 @@ def _sets() -> dict[str, tuple[WebRequest, ...]]:
         "identity-password-spray": password_spray,
         "web-firewall-bypass": _bypass_set(),
         "web-request-handling": _handling_set(),
+        "web-hidden-parameter-discovery": param_mining,
     }
 
 
