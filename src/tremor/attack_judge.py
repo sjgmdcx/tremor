@@ -70,6 +70,11 @@ RULE_FOR_STEP: dict[str, str] = {
     "fake-server-shell": "server-shell",
     "fake-server-write": "server-wrote-script",
     # No rule for the feature 70 steps yet either, so they are reported as not watched.
+    # No rule for web-oauth-redirect-abuse yet either (feature 81, raw item issue #212).
+    # ARTEXXETRA's only consent rule, entra-app-consent (detect/entra.go), reads Microsoft
+    # Entra ID sign-in logs, not a generic OAuth/OIDC authorize endpoint. A rule would need
+    # to watch an accepted authorize call whose logged reason is not empty, or a scope
+    # accepted under consent=cached for a client that never itself sent consent=fresh for it.
 }
 
 

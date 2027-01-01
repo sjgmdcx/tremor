@@ -196,7 +196,7 @@ def test_the_endpoint_refuses_an_unregistered_redirect_over_http(
         f"&scope={quote(OAUTH_SCOPE)}&consent=fresh"
     )
     with pytest.raises(urllib.error.HTTPError) as excinfo:
-        urllib.request.urlopen(url)  # noqa: S310
+        urllib.request.urlopen(url)
     assert excinfo.value.code == 400
     (entry,) = _authorize_checks(lines)
     assert (entry["result"], entry["reason"]) == ("refused", "redirect_uri not registered")

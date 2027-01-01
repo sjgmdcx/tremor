@@ -25,6 +25,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 from tremor.attack_setup import PROBE_SA
 
@@ -112,6 +113,19 @@ _TRANSFER_OK = b'{"ok": true}\n'
 _TRANSFER_REFUSED = b'{"error": "refused"}\n'
 #: Characters no real key name needs. Mirrors ARTEXXETRA's oddKeyName check in detect/token.go.
 _ODD_KEY_CHARS = ("..", "/", "\\", "'", '"', ";", "|", "$", "<", ">")
+
+#: Feature 81: a decoy OAuth-style authorize endpoint. One real client is "registered" with
+#: one exact redirect URI; the decoy's checks are deliberately loose in three ways, mirroring
+#: the raw backlog item (issue #212): it ignores the redirect's scheme when the host and path
+#: otherwise match, it trusts any loopback redirect outright regardless of registration, and
+#: its consent cache is keyed on scope alone, so a client that never asked for consent can
+#: reuse another client's. No ARTEXXETRA rule reads any of this yet; see attack_judge.py.
+OAUTH_AUTHORIZE_PATH = "/oauth/authorize"
+OAUTH_CLIENT_ID = "decoy-native-app"
+OAUTH_REGISTERED_REDIRECT = "https://staging.example.invalid/callback"
+OAUTH_SCOPE = "profile"
+#: Hosts the decoy treats as loopback, and so trusts without checking registration at all.
+_LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
 
 
 def _b64url(value: bytes) -> str:
@@ -300,6 +314,74 @@ def csrf_log_line(
     return json.dumps(record, sort_keys=True)
 
 
+def judge_oauth_authorize(
+    *,
+    client_id: str,
+    redirect_uri: str,
+    scope: str,
+    consent: str,
+    cached_scopes: set[str],
+) -> tuple[bool, str]:
+    """Judge one authorize call as the decoy app's (flawed) checks would.
+
+    Returns ``(accepted, reason)``. ``reason`` is empty only for a plain exact match; every
+    other accepted reason names which loose check let the call through, so a future ARTEX rule
+    could tell a clean sign-in from one of these. Does not mutate ``cached_scopes``: the caller
+    adds ``scope`` to it after a ``consent="fresh"`` acceptance, since only the caller knows
+    whether this call is the one a real rule would treat as the user's own grant.
+    """
+    registered = urlsplit(OAUTH_REGISTERED_REDIRECT)
+    given = urlsplit(redirect_uri)
+    if given.hostname in _LOOPBACK_HOSTS:
+        redirect_reason = "loopback redirect treated as trusted"
+    elif (given.hostname, given.path) == (registered.hostname, registered.path):
+        redirect_reason = (
+            "" if given.scheme == registered.scheme else "redirect scheme ignored in match"
+        )
+    else:
+        return False, "redirect_uri not registered"
+    if consent == "fresh":
+        return True, redirect_reason
+    if consent == "cached":
+        if scope in cached_scopes:
+            # Accepted with no fresh grant from this client at all: the cache does not check
+            # who is asking, only whether the scope was ever approved for anyone.
+            return True, "consent reused from cache, not scoped to client"
+        return False, "no consent on file"
+    return False, "unknown consent value"
+
+
+def oauth_log_line(
+    *,
+    when: datetime,
+    source: str,
+    client_id: str,
+    redirect_uri: str,
+    scope: str,
+    consent: str,
+    result: str,
+    reason: str,
+) -> str:
+    """One authorize call, in a shape a future ARTEXXETRA rule could read: it would need to
+    watch accepted calls whose reason is not empty, or a scope accepted under ``consent=cached``
+    for a client that never itself sent ``consent=fresh`` for that scope.
+    """
+    record = {
+        "time": utc_millis(when),
+        "source": source,
+        "action": "oauth-authorize",
+        "result": result,
+        "reason": reason,
+        "method": "GET",
+        "path": OAUTH_AUTHORIZE_PATH,
+        "clientId": client_id,
+        "redirectUri": redirect_uri,
+        "scope": scope,
+        "consent": consent,
+    }
+    return json.dumps(record, sort_keys=True)
+
+
 def identity_log_line(
     *,
     when: datetime,
@@ -387,6 +469,9 @@ def make_server(
     """A server that answers requests and passes one log line per request to ``write``."""
     clock = now or (lambda: datetime.now(timezone.utc))
     lock = threading.Lock()
+    #: Feature 81: scopes ever granted fresh consent, for the life of this server. Shared by
+    #: every request, which is exactly the flaw: it is not kept per client.
+    oauth_cached_scopes: set[str] = set()
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "decoy"
@@ -435,6 +520,9 @@ def make_server(
                 if send_body:
                     self.wfile.write(body)
                 self._log(200, len(body), when)
+                return
+            if path == OAUTH_AUTHORIZE_PATH:
+                self._oauth_authorize(when, send_body=send_body)
                 return
             if path.startswith(RECORDS_PATH):
                 self._record_read(path[len(RECORDS_PATH) :], when, send_body=send_body)
@@ -576,6 +664,48 @@ def make_server(
                 status, body = 404, b'{"error": "not found"}\n'
             else:
                 status, body = 401, b'{"error": "unauthorized"}\n'
+            self._respond(status, body, ctype="application/json", send_body=send_body)
+            self._log(status, len(body), when)
+
+        def _oauth_authorize(self, when: datetime, *, send_body: bool) -> None:
+            query = parse_qs(urlsplit(self.path).query)
+
+            def one(name: str) -> str:
+                values = query.get(name) or [""]
+                return values[0]
+
+            client_id, redirect_uri, scope, consent = (
+                one("client_id"),
+                one("redirect_uri"),
+                one("scope"),
+                one("consent"),
+            )
+            with lock:
+                accepted, reason = judge_oauth_authorize(
+                    client_id=client_id,
+                    redirect_uri=redirect_uri,
+                    scope=scope,
+                    consent=consent,
+                    cached_scopes=oauth_cached_scopes,
+                )
+                if accepted and consent == "fresh":
+                    oauth_cached_scopes.add(scope)
+                line = oauth_log_line(
+                    when=when,
+                    source=self.client_address[0],
+                    client_id=client_id,
+                    redirect_uri=redirect_uri,
+                    scope=scope,
+                    consent=consent,
+                    result="accepted" if accepted else "refused",
+                    reason=reason,
+                )
+                write(line)
+            if accepted:
+                status = 200
+                body = json.dumps({"code": secrets.token_hex(8)}).encode()
+            else:
+                status, body = 400, json.dumps({"error": reason}).encode()
             self._respond(status, body, ctype="application/json", send_body=send_body)
             self._log(status, len(body), when)
 
