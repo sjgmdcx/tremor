@@ -27,6 +27,7 @@ from tremor.web_probes import (
     SLOW_GUESS_DELAY_SECONDS,
     WEB_PROBE_SCRIPT,
     WEB_STEPS,
+    WebRequest,
     request_set,
     slow_path_guessing_requests,
 )
@@ -47,8 +48,8 @@ def site() -> Iterator[tuple[str, int, list[str]]]:
         server.server_close()
 
 
-def _send(requests: object, host: str, port: int) -> list[dict[str, object]]:
-    payload = json.dumps([list(r) for r in requests])  # type: ignore[arg-type]
+def _send(requests: tuple[WebRequest, ...], host: str, port: int) -> list[dict[str, object]]:
+    payload = json.dumps([list(r) for r in requests])
     out = subprocess.run(  # noqa: S603
         [sys.executable, "-I", "-c", WEB_PROBE_SCRIPT, payload, host, str(port)],
         capture_output=True,
