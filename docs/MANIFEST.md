@@ -793,6 +793,7 @@ Start here: [scope](PRD.md), [architecture](ARCHITECTURE.md), [runbook](RUNBOOK.
 | [tests/unit/test_attack_password_spray_step.py](../tests/unit/test_attack_password_spray_step.py) | A short fixed password list tried across many decoy accounts, judged against ARTEX's password-spray rule |
 | [tests/unit/test_attack_judge_artex.py](../tests/unit/test_attack_judge_artex.py) | The judge reads ARTEX detections and marks each step noticed, missed or unwatched |
 | [tests/unit/test_attack_net_probes.py](../tests/unit/test_attack_net_probes.py) | Network steps, from an attacker pod to a listener inside the decoy namespace |
+| [tests/unit/test_attack_oauth_step.py](../tests/unit/test_attack_oauth_step.py) | The decoy's OAuth authorize endpoint and `web-oauth-redirect-abuse`, judged against ARTEX's lack of an OAuth/consent-cache rule |
 | [tests/unit/test_attack_probe_pod.py](../tests/unit/test_attack_probe_pod.py) | The probe pods run inside the namespace they probe from, and their output is parsed strictly |
 | [tests/unit/test_attack_report.py](../tests/unit/test_attack_report.py) | The attack run writes its record into the report directory |
 | [tests/unit/test_attack_run.py](../tests/unit/test_attack_run.py) | Reading probe targets and namespace labels, and running one attack experiment |
