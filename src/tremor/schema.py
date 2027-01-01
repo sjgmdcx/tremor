@@ -313,6 +313,7 @@ AttackStepName = Literal[
     "anonymous-read",
     "stolen-token-replay",
     "web-path-guessing",
+    "web-slow-path-guessing",
     "web-quote-checks",
     "web-json-body-probing",
     "web-sql-injection-confirm",

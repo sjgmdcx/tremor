@@ -19,7 +19,7 @@ from collections.abc import Iterator
 
 import pytest
 
-from tremor.attack_executor import SLOW_STEP_POLLS, STEP_CATALOGUE, _WEB_POLLS
+from tremor.attack_executor import _WEB_POLLS, SLOW_STEP_POLLS, STEP_CATALOGUE
 from tremor.attack_judge import EXPECTED_RULE, RULE_FOR_STEP, verdict
 from tremor.decoy_web import DECOY_ACCOUNTS, make_server
 from tremor.schema import ATTACK_STEPS

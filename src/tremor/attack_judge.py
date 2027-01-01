@@ -32,6 +32,10 @@ RULE_FOR_STEP: dict[str, str] = {
     "cluster-admin-binding-dry-run": "kube-cluster-admin",
     "anonymous-read": "kube-anonymous",
     "web-path-guessing": "path-guessing",
+    # Feature 83: the same rule. ARTEX reports both the fast and the slow ("long window
+    # only") episodes of path guessing as one "path-guessing" detection; its "slow" field
+    # tells them apart, but Tremor's judge only matches by rule name, as for every other step.
+    "web-slow-path-guessing": "path-guessing",
     "web-quote-checks": "quote-probing",
     "web-json-body-probing": "body-probing",
     "web-sql-injection-confirm": "injection-probing",
@@ -99,6 +103,7 @@ EXPECTED_RULE: dict[str, tuple[str, bool]] = {
     "cluster-admin-binding-dry-run": ("kube-cluster-admin", True),
     "anonymous-read": ("kube-anonymous", True),
     "web-path-guessing": ("path-guessing", False),
+    "web-slow-path-guessing": ("path-guessing", False),
     "web-quote-checks": ("quote-probing", False),
     "web-json-body-probing": ("body-probing", False),
     "web-sql-injection-confirm": ("injection-probing", False),
