@@ -64,7 +64,7 @@ def test_the_step_is_named_in_the_schema_and_catalogue() -> None:
     assert STEP in WEB_STEPS
     assert STEP in ATTACK_STEPS
     assert STEP in STEP_CATALOGUE
-    assert len(WEB_STEPS) == 10
+    assert len(WEB_STEPS) == 12
 
 
 def test_the_slow_set_guesses_more_distinct_absent_paths_than_artexs_long_window_needs() -> None:
