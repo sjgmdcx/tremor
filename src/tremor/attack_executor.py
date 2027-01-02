@@ -940,14 +940,20 @@ def _run_firewall(
     configmaps = f"/api/v1/namespaces/{namespace}/configmaps"
     pods = f"/api/v1/namespaces/{namespace}/pods"
     policies = f"/apis/networking.k8s.io/v1/namespaces/{namespace}/networkpolicies"
-    rules, pod, ingress, egress = firewall_objects(
+    rules, pod, ingress, egress, attacker_egress = firewall_objects(
         namespace,
         api_group=api_group,
         image=image,
         upstream_ip=upstream_ip,
         upstream_port=upstream_port,
     )
-    for path, obj in ((configmaps, rules), (pods, pod), (policies, ingress), (policies, egress)):
+    for path, obj in (
+        (configmaps, rules),
+        (pods, pod),
+        (policies, ingress),
+        (policies, egress),
+        (policies, attacker_egress),
+    ):
         status, _text = runner_send("POST", path, obj)
         if not 200 <= status < 300:
             return status, ""
@@ -965,6 +971,7 @@ def _cleanup_firewall(runner_send: Send, namespace: str) -> None:
         configmaps,
         f"{policies}/tremor-{FIREWALL_TARGET_NAME}-ingress",
         f"{policies}/tremor-{FIREWALL_TARGET_NAME}-egress",
+        f"{policies}/tremor-{FIREWALL_TARGET_NAME}-attacker-egress",
     ):
         with contextlib.suppress(Exception):
             runner_send("DELETE", path, None)

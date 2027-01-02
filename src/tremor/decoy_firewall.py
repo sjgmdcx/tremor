@@ -175,6 +175,34 @@ def firewall_egress_policy(
     }
 
 
+def attacker_egress_policy(
+    namespace: str,
+    *,
+    api_group: str,
+    name: str = FIREWALL_TARGET_NAME,
+    port: int = FIREWALL_PORT,
+) -> dict[str, Any]:
+    """Attacker pods may send to the firewall, in addition to whatever else their own
+    policies already allow (the decoy web target's egress policy does not cover this, since
+    it only names the web target). Without this, the attacker's own traffic to the firewall
+    is dropped by the namespace's deny-all default and the request hangs until it times out."""
+    return {
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {"name": f"tremor-{name}-attacker-egress", "namespace": namespace},
+        "spec": {
+            "podSelector": {"matchLabels": attacker_labels(api_group)},
+            "policyTypes": ["Egress"],
+            "egress": [
+                {
+                    "to": [{"podSelector": {"matchLabels": target_labels(name)}}],
+                    "ports": [{"protocol": "TCP", "port": port}],
+                }
+            ],
+        },
+    }
+
+
 def firewall_objects(
     namespace: str,
     *,
@@ -186,7 +214,8 @@ def firewall_objects(
     port: int = FIREWALL_PORT,
 ) -> list[dict[str, Any]]:
     """Every object the firewall needs, in the order they must be applied: the rules, the
-    pod, then the two policies that admit only attacker pods in and only the decoy site out."""
+    pod, then the policies that admit only attacker pods in, only the decoy site out, and
+    let the attacker pods reach the firewall in the first place."""
     return [
         firewall_configmap(namespace),
         firewall_pod(
@@ -201,4 +230,5 @@ def firewall_objects(
         firewall_egress_policy(
             namespace, name=name, upstream_name=WEB_TARGET_NAME, upstream_port=upstream_port
         ),
+        attacker_egress_policy(namespace, api_group=api_group, name=name, port=port),
     ]
