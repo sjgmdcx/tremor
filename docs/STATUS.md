@@ -11,6 +11,10 @@ The feature list holds the open work, including the live checks that need real a
 
 ## Changelog
 
+### 2027-01-02 (firewall rules did not load)
+
+- `web-firewall-bypass` and `web-request-handling`: each firewall rule was split over two lines with a backslash. LeWAF's proxy reads the rules file line by line, so it failed to load them and answered 500 to every request, which made both steps meaningless. Each rule is now one line. Checked locally with lewaf 0.7.6: the proxy loads 5 rules, refuses a `union select` query with 403 and passes a plain one to its upstream. Not yet run in a cluster.
+
 ### 2027-01-01 (hidden parameter discovery)
 
 - Attack-as-Code: feature 82, `web-hidden-parameter-discovery` (raw item, closes #214). One clean sign-in to the decoy's `/login`, then the same sign-in again with each of a fixed list of common parameter names (`admin`, `role`, `internal_id` and the like) added in turn as an extra body field. The endpoint gained one genuine hidden field, `debug`, which turns on a short diagnostics block in a successful response; every other guessed name is ignored, the same as the existing accounts API already ignores fields it does not expect.

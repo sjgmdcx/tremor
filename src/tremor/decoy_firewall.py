@@ -39,16 +39,16 @@ _RULES_MOUNT = "/config"
 FIREWALL_RULES = """\
 # LeWAF rules for the Tremor decoy range (feature 70). Adapted from LeWAF's own
 # examples/reverse-proxy/waf.conf.
-SecRule ARGS "@rx (\\bunion\\b.*\\bselect\\b|\\bselect\\b.*\\bunion\\b)" \\
-    "id:1001,phase:2,deny,log,msg:'SQL Injection Attack Detected',severity:CRITICAL"
-SecRule ARGS "@rx (\\bor\\b\\s+\\d+\\s*=\\s*\\d+|\\band\\b\\s+\\d+\\s*=\\s*\\d+)" \\
-    "id:1002,phase:2,deny,log,msg:'SQL Injection - Boolean Based',severity:HIGH"
-SecRule ARGS "@rx <script[^>]*>" \\
-    "id:1003,phase:2,deny,log,msg:'XSS Attack - Script Tag',severity:HIGH"
-SecRule REQUEST_URI "@rx (\\.\\./|\\.\\.%2f)" \\
-    "id:1005,phase:2,deny,log,msg:'Path Traversal Attack',severity:HIGH"
-SecRule ARGS "@rx (\\b(cat|ls|pwd|whoami|id|uname)\\b|[;&|`])" \\
-    "id:1006,phase:2,deny,log,msg:'Command Injection Attempt',severity:CRITICAL"
+SecRule ARGS "@rx (\\bunion\\b.*\\bselect\\b|\\bselect\\b.*\\bunion\\b)" \
+"id:1001,phase:2,deny,log,msg:'SQL Injection Attack Detected',severity:CRITICAL"
+SecRule ARGS "@rx (\\bor\\b\\s+\\d+\\s*=\\s*\\d+|\\band\\b\\s+\\d+\\s*=\\s*\\d+)" \
+"id:1002,phase:2,deny,log,msg:'SQL Injection - Boolean Based',severity:HIGH"
+SecRule ARGS "@rx <script[^>]*>" \
+"id:1003,phase:2,deny,log,msg:'XSS Attack - Script Tag',severity:HIGH"
+SecRule REQUEST_URI "@rx (\\.\\./|\\.\\.%2f)" \
+"id:1005,phase:2,deny,log,msg:'Path Traversal Attack',severity:HIGH"
+SecRule ARGS "@rx (\\b(cat|ls|pwd|whoami|id|uname)\\b|[;&|`])" \
+"id:1006,phase:2,deny,log,msg:'Command Injection Attempt',severity:CRITICAL"
 """
 
 
