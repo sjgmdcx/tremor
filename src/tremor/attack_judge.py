@@ -32,6 +32,10 @@ RULE_FOR_STEP: dict[str, str] = {
     "cluster-admin-binding-dry-run": "kube-cluster-admin",
     "anonymous-read": "kube-anonymous",
     "web-path-guessing": "path-guessing",
+    # Feature 83: the same rule. ARTEX reports both the fast and the slow ("long window
+    # only") episodes of path guessing as one "path-guessing" detection; its "slow" field
+    # tells them apart, but Tremor's judge only matches by rule name, as for every other step.
+    "web-slow-path-guessing": "path-guessing",
     "web-quote-checks": "quote-probing",
     "web-json-body-probing": "body-probing",
     "web-sql-injection-confirm": "injection-probing",
@@ -65,6 +69,9 @@ RULE_FOR_STEP: dict[str, str] = {
     # No rule for web-csrf-cookie-swap yet either (raw item, issue #189). A rule would need
     # to watch refused /transfer POSTs where a cookie and body token both arrived non-empty
     # but different, from one source, distinct from a POST with no cookie at all.
+    # No rule for web-hidden-parameter-discovery either (feature 82, raw item, issue #214).
+    # body-probing (detect/bodies.go) only counts refused (400/422) bodies, and every sign-in
+    # this step sends succeeds, so a clean parameter-mining pass is not watched.
     # The break-in steps' rules are host-level (ARTEXXETRA's takeover.go), read from a
     # process sensor such as Tetragon rather than the Kubernetes API audit log.
     "fake-server-shell": "server-shell",
@@ -104,6 +111,7 @@ EXPECTED_RULE: dict[str, tuple[str, bool]] = {
     "cluster-admin-binding-dry-run": ("kube-cluster-admin", True),
     "anonymous-read": ("kube-anonymous", True),
     "web-path-guessing": ("path-guessing", False),
+    "web-slow-path-guessing": ("path-guessing", False),
     "web-quote-checks": ("quote-probing", False),
     "web-json-body-probing": ("body-probing", False),
     "web-sql-injection-confirm": ("injection-probing", False),

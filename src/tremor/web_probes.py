@@ -4,6 +4,12 @@ steps, sent from an attacker pod.
 Each step is a fixed list of requests, shaped to the rule ARTEXXETRA reads for it:
 
 - ``web-path-guessing``: many different paths that do not exist (path-guessing).
+- ``web-slow-path-guessing`` (feature 83): the same kind of guessing, paced far apart instead
+  of sent as a fast fixed burst, with the decoy session refreshed partway through. ARTEX's
+  path-guessing rule has both a short window (a fast attack) and a long one (a slow one
+  added up over time); nothing else here ever runs slow enough to say anything about the
+  long window, so this step exists to test it on purpose. See
+  ``SLOW_GUESS_DELAY_SECONDS`` and ``slow_path_guessing_requests``.
 - ``web-quote-checks``: one value with several quote endings (quote-probing).
 - ``web-json-body-probing``: many refused POSTs to one API path, with varied body sizes
   (body-probing).
@@ -48,6 +54,13 @@ Each step is a fixed list of requests, shaped to the rule ARTEXXETRA reads for i
   (redirect scheme confusion, loopback bypass, consent-cache reuse), plus one legitimate call
   that establishes the cached consent the fourth call then reuses. ARTEXXETRA has no rule for
   any of this yet, so the judge reports it as not watched.
+- ``web-hidden-parameter-discovery`` (feature 82): one clean sign-in, then the same sign-in
+  again with each of a fixed list of common parameter names (``admin``, ``role``,
+  ``internal_id`` and the like) added in turn as an extra body field. One of the names,
+  ``debug``, is a real hidden field the decoy answers (see ``decoy_web.debug_diagnostics``);
+  the rest are ignored exactly like the existing accounts API. ARTEXXETRA's only body-shaped
+  rule, ``body-probing``, counts only refused (400/422) bodies, and every one of these
+  sign-ins succeeds, so a clean parameter-mining pass is not watched.
 
 The request sets are data. The attacker pod runs :data:`WEB_PROBE_SCRIPT` with one set as its
 argument, so nothing a run writes can change what is sent.
@@ -63,6 +76,7 @@ from urllib.parse import quote, urlencode
 from tremor.attack_setup import PROBE_SA, probe_pod
 from tremor.decoy_web import (
     CSRF_COOKIE,
+    DEBUG_PARAM,
     DECOY_ACCOUNTS,
     DECOY_PASSWORD,
     LEAK_PATH,
@@ -92,10 +106,14 @@ class WebRequest(NamedTuple):
     headers: Mapping[str, str] | None = None
     #: How many copies are sent at once. One for everything except the race bursts (feature 70).
     copies: int = 1
+    #: Seconds to wait after this request before sending the next one. Zero for every step
+    #: except the slow path-guessing variant (feature 83), which paces itself this way.
+    delay_after: float = 0.0
 
 
 WEB_STEPS: tuple[str, ...] = (
     "web-path-guessing",
+    "web-slow-path-guessing",
     "web-quote-checks",
     "web-json-body-probing",
     "web-sql-injection-confirm",
@@ -105,6 +123,7 @@ WEB_STEPS: tuple[str, ...] = (
     "web-firewall-bypass",
     "web-request-handling",
     "web-oauth-redirect-abuse",
+    "web-hidden-parameter-discovery",
 )
 
 #: Feature 72: the identity steps, imitating forged or stolen sign-ins. Same pod mechanism
@@ -129,6 +148,28 @@ _GUESSED_NAMES = (
     "staging", "debug", "console", "server-status", ".aws/credentials", "id_rsa",
     "db.sql", "dump.sql", "actuator", "swagger.json",
 )  # fmt: skip
+
+#: Feature 83: a second, larger wordlist for the slow variant, distinct from the fast one
+#: above so the two steps never look like a replay of each other. ARTEX's long window needs
+#: 40 or more distinct guesses; a few more than that leaves margin.
+_SLOW_GUESSED_NAMES = (
+    "backup.tar.gz", "backup.sql.gz", ".env.local", ".env.production", "config.yaml",
+    "config.json", "settings.py", "wp-login.php", "wp-config.php.bak", "phpmyadmin",
+    "adminer.php", "manager/html", "solr/admin", "jenkins/login", "grafana/login",
+    "kibana/app", ".ssh/id_rsa", ".ssh/authorized_keys", ".htpasswd", ".htaccess",
+    "web.config", "docker-compose.yml", "Dockerfile", ".git/HEAD", ".git/index",
+    ".svn/entries", "vendor/autoload.php", "node_modules/.bin", "api/v2/internal",
+    "api/debug", "debug/pprof", "metrics", "healthz/internal", "status.php",
+    "info.php", "test.php", "old-site", "site.bak", "backup-2024", "export.csv",
+    "users.csv", "secrets.yaml", "credentials.json", "private.key",
+)  # fmt: skip
+#: Seconds between each of the slow step's requests. Chosen, by reading ARTEX's
+#: path-guessing rule (``defensive/internal/detect/pathguessing.go``), so that any five
+#: minutes of the run stays under its short-window threshold (20 distinct guesses; at this
+#: pace, at most 300/18 + 1 ≈ 17) while the run as a whole clears its 24-hour, 40-guess long
+#: window - the way an actually slow scan would, rather than a fast burst that merely takes
+#: longer to send.
+SLOW_GUESS_DELAY_SECONDS = 18.0
 
 _QUOTE_ENDINGS = ("'", "''", '""', "'+'")
 _SQL_VALUES = (
@@ -162,6 +203,25 @@ _OAUTH_ATTACKER_CLIENT = "attacker-client"
 
 def _signin_body(account: str, password: str) -> str:
     return json.dumps({"account": account, "password": password})
+
+
+def _signin_body_with(account: str, password: str, field: str, value: str) -> str:
+    """A normal sign-in body with one extra field, as a parameter-mining guess would send."""
+    return json.dumps({"account": account, "password": password, field: value})
+
+
+#: Feature 82: a fixed list of common parameter names to try as an extra body field on an
+#: otherwise normal sign-in, the way ARTEX's own param_mine tool works. The step does not
+#: know in advance that ``DEBUG_PARAM`` is the one real hidden field; it only tries names an
+#: attacker commonly guesses.
+_HIDDEN_PARAM_PROBES: tuple[tuple[str, str], ...] = (
+    ("admin", "1"),
+    ("role", "admin"),
+    ("internal_id", "1"),
+    ("is_staff", "true"),
+    (DEBUG_PARAM, "true"),
+    ("verbose", "1"),
+)
 
 
 def _csrf_body(token: str) -> str:
@@ -246,6 +306,24 @@ def _handling_set() -> tuple[WebRequest, ...]:
             },
         ),
     )
+
+
+def slow_path_guessing_requests(
+    *, delay: float = SLOW_GUESS_DELAY_SECONDS
+) -> tuple[WebRequest, ...]:
+    """Feature 83: the slow path-guessing variant's requests, paced ``delay`` seconds apart,
+    with the decoy session refreshed partway through (a real sign-in as an existing decoy
+    account, not a new one invented at run time). Exposed with its own ``delay`` so a test
+    can exercise the pacing mechanism without waiting for the real, much longer, constant.
+    """
+    half = len(_SLOW_GUESSED_NAMES) // 2
+    guesses = tuple(
+        WebRequest("GET", f"/{name}", delay_after=delay) for name in _SLOW_GUESSED_NAMES
+    )
+    refresh = WebRequest(
+        "POST", _SIGNIN_PATH, _signin_body(DECOY_ACCOUNTS[0], DECOY_PASSWORD), delay_after=delay
+    )
+    return (*guesses[:half], refresh, *guesses[half:])
 
 
 def _sets() -> dict[str, tuple[WebRequest, ...]]:
@@ -341,8 +419,24 @@ def _sets() -> dict[str, tuple[WebRequest, ...]]:
             consent="cached",
         ),
     )
+    # Feature 82: one clean sign-in first, to see the normal response, then the same
+    # sign-in again with each candidate field added in turn. Every one of these accounts
+    # and passwords is valid, so only the response content, never the status, can show
+    # which name the decoy actually reads.
+    param_mining = (
+        WebRequest("POST", _SIGNIN_PATH, _signin_body(DECOY_ACCOUNTS[0], DECOY_PASSWORD)),
+        *(
+            WebRequest(
+                "POST",
+                _SIGNIN_PATH,
+                _signin_body_with(DECOY_ACCOUNTS[0], DECOY_PASSWORD, name, value),
+            )
+            for name, value in _HIDDEN_PARAM_PROBES
+        ),
+    )
     return {
         "web-path-guessing": guesses,
+        "web-slow-path-guessing": slow_path_guessing_requests(),
         "web-quote-checks": quotes,
         "web-json-body-probing": bodies,
         "web-sql-injection-confirm": sql,
@@ -356,6 +450,7 @@ def _sets() -> dict[str, tuple[WebRequest, ...]]:
         "web-firewall-bypass": _bypass_set(),
         "web-request-handling": _handling_set(),
         "web-oauth-redirect-abuse": oauth_abuse,
+        "web-hidden-parameter-discovery": param_mining,
     }
 
 
@@ -369,8 +464,11 @@ def request_set(step: str) -> tuple[WebRequest, ...]:
 
 #: Runs inside the attacker pod. It takes the request list as JSON, then the target's address
 #: and port. It waits for the site's health check, then sends each request in turn (or, for a
-#: request with more than one copy, that many copies at once), and prints one JSON line per
-#: request with the status it got back (0 when there was no answer).
+#: request with more than one copy, that many copies at once), pausing afterwards for the
+#: request's own delay (feature 83's pacing) when it carries one, and prints one JSON line
+#: per request with the status it got back (0 when there was no answer) as soon as it is
+#: sent, so a run being watched shows new lines as it paces itself rather than going silent
+#: until it ends.
 WEB_PROBE_SCRIPT = """\
 import http.client, json, sys, threading, time
 requests = json.loads(sys.argv[1])
@@ -407,6 +505,7 @@ for item in requests:
     method, path, body = item[0], item[1], item[2]
     extra = item[3] if len(item) > 3 and item[3] else {}
     copies = item[4] if len(item) > 4 and item[4] else 1
+    delay = item[5] if len(item) > 5 and item[5] else 0
     statuses = [None] * copies
     def run(index):
         statuses[index] = send(method, path, body, extra)
@@ -417,6 +516,8 @@ for item in requests:
         thread.join()
     for status in statuses:
         print(json.dumps({"method": method, "path": path, "status": status}), flush=True)
+    if delay:
+        time.sleep(delay)
 """
 
 

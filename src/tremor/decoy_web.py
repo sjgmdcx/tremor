@@ -64,6 +64,24 @@ _LEAK_BODY = (
 _SIGNIN_PATH = "/login"
 _LOGIN_REFUSED = b'{"error": "refused"}\n'
 
+#: Feature 82: the one field ``/login`` reads besides ``account`` and ``password``. Any
+#: truthy value switches on a short, harmless diagnostics block in a successful sign-in's
+#: response, the way a debug flag left behind in a production sign-in endpoint would be
+#: found by trying common names against an otherwise normal request. The endpoint never
+#: documents this field and silently ignores every other unknown one (``admin``, ``role``
+#: and the like), exactly as the accounts API already ignores fields it does not expect, so
+#: this is a genuine hidden parameter for the parameter-mining step to turn up, not a
+#: simulated one.
+DEBUG_PARAM = "debug"
+
+
+def debug_diagnostics(payload: Any) -> dict[str, str] | None:
+    """The extra field a successful sign-in gains when ``payload`` sets the debug flag."""
+    if not isinstance(payload, dict) or not payload.get(DEBUG_PARAM):
+        return None
+    return {"build": "2024.11-rc3", "host": "decoy-web-0"}
+
+
 #: Feature 80: a small records page with a broken object-level check (an IDOR). Each record
 #: belongs to one obviously fake owner, but the endpoint never compares that owner to the
 #: signed-in account: any session that signed in successfully can read any record by its
@@ -596,6 +614,7 @@ def make_server(
             if length > MAX_BODY_BYTES:
                 self.close_connection = True
             auth = self.headers.get("Authorization", "")
+            payload: Any = None
             if auth.lower().startswith("bearer "):
                 token = auth[7:].strip()
                 accepted, reason, algorithm, key_id = judge_bearer_token(token)
@@ -626,7 +645,11 @@ def make_server(
             )
             if accepted:
                 status = 200
-                resp = json.dumps({"ok": True, "session": session_token(account)}).encode()
+                body_obj: dict[str, Any] = {"ok": True, "session": session_token(account)}
+                diagnostics = debug_diagnostics(payload)
+                if diagnostics is not None:
+                    body_obj[DEBUG_PARAM] = diagnostics
+                resp = json.dumps(body_obj).encode()
             else:
                 status, resp = 401, _LOGIN_REFUSED
             self.send_response(status)

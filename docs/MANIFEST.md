@@ -788,6 +788,7 @@ Start here: [scope](PRD.md), [architecture](ARCHITECTURE.md), [runbook](RUNBOOK.
 | [tests/unit/test_attack_executor.py](../tests/unit/test_attack_executor.py) | The attack-step executor: built-in steps only, dry-run writes only, guards first |
 | [tests/unit/test_attack_firewall.py](../tests/unit/test_attack_firewall.py) | The firewall steps route through LeWAF in front of the decoy site, cleaned up either way |
 | [tests/unit/test_attack_guard.py](../tests/unit/test_attack_guard.py) | Checks that must pass before an attack-step experiment may run |
+| [tests/unit/test_attack_hidden_param_step.py](../tests/unit/test_attack_hidden_param_step.py) | A fixed list of common parameter names tried against the decoy's sign-in, and its one genuine hidden field |
 | [tests/unit/test_attack_identity_steps.py](../tests/unit/test_attack_identity_steps.py) | Identity steps sign in to the decoy app with forged or stolen credentials |
 | [tests/unit/test_attack_judge.py](../tests/unit/test_attack_judge.py) | The audit judge reads which ARTEX rules noticed each attack step |
 | [tests/unit/test_attack_password_spray_step.py](../tests/unit/test_attack_password_spray_step.py) | A short fixed password list tried across many decoy accounts, judged against ARTEX's password-spray rule |

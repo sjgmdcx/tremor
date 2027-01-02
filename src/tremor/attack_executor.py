@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import ipaddress
 import json
+import math
 import re
 import time
 import traceback
@@ -44,7 +45,14 @@ from tremor.decoy_net import NET_TARGET_NAME
 from tremor.decoy_web import DECOY_ACCOUNTS, WEB_PORT, WEB_TARGET_NAME
 from tremor.net_probes import NET_STEPS, net_probe_pod
 from tremor.schema import ATTACK_STEPS
-from tremor.web_probes import FIREWALL_STEPS, PROBE_STEPS, parse_web_log, web_probe_pod
+from tremor.web_probes import (
+    FIREWALL_STEPS,
+    PROBE_STEPS,
+    SLOW_GUESS_DELAY_SECONDS,
+    parse_web_log,
+    slow_path_guessing_requests,
+    web_probe_pod,
+)
 
 #: Performs one request and returns the HTTP status and body text.
 Send = Callable[[str, str, dict[str, Any] | None], tuple[int, str]]
@@ -112,6 +120,16 @@ _HANDSHAKE = re.compile(r"Handshake status (\d{3})")
 _POLL_SECONDS = 2.0
 #: A web step's attacker pod waits for the site and sends its requests, so it gets longer.
 _WEB_POLLS = 120
+#: Feature 83: the slow path-guessing variant paces its own requests far apart, so its
+#: attacker pod can legitimately run for minutes. On the shared _WEB_POLLS budget that would
+#: be cut off partway through and reported as a stuck or failed pod, so it gets its own,
+#: larger timeout instead: every request's delay, the one extra request for the mid-run
+#: session refresh, and margin for the health-check wait and each request's own round trip.
+SLOW_STEP_POLLS: dict[str, int] = {
+    "web-slow-path-guessing": math.ceil(
+        (len(slow_path_guessing_requests()) * SLOW_GUESS_DELAY_SECONDS + 120) / _POLL_SECONDS
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -825,9 +843,12 @@ def _run_attacker(
     *,
     target: str,
     keep_log: Callable[[str], None] | None,
+    polls: int = _WEB_POLLS,
 ) -> _Attacker:
     """Create the attacker pod, wait for it to finish, read its log, hand the ``target``
-    pod's log to ``keep_log``, and always delete the attacker pod."""
+    pod's log to ``keep_log``, and always delete the attacker pod. ``polls`` is the most
+    times it waits for the pod to finish; it is larger for a step whose own attacker pod
+    paces its requests (feature 83), so a run working as designed is not cut off early."""
     one = f"{pods}/{pod['metadata']['name']}"
     created, _text = runner_send("POST", pods, pod)
     if not 200 <= created < 300:
@@ -835,7 +856,7 @@ def _run_attacker(
 
     phase, source, logs, target_log, note = "", "", "", "", ""
     try:
-        for _ in range(_WEB_POLLS):
+        for _ in range(polls):
             status, text = runner_send("GET", one, None)
             if 200 <= status < 300:
                 try:
@@ -1025,7 +1046,15 @@ def _web_probe_in_pod(
         )
         # ``target`` stays the decoy site, not the firewall, even when requests are sent
         # through it: its access log is what ARTEX reads, and the firewall keeps none.
-        attacker = _run_attacker(runner_send, pods, pod, pause, target=target, keep_log=keep_log)
+        attacker = _run_attacker(
+            runner_send,
+            pods,
+            pod,
+            pause,
+            target=target,
+            keep_log=keep_log,
+            polls=SLOW_STEP_POLLS.get(step, _WEB_POLLS),
+        )
     finally:
         if firewall:
             _cleanup_firewall(runner_send, namespace)

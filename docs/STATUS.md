@@ -17,6 +17,11 @@ The feature list holds the open work, including the live checks that need real a
 - Checked ARTEXXETRA's repository first: it has no rule for any of this. Its only consent-related rule, `entra-app-consent` (`detect/entra.go`), reads Microsoft Entra ID sign-in logs, not a generic OAuth/OIDC authorize endpoint, so the judge reports the step "not watched", same precedent as `web-homoglyph-input` and `web-csrf-cookie-swap`. A rule would need to watch an accepted authorize call whose logged reason is not empty, or a scope accepted under `consent=cached` for a client that never itself sent `consent=fresh` for it.
 - Not verified: no kind cluster is available in this session. Checked by unit tests only (the decoy endpoint's three checks, the fixed request set, the judge's "not watched" mapping).
 
+### 2027-01-01 (hidden parameter discovery)
+
+- Attack-as-Code: feature 82, `web-hidden-parameter-discovery` (raw item, closes #214). One clean sign-in to the decoy's `/login`, then the same sign-in again with each of a fixed list of common parameter names (`admin`, `role`, `internal_id` and the like) added in turn as an extra body field. The endpoint gained one genuine hidden field, `debug`, which turns on a short diagnostics block in a successful response; every other guessed name is ignored, the same as the existing accounts API already ignores fields it does not expect.
+- Checked ARTEXXETRA first: its only body-shaped rule, `body-probing` (`defensive/internal/detect/bodies.go`), counts only refused (400/422) POSTs. Every sign-in this step sends succeeds, so a clean parameter-mining pass is not watched; the judge reports it honestly rather than guessing at a match.
+
 ### 2026-12-31 (firewall bypass and request handling)
 
 - Attack-as-Code: feature 70, `web-firewall-bypass` and `web-request-handling` (closes #136). One harmless marked request rewritten the ways a web firewall is known to be tricked (header overrides, dot segments, null bytes, double encoding, case, parameter pollution), plus races (several copies of one request sent at once) and request-smuggling shapes (both `Content-Length` and `Transfer-Encoding` on one request). Neither step has an ARTEXXETRA rule yet, so the judge reports both as "not watched".
