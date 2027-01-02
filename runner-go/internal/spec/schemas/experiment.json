@@ -70,7 +70,8 @@
       "fake-server-shell",
       "fake-server-write",
       "web-firewall-bypass",
-      "web-request-handling"
+      "web-request-handling",
+      "web-oauth-redirect-abuse"
      ],
      "type": "string"
     },

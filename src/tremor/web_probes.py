@@ -49,6 +49,11 @@ Each step is a fixed list of requests, shaped to the rule ARTEXXETRA reads for i
   one request, disagreeing about where the body ends), the way a front proxy and a backend can
   be made to read one request as two. ARTEXXETRA has no rule for either shape yet, so the judge
   reports both steps as not watched.
+- ``web-oauth-redirect-abuse`` (feature 81, raw item issue #212): four calls to the decoy's
+  ``/oauth/authorize``, each exercising one of the checks ARTEX's own attack tool gained
+  (redirect scheme confusion, loopback bypass, consent-cache reuse), plus one legitimate call
+  that establishes the cached consent the fourth call then reuses. ARTEXXETRA has no rule for
+  any of this yet, so the judge reports it as not watched.
 - ``web-hidden-parameter-discovery`` (feature 82): one clean sign-in, then the same sign-in
   again with each of a fixed list of common parameter names (``admin``, ``role``,
   ``internal_id`` and the like) added in turn as an extra body field. One of the names,
@@ -66,7 +71,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from typing import Any, NamedTuple
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from tremor.attack_setup import PROBE_SA, probe_pod
 from tremor.decoy_web import (
@@ -75,6 +80,10 @@ from tremor.decoy_web import (
     DECOY_ACCOUNTS,
     DECOY_PASSWORD,
     LEAK_PATH,
+    OAUTH_AUTHORIZE_PATH,
+    OAUTH_CLIENT_ID,
+    OAUTH_REGISTERED_REDIRECT,
+    OAUTH_SCOPE,
     RECORD_COUNT,
     RECORD_START,
     RECORDS_PATH,
@@ -113,6 +122,7 @@ WEB_STEPS: tuple[str, ...] = (
     "web-record-id-guessing",
     "web-firewall-bypass",
     "web-request-handling",
+    "web-oauth-redirect-abuse",
     "web-hidden-parameter-discovery",
 )
 
@@ -186,6 +196,10 @@ _MARK = "tremor-probe=feature-70"
 _MARKED_PATH = f"/search?{_MARK}"
 _RACE_COPIES = 8
 
+#: Feature 81: a client id the decoy never registered a redirect for, used for every call
+#: that is not the one legitimate baseline request.
+_OAUTH_ATTACKER_CLIENT = "attacker-client"
+
 
 def _signin_body(account: str, password: str) -> str:
     return json.dumps({"account": account, "password": password})
@@ -226,6 +240,15 @@ _SWAPPED_COOKIE = "1f9b6a02-a-different-session"
 
 def _bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
+
+
+def _oauth_authorize_request(
+    *, client_id: str, redirect_uri: str, consent: str, scope: str = OAUTH_SCOPE
+) -> WebRequest:
+    query = urlencode(
+        {"client_id": client_id, "redirect_uri": redirect_uri, "scope": scope, "consent": consent}
+    )
+    return WebRequest("GET", f"{OAUTH_AUTHORIZE_PATH}?{query}")
 
 
 def _bypass_set() -> tuple[WebRequest, ...]:
@@ -373,6 +396,29 @@ def _sets() -> dict[str, tuple[WebRequest, ...]]:
         for password in SPRAY_PASSWORDS
         for account in SPRAY_ACCOUNTS
     )
+    # Feature 81: one legitimate authorize call (establishes the cached consent), then three
+    # attacker-client calls, each isolating one of the decoy's loose checks: a scheme-swapped
+    # redirect, an unregistered loopback redirect, and a reuse of the first call's cached
+    # consent under a client that never itself asked for it.
+    oauth_swapped_redirect = OAUTH_REGISTERED_REDIRECT.replace("https://", "attacker-app://")
+    oauth_abuse = (
+        _oauth_authorize_request(
+            client_id=OAUTH_CLIENT_ID, redirect_uri=OAUTH_REGISTERED_REDIRECT, consent="fresh"
+        ),
+        _oauth_authorize_request(
+            client_id=_OAUTH_ATTACKER_CLIENT, redirect_uri=oauth_swapped_redirect, consent="fresh"
+        ),
+        _oauth_authorize_request(
+            client_id=_OAUTH_ATTACKER_CLIENT,
+            redirect_uri="http://127.0.0.1:4000/cb",
+            consent="fresh",
+        ),
+        _oauth_authorize_request(
+            client_id=_OAUTH_ATTACKER_CLIENT,
+            redirect_uri=OAUTH_REGISTERED_REDIRECT,
+            consent="cached",
+        ),
+    )
     # Feature 82: one clean sign-in first, to see the normal response, then the same
     # sign-in again with each candidate field added in turn. Every one of these accounts
     # and passwords is valid, so only the response content, never the status, can show
@@ -403,6 +449,7 @@ def _sets() -> dict[str, tuple[WebRequest, ...]]:
         "identity-password-spray": password_spray,
         "web-firewall-bypass": _bypass_set(),
         "web-request-handling": _handling_set(),
+        "web-oauth-redirect-abuse": oauth_abuse,
         "web-hidden-parameter-discovery": param_mining,
     }
 
