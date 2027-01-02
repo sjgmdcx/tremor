@@ -10,6 +10,7 @@ from tremor.attack_executor import run_steps
 from tremor.attack_guard import Probe
 from tremor.decoy_firewall import (
     FIREWALL_PORT,
+    FIREWALL_RULES,
     FIREWALL_RULES_CONFIGMAP,
     FIREWALL_TARGET_NAME,
     firewall_objects,
@@ -97,7 +98,7 @@ def test_a_firewall_step_creates_the_firewall_before_the_attacker_pod() -> None:
     assert result.steps[0].step == "web-firewall-bypass"
     posts = [p for m, p, _b in cluster.calls if m == "POST"]
     assert posts.index(CONFIGMAP_PATH) < posts.index(POD_PATH)
-    assert posts.count(POLICY_PATH) == 2
+    assert posts.count(POLICY_PATH) == 3  # firewall ingress, firewall egress, attacker egress
     assert posts.count(POD_PATH) == 2  # the firewall pod, then the attacker pod
 
 
@@ -167,6 +168,7 @@ def test_every_firewall_object_is_deleted_even_when_the_attacker_pod_fails() -> 
     assert f"{CONFIGMAP_PATH}/{FIREWALL_RULES_CONFIGMAP}" in deletes
     assert f"{POLICY_PATH}/tremor-{FIREWALL_TARGET_NAME}-ingress" in deletes
     assert f"{POLICY_PATH}/tremor-{FIREWALL_TARGET_NAME}-egress" in deletes
+    assert f"{POLICY_PATH}/tremor-{FIREWALL_TARGET_NAME}-attacker-egress" in deletes
 
 
 def test_every_firewall_object_is_deleted_when_the_firewall_itself_never_gets_an_address() -> None:
@@ -192,7 +194,7 @@ def test_firewall_objects_apply_the_rules_before_the_pod_and_admit_only_attacker
         NAMESPACE, api_group=GROUP, image=FIREWALL_IMAGE, upstream_ip="10.1.2.3"
     )
     kinds = [obj["kind"] for obj in objects]
-    assert kinds == ["ConfigMap", "Pod", "NetworkPolicy", "NetworkPolicy"]
+    assert kinds == ["ConfigMap", "Pod", "NetworkPolicy", "NetworkPolicy", "NetworkPolicy"]
     ingress, egress = objects[2], objects[3]
     assert ingress["spec"]["ingress"][0]["from"][0]["podSelector"]["matchLabels"] == {
         f"{GROUP}/attack-role": "attacker"
@@ -200,3 +202,34 @@ def test_firewall_objects_apply_the_rules_before_the_pod_and_admit_only_attacker
     assert egress["spec"]["egress"][0]["to"][0]["podSelector"]["matchLabels"] == {
         "app.kubernetes.io/name": WEB_TARGET_NAME
     }
+
+
+def test_attacker_pods_are_let_out_to_the_firewall() -> None:
+    # The decoy web target's own egress policy only names the web target, so without this
+    # the attacker's traffic to the firewall is dropped by the namespace's deny-all default
+    # and the request hangs until it times out, rather than failing fast.
+    objects = firewall_objects(
+        NAMESPACE, api_group=GROUP, image=FIREWALL_IMAGE, upstream_ip="10.1.2.3"
+    )
+    attacker_egress = objects[4]
+    assert attacker_egress["kind"] == "NetworkPolicy"
+    assert attacker_egress["spec"]["podSelector"]["matchLabels"] == {
+        f"{GROUP}/attack-role": "attacker"
+    }
+    assert attacker_egress["spec"]["egress"][0]["to"][0]["podSelector"]["matchLabels"] == {
+        "app.kubernetes.io/name": FIREWALL_TARGET_NAME
+    }
+    assert attacker_egress["spec"]["egress"][0]["ports"] == [
+        {"protocol": "TCP", "port": FIREWALL_PORT}
+    ]
+
+
+def test_every_firewall_rule_is_on_one_line() -> None:
+    # LeWAF's proxy reads the rules file line by line. A rule split with a backslash fails to
+    # load, and the proxy then answers 500 to every request.
+    rules = [line for line in FIREWALL_RULES.splitlines() if line and not line.startswith("#")]
+    assert len(rules) == 5
+    for line in rules:
+        assert line.startswith("SecRule "), line
+        assert '"id:' in line, line
+        assert not line.endswith("\\"), line

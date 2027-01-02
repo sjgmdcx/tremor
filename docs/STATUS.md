@@ -11,6 +11,10 @@ The feature list holds the open work, including the live checks that need real a
 
 ## Changelog
 
+### 2027-01-02 (firewall rules did not load)
+
+- `web-firewall-bypass` and `web-request-handling`: each firewall rule was split over two lines with a backslash. LeWAF's proxy reads the rules file line by line, so it failed to load them and answered 500 to every request, which made both steps meaningless. Each rule is now one line. Checked locally with lewaf 0.7.6: the proxy loads 5 rules, refuses a `union select` query with 403 and passes a plain one to its upstream. Not yet run in a cluster.
+
 ### 2027-01-01 (OAuth redirect and consent-cache checks)
 
 - Attack-as-Code: feature 81, `web-oauth-redirect-abuse` (closes #212). A decoy OAuth-style `/oauth/authorize` endpoint with three deliberately loose checks, mirroring what ARTEX's own attack tool gained in this raw backlog item: it ignores the redirect URI's scheme when the host and path otherwise match a registered client's, it trusts any loopback redirect outright without checking registration at all, and its consent cache is keyed on scope alone, so a client that never itself asked for consent can reuse another client's. The step sends one legitimate call (establishes the cached consent), then three calls from an attacker-controlled client id, each isolating one of the three checks; every one of the four is wrongly accepted.
