@@ -10,6 +10,7 @@ from tremor.attack_executor import run_steps
 from tremor.attack_guard import Probe
 from tremor.decoy_firewall import (
     FIREWALL_PORT,
+    FIREWALL_RULES,
     FIREWALL_RULES_CONFIGMAP,
     FIREWALL_TARGET_NAME,
     firewall_objects,
@@ -200,3 +201,14 @@ def test_firewall_objects_apply_the_rules_before_the_pod_and_admit_only_attacker
     assert egress["spec"]["egress"][0]["to"][0]["podSelector"]["matchLabels"] == {
         "app.kubernetes.io/name": WEB_TARGET_NAME
     }
+
+
+def test_every_firewall_rule_is_on_one_line() -> None:
+    # LeWAF's proxy reads the rules file line by line. A rule split with a backslash fails to
+    # load, and the proxy then answers 500 to every request.
+    rules = [line for line in FIREWALL_RULES.splitlines() if line and not line.startswith("#")]
+    assert len(rules) == 5
+    for line in rules:
+        assert line.startswith("SecRule "), line
+        assert '"id:' in line, line
+        assert not line.endswith("\\"), line
